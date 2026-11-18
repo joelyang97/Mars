@@ -1,0 +1,151 @@
+# AGENTS.md
+
+给在本仓库工作的 AI 代理（以及人类协作者）的操作说明。**先读这一页，再读代码。**
+
+## 项目是什么
+
+个人站点，功能未知、按“切片”逐个长出来。当前只有一条切片：**登录（不含注册）**。
+
+- 前端：Nuxt 4 + TypeScript（`apps/web`）
+- 后端：Go（`services/api`），唯一数据入口
+- 数据库：PostgreSQL（云上实例，连接串在 `.env.local` 的 `POSTGRES_URL`）
+
+架构依据见 [docs/adr/0001-modular-monolith.md](docs/adr/0001-modular-monolith.md)，人读的说明见 [README.md](README.md)。
+
+## 硬性事实
+
+- Go module 是 `github.com/joelabx/mars`，`go 1.25.1`；go.mod 在**仓库根目录**，不在 `services/api`。
+- 后端唯一入口：`services/api/cmd/api`（`serve` / `migrate` / `db-create` / `user-create` / `user-passwd` / `user-delete`）。
+- `.env.local` 已被 git 忽略；`.env.example` 是模板。**任何情况下不要把凭据写进代码或提交。**
+- 没有注册端点，账号只能由 CLI 创建。不要“顺手加一个注册接口”。
+
+## 常用命令
+
+```bash
+# 后端
+go build ./...
+go run ./services/api/cmd/api serve
+go run ./services/api/cmd/api migrate
+go test ./... && go vet ./...
+
+# 前端
+pnpm install
+pnpm dev:web          # :3000，/api/** 反代到 :8080
+pnpm build:web
+
+# 端到端（会自建临时账号、跑完自动清理）
+.\scripts\smoke.ps1
+```
+
+本机网络/沙箱需要时：
+
+```powershell
+go env -w GOPROXY=https://goproxy.cn,direct
+$env:GOTOOLCHAIN = 'local'
+```
+
+## 架构约束（改代码前先确认没违反）
+
+1. **依赖方向单向**：`internal/app → internal/modules/* → internal/platform`。`platform` 永不 import `modules`。
+2. **模块拥有自己的表**，禁止跨模块 SQL/JOIN。需要聚合就在调用方建 read model，或调对方 service。
+3. **平台层定义接口、模块实现接口**（参照 `authn.Authenticator`：函数类型定义在 platform，`auth.Service.Authenticate` 实现它）。不要在 platform 里 import 业务包。
+4. **只有一个组装点**：`internal/app/app.go`。路由、中间件顺序、依赖注入全部在那一个文件里接线；模块不自己 init 全局状态。
+5. **单实现不写 interface**。Go 接口是隐式的，等真要替换时再加。
+6. **不引入**事件总线、消息队列、微服务、k8s、通用 CRUD 引擎。个人站没有这些收益。
+7. **前端不碰数据库**，一切走 `/api`；浏览器只与 Nuxt 同源通信，反代在 `apps/web/server/routes/api/[...path].js`。
+8. **公开读接口可缓存，写接口必须过 `RequireUser`**。两类接口的安全模型不同，不要混。
+
+## 新增一个能力的标准动作
+
+严格按顺序，别跳步：
+
+1. `services/api/migrations/000N_<name>.sql`（goose 注释格式，见下）
+2. `internal/modules/<cap>/{repo,service,handler,routes}.go`
+   - `repo.go` 只放该模块的 SQL；返回领域结构体；`pgx.ErrNoRows` 归一成模块内的 `ErrNotFound`
+   - `service.go` 放业务规则与错误语义（用 `errs.New` 带 HTTP 状态）
+   - `handler.go` 只做解码/调用/编码，错误一律 `httpx.WriteError`
+   - `routes.go` 只登记路由，中间件由组装层注入
+3. `internal/app/app.go` 里注册（连接 repo → service → handler → 路由）
+4. 前端：`apps/web/app/pages/<cap>.vue` + 需要时 `app/composables/use<Cap>.ts`
+5. 测试：至少 `go test ./...` 通过；触及鉴权要跑 `scripts/smoke.ps1`
+
+需要 ADR 的情形：改了依赖方向、引入新中间件/新存储、新增跨模块调用方式、换掉会话或鉴权模型。
+
+## 数据库约定
+
+- **只通过迁移改 schema**，禁止手改线上库、禁止 auto-migrate。
+- 迁移文件格式：
+
+```sql
+-- +goose Up
+-- 正向变更
+
+-- +goose Down
+-- 回滚
+```
+
+- 迁移只增不改：已提交的迁移文件不要编辑，写新的。
+- 命名 `snake_case`；时间列一律 `timestamptz`。
+- 主键 uuid **由 Go 生成**（`uuid.NewString()`），不要用 `gen_random_uuid()`——那会把最低 PG 版本抬到 13。
+- 大小写不敏感的唯一性用函数索引：`CREATE UNIQUE INDEX ... ON users (lower(email))`，不要引入 `citext`。
+- 加列时给默认值或用 `NOT NULL DEFAULT`，避免破坏已有行。
+
+## API 约定
+
+- JSON 字段 `camelCase`；请求体解码走 `httpx.DecodeJSON`（有 64 KB 上限、拒绝未知字段）。
+- 错误响应固定为：
+
+```json
+{ "error": { "code": "invalid_credentials", "message": "邮箱或密码错误" }, "requestId": "..." }
+```
+
+- **`code` 是稳定契约，前端只依赖它**；`message` 可以随时改文案。
+- 状态码语义：`400` 参数问题、`401` 未认证/凭据错误、`403` 跨站或无权、`429` 限流、`500` 其他。`204` 不带 body。
+- 不要用 GET 做写操作。
+- 目前没有 OpenAPI 生成链路，接口契约以 handler + 前端类型为准。要引入 codegen 先写 ADR。
+
+## 安全约定
+
+- 会话：数据库里只存 token 的 SHA-256（`sessions.token_hash` 主键），原文只出现在 Cookie。
+- Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀（`APP_ENV=prod` 时自动切换）。
+- 密码：argon2id，参数随 PHC 字符串存储。**改参数时必须保留 `VerifyPassword` 的 rehash 路径**，否则老用户永远停在旧参数。
+- 登录失败：无论账号是否存在都返回同一文案；账号不存在时也要跑 `authn.VerifyDummy`，否则响应时间就是账号枚举接口。
+- 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。
+- 日志：可以记 user_id / ip / 失败原因，**绝不记密码、token、Cookie 值**。`scripts/smoke.ps1` 会断言这一点。
+
+## 代码风格
+
+**Go**
+
+- `gofmt` 必须干净；错误用 `fmt.Errorf("做什么: %w", err)` 包装。
+- handler 只有两个出口：`httpx.WriteJSON` / `httpx.WriteError`。
+- 测试用表驱动；密码与限流这类纯逻辑必须有不依赖数据库的测试。
+
+**TypeScript / Vue**
+
+- `typescript.strict` 已开，不要用 `any` 绕过。
+- SSR 期间取数**必须** `useRequestFetch()`，普通 `$fetch` 不会带 Cookie，会导致服务端渲染成未登录、客户端再闪一下。
+- 跨页面共享状态用 `useState`；**不要引 Pinia**，直到出现真正复杂的客户端状态。
+- 页面用 `<script setup lang="ts">`；`definePageMeta` 必须在顶层。
+- 回跳类参数只接受站内相对路径：`p.startsWith('/') && !p.startsWith('//')`。
+
+## 完成定义
+
+声称“做完了”之前，以下必须为真：
+
+1. `go build ./...`、`go test ./...`、`go vet ./...` 全过。
+2. 动了鉴权/会话/中间件 → `scripts/smoke.ps1` 17/17 通过。
+3. 动了前端 → 在**普通终端**跑通 `pnpm dev:web`，确认 `/login` → 登录 → 首页 SSR 无闪烁。
+4. 没有把 `.env*`、`.cache/`、`node_modules/` 提交进去（`git status` 自己看一眼）。
+
+## 已知环境限制（别浪费时间重试）
+
+- **Node 工具链在 DSH 沙箱里跑不起来**：pnpm 装包要 junction、Nuxt dev/build 要 spawn（Nitro worker、esbuild），沙箱一律 `EPERM`。前端命令请在普通终端或 CI 执行。Go 后端不受影响。
+- pnpm 在 Windows 下可能生成指向被改写的 junction（`Global\G:\...`）；`.npmrc` 已设 `node-linker=hoisted`。仍失败时退化为：`cd apps/web && npm install --ignore-scripts && node node_modules/nuxt/bin/nuxt.mjs prepare`。
+- Go 依赖被钉在兼容 1.25 的版本（`goose v3.27.0`、`pgx v5.8.0`、`x/term v0.42.0`、`x/crypto v0.48.0`）。升级它们必须同时验证 `GOTOOLCHAIN=local` 下还能编译。
+- `go` 的构建缓存默认在用户目录，沙箱内需要指到仓库内：`GOCACHE` / `GOMODCACHE` / `GOPATH` 指向 `.cache/`。
+
+## 提交
+
+- 信息格式：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor`）。
+- 一次提交只做一件事；迁移与使用它的代码放在同一个提交里。
