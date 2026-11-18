@@ -1,0 +1,9 @@
+{
+  "name": "mars",
+  "private": true,
+  "packageManager": "pnpm@11.28.9",
+  "scripts": {
+    "dev:web": "pnpm --filter @mars/web dev",
+    "build:web": "pnpm --filter @mars/web build"
+  }
+}

@@ -1,0 +1,51 @@
+package app
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/joelabx/mars/services/api/internal/authn"
+	"github.com/joelabx/mars/services/api/internal/config"
+	"github.com/joelabx/mars/services/api/internal/errs"
+	"github.com/joelabx/mars/services/api/internal/httpx"
+	"github.com/joelabx/mars/services/api/internal/modules/auth"
+)
+
+// New 是唯一的组装点：中间件顺序、模块注册、依赖注入都在这一个文件里。
+// 加一个新能力 = 在这里多三行，而不是改平台层。
+func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
+	cookie := authn.CookieConfig{Name: cfg.CookieName, Secure: cfg.CookieSecure, Idle: cfg.SessionIdle}
+
+	authRepo := auth.NewRepo(pool)
+	authSvc := auth.NewService(authRepo, log, cookie, cfg.SessionIdle, cfg.SessionAbsolute)
+	authHandler := auth.NewHandler(authSvc, cookie)
+	session := &authn.SessionMiddleware{Cfg: cookie, Auth: authSvc.Authenticate}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := pool.Ping(ctx); err != nil {
+			httpx.WriteError(w, r, errs.Internal(err))
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+
+	authHandler.Register(mux, session.RequireUser)
+
+	var h http.Handler = mux
+	h = httpx.SameOriginOnly(h)
+	h = httpx.AccessLog(log)(h)
+	h = httpx.Recover(log)(h)
+	h = httpx.RealIP(cfg.TrustedProxies)(h)
+	h = httpx.RequestID(h)
+	return h
+}

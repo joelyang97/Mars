@@ -1,0 +1,166 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/joelabx/mars/services/api/internal/authn"
+	"github.com/joelabx/mars/services/api/internal/errs"
+	"github.com/joelabx/mars/services/api/internal/ratelimit"
+)
+
+// 登录失败一律返回同一句话：不区分“邮箱不存在”和“密码错误”。
+var errInvalidCredentials = errs.New(errs.CodeInvalidCredentials, http.StatusUnauthorized, "邮箱或密码错误")
+
+type LoginInput struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type LoginMeta struct {
+	IP        string
+	UserAgent string
+}
+
+type LoginResult struct {
+	Token     string
+	ExpiresAt time.Time
+	Principal authn.Principal
+}
+
+type Service struct {
+	repo     *Repo
+	log      *slog.Logger
+	cookie   authn.CookieConfig
+	idle     time.Duration
+	absolute time.Duration
+	ipLimit  *ratelimit.Limiter
+	acctLim  *ratelimit.Limiter
+}
+
+func NewService(repo *Repo, log *slog.Logger, cookie authn.CookieConfig, idle, absolute time.Duration) *Service {
+	authn.WarmPasswordHashing()
+	return &Service{
+		repo:     repo,
+		log:      log,
+		cookie:   cookie,
+		idle:     idle,
+		absolute: absolute,
+		ipLimit:  ratelimit.New(10, 5*time.Minute),
+		acctLim:  ratelimit.New(5, 15*time.Minute),
+	}
+}
+
+func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (LoginResult, error) {
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	if email == "" || in.Password == "" {
+		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱和密码不能为空")
+	}
+	if len(in.Password) > 1024 || len(email) > 320 {
+		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱或密码超出长度限制")
+	}
+
+	if ok, wait := s.ipLimit.Allow("ip:" + meta.IP); !ok {
+		return LoginResult{}, tooMany(wait)
+	}
+	if ok, wait := s.acctLim.Allow("acct:" + email); !ok {
+		return LoginResult{}, tooMany(wait)
+	}
+
+	user, err := s.repo.UserByEmail(ctx, email)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		// 账不存在也要真跑一次 argon2，否则响应时间就是账号枚举接口
+		authn.VerifyDummy(in.Password)
+		s.log.Warn("login failed", "reason", "unknown_user", "ip", meta.IP)
+		return LoginResult{}, errInvalidCredentials
+	case err != nil:
+		return LoginResult{}, errs.Internal(fmt.Errorf("查询用户: %w", err))
+	}
+	if user.Disabled {
+		authn.VerifyDummy(in.Password)
+		s.log.Warn("login failed", "reason", "disabled", "user_id", user.ID, "ip", meta.IP)
+		return LoginResult{}, errInvalidCredentials
+	}
+
+	matched, needsRehash, err := authn.VerifyPassword(user.PasswordHash, in.Password)
+	if err != nil {
+		return LoginResult{}, errs.Internal(fmt.Errorf("校验密码: %w", err))
+	}
+	if !matched {
+		s.log.Warn("login failed", "reason", "bad_password", "user_id", user.ID, "ip", meta.IP)
+		return LoginResult{}, errInvalidCredentials
+	}
+
+	// 参数升级：用户下次登录时顺手把旧哈希换成当前参数，不需要迁移脚本
+	if needsRehash {
+		if h, err := authn.HashPassword(in.Password); err == nil {
+			if err := s.repo.UpdatePasswordHash(ctx, user.ID, h); err != nil {
+				s.log.Warn("rehash failed", "user_id", user.ID, "err", err)
+			}
+		}
+	}
+
+	token, hash, err := authn.NewToken()
+	if err != nil {
+		return LoginResult{}, errs.Internal(fmt.Errorf("生成会话: %w", err))
+	}
+	now := time.Now()
+	idleExp := now.Add(s.idle)
+	absExp := now.Add(s.absolute)
+	if err := s.repo.CreateSession(ctx, hash, user.ID, idleExp, absExp, meta.IP, meta.UserAgent); err != nil {
+		return LoginResult{}, errs.Internal(fmt.Errorf("写入会话: %w", err))
+	}
+
+	s.log.Info("login ok", "user_id", user.ID, "ip", meta.IP)
+	return LoginResult{
+		Token:     token,
+		ExpiresAt: idleExp,
+		Principal: authn.Principal{
+			UserID:      user.ID,
+			Email:       user.Email,
+			DisplayName: user.DisplayName,
+			Role:        user.Role,
+		},
+	}, nil
+}
+
+func (s *Service) Logout(ctx context.Context, rawToken string) error {
+	if err := s.repo.DeleteSession(ctx, authn.HashToken(rawToken)); err != nil {
+		return errs.Internal(fmt.Errorf("删除会话: %w", err))
+	}
+	return nil
+}
+
+// Authenticate 供中间件使用。只有剩余寿命不足一半时才写库续期，
+// 否则每个请求都会多一次 UPDATE。
+func (s *Service) Authenticate(ctx context.Context, tokenHash []byte) (*authn.Principal, error) {
+	p, idleExp, err := s.repo.SessionUser(ctx, tokenHash)
+	if errors.Is(err, ErrNotFound) {
+		return nil, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "会话已失效，请重新登录")
+	}
+	if err != nil {
+		return nil, errs.Internal(fmt.Errorf("读取会话: %w", err))
+	}
+	now := time.Now()
+	if idleExp.Sub(now) < s.idle/2 {
+		if err := s.repo.TouchSession(ctx, tokenHash, now.Add(s.idle)); err != nil {
+			s.log.Warn("session touch failed", "user_id", p.UserID, "err", err)
+		}
+	}
+	return p, nil
+}
+
+func tooMany(wait time.Duration) error {
+	secs := int(wait.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	return errs.New(errs.CodeTooManyRequests, http.StatusTooManyRequests,
+		fmt.Sprintf("登录尝试过于频繁，请 %d 秒后重试", secs))
+}
