@@ -35,8 +35,10 @@ pnpm dev:web          # :3000，/api/** 反代到 :8080
 pnpm build:web
 
 # 端到端（会自建临时账号、跑完自动清理）
-.\scripts\smoke.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1
 ```
+
+冒烟脚本必须用上面这条显式带 `-ExecutionPolicy Bypass` 的方式调用：本机默认策略是 `RemoteSigned`，直接 `.\scripts\smoke.ps1` 会被拒绝执行。脚本同时兼容 Windows PowerShell 5.1 与 pwsh 7（本机没有 `pwsh`），修改时保持文件为 **UTF-8 BOM + LF** —— 5.1 在没有 BOM 时会按 ANSI 读取，中文注释会被解析成乱码。
 
 本机网络/沙箱需要时：
 
