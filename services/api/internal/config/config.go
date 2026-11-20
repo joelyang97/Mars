@@ -10,27 +10,33 @@ import (
 )
 
 type Config struct {
-	Env             string
-	Addr            string
-	DatabaseURL     string
-	CookieName      string
-	CookieSecure    bool
-	SessionIdle     time.Duration
-	SessionAbsolute time.Duration
-	TrustedProxies  []string
-	LogLevel        slog.Level
+	Env               string
+	Addr              string
+	DatabaseURL       string
+	CookieName        string
+	CookieSecure      bool
+	SessionIdle       time.Duration
+	SessionAbsolute   time.Duration
+	TrustedProxies    []string
+	AllowedOrigins    []string
+	LoginIPLimit      int
+	LoginAccountLimit int
+	LogLevel          slog.Level
 }
 
 func Load() (Config, error) {
 	env := envOr("APP_ENV", "dev")
 	c := Config{
-		Env:             env,
-		Addr:            envOr("APP_ADDR", ":8080"),
-		DatabaseURL:     os.Getenv("POSTGRES_URL"),
-		SessionIdle:     durationOr("SESSION_IDLE", 7*24*time.Hour),
-		SessionAbsolute: durationOr("SESSION_ABSOLUTE", 30*24*time.Hour),
-		TrustedProxies:  splitList(envOr("TRUSTED_PROXIES", "127.0.0.1,::1")),
-		LogLevel:        levelOr("LOG_LEVEL", slog.LevelInfo),
+		Env:               env,
+		Addr:              envOr("APP_ADDR", ":8080"),
+		DatabaseURL:       os.Getenv("POSTGRES_URL"),
+		SessionIdle:       durationOr("SESSION_IDLE", 7*24*time.Hour),
+		SessionAbsolute:   durationOr("SESSION_ABSOLUTE", 30*24*time.Hour),
+		TrustedProxies:    splitList(envOr("TRUSTED_PROXIES", "127.0.0.1,::1")),
+		AllowedOrigins:    splitList(envOr("ALLOWED_ORIGINS", defaultAllowedOrigins(env))),
+		LoginIPLimit:      intOr("LOGIN_IP_LIMIT", 10),
+		LoginAccountLimit: intOr("LOGIN_ACCOUNT_LIMIT", 5),
+		LogLevel:          levelOr("LOG_LEVEL", slog.LevelInfo),
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("POSTGRES_URL 未设置")
@@ -92,6 +98,27 @@ func levelOr(key string, fallback slog.Level) slog.Level {
 	default:
 		return fallback
 	}
+}
+
+func intOr(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+// 开发环境默认放行本地前端源；生产环境应显式配置 ALLOWED_ORIGINS，
+// 或者由反代转发 X-Forwarded-Host（Nitro 已代转）。
+func defaultAllowedOrigins(env string) string {
+	if env == "prod" {
+		return ""
+	}
+	return "http://localhost:3000,http://127.0.0.1:3000"
 }
 
 func splitList(v string) []string {

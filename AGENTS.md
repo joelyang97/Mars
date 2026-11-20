@@ -108,9 +108,10 @@ $env:GOTOOLCHAIN = 'local'
 
 - 会话：数据库里只存 token 的 SHA-256（`sessions.token_hash` 主键），原文只出现在 Cookie。
 - Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀（`APP_ENV=prod` 时自动切换）。
+- 跨站校验：`httpx.SameOriginOnly` 依次比对 `Origin` 与 `r.Host`、`X-Forwarded-Host`、`ALLOWED_ORIGINS`。**反代会改写 Host**（Nitro 到 Go 看到的是 `127.0.0.1:8080`），所以反代必须转发原始 Host，否则所有登录请求都被判成跨站 403。改这一层时先看 `middleware_test.go` 的用例表。
 - 密码：argon2id，参数随 PHC 字符串存储。**改参数时必须保留 `VerifyPassword` 的 rehash 路径**，否则老用户永远停在旧参数。
 - 登录失败：无论账号是否存在都返回同一文案；账号不存在时也要跑 `authn.VerifyDummy`，否则响应时间就是账号枚举接口。
-- 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。
+- 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。阈值可用 `LOGIN_IP_LIMIT` / `LOGIN_ACCOUNT_LIMIT` 覆盖，冒烟脚本会把 IP 维度放宽。
 - 日志：可以记 user_id / ip / 失败原因，**绝不记密码、token、Cookie 值**。`scripts/smoke.ps1` 会断言这一点。
 
 ## 代码风格
@@ -134,7 +135,7 @@ $env:GOTOOLCHAIN = 'local'
 声称“做完了”之前，以下必须为真：
 
 1. `go build ./...`、`go test ./...`、`go vet ./...` 全过。
-2. 动了鉴权/会话/中间件 → `scripts/smoke.ps1` 17/17 通过。
+2. 动了鉴权/会话/中间件 → `scripts/smoke.ps1` 18/18 通过。
 3. 动了前端 → 在**普通终端**跑通 `pnpm dev:web`，确认 `/login` → 登录 → 首页 SSR 无闪烁。
 4. 没有把 `.env*`、`.cache/`、`node_modules/` 提交进去（`git status` 自己看一眼）。
 

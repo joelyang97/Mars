@@ -33,6 +33,39 @@ type LoginResult struct {
 	Principal authn.Principal
 }
 
+// Limits 是登录限流的可调参数；测试与本地开发可以放宽。
+type Limits struct {
+	IPLimit       int
+	AccountLimit  int
+	IPWindow      time.Duration
+	AccountWindow time.Duration
+}
+
+func DefaultLimits() Limits {
+	return Limits{
+		IPLimit:       10,
+		AccountLimit:  5,
+		IPWindow:      5 * time.Minute,
+		AccountWindow: 15 * time.Minute,
+	}
+}
+
+func (l Limits) normalized() Limits {
+	if l.IPLimit <= 0 {
+		l.IPLimit = 10
+	}
+	if l.AccountLimit <= 0 {
+		l.AccountLimit = 5
+	}
+	if l.IPWindow <= 0 {
+		l.IPWindow = 5 * time.Minute
+	}
+	if l.AccountWindow <= 0 {
+		l.AccountWindow = 15 * time.Minute
+	}
+	return l
+}
+
 type Service struct {
 	repo     *Repo
 	log      *slog.Logger
@@ -43,16 +76,17 @@ type Service struct {
 	acctLim  *ratelimit.Limiter
 }
 
-func NewService(repo *Repo, log *slog.Logger, cookie authn.CookieConfig, idle, absolute time.Duration) *Service {
+func NewService(repo *Repo, log *slog.Logger, cookie authn.CookieConfig, idle, absolute time.Duration, limits Limits) *Service {
 	authn.WarmPasswordHashing()
+	limits = limits.normalized()
 	return &Service{
 		repo:     repo,
 		log:      log,
 		cookie:   cookie,
 		idle:     idle,
 		absolute: absolute,
-		ipLimit:  ratelimit.New(10, 5*time.Minute),
-		acctLim:  ratelimit.New(5, 15*time.Minute),
+		ipLimit:  ratelimit.New(limits.IPLimit, limits.IPWindow),
+		acctLim:  ratelimit.New(limits.AccountLimit, limits.AccountWindow),
 	}
 }
 

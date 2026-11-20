@@ -10,6 +10,8 @@ $env:GOPATH = Join-Path $root '.cache\go'
 $env:GOCACHE = Join-Path $root '.cache\go-build'
 $env:GOMODCACHE = Join-Path $root '.cache\go-mod'
 $env:GOTOOLCHAIN = 'local'
+# 冒烟要发多次登录请求，放宽 IP 维度；账号维度保持默认，用来验证 429
+$env:LOGIN_IP_LIMIT = '100'
 if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn,direct' }
 
 $binDir = Join-Path $root '.cache\bin'
@@ -31,6 +33,21 @@ $email = 'dev@mars.local'
 Write-Host '== user-create =='
 $password | & $exe user-create --email $email --name 'Dev Test' --password-stdin
 if ($LASTEXITCODE -ne 0) { throw 'user-create failed' }
+
+Write-Host '== 清理旧实例 =='
+# 端口被上一轮遗留的实例占用时，新进程会绑定失败，请求会打到旧二进制上，
+# 测试结果会“看起来在跑但测的是旧代码”。这里只清理自己的进程，其他进程直接报错。
+$stale = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty OwningProcess -Unique
+foreach ($procId in $stale) {
+    $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if ($proc -and $proc.Path -eq $exe) {
+        & taskkill.exe /PID $procId /T /F 2>&1 | Out-Null
+        Write-Host "  已清理旧实例 pid=$procId"
+    } else {
+        throw "端口 8080 被其他进程占用: pid=$procId $(if ($proc) { $proc.ProcessName })"
+    }
+}
 
 $outLog = Join-Path $root '.cache\api.out.log'
 $errLog = Join-Path $root '.cache\api.err.log'
@@ -95,6 +112,12 @@ try {
     Check '已登录 /me 200' ($r.Status -eq 200) "$($r.Status) $($r.Body)"
     Check '/me 返回正确邮箱' ($r.Body -match [regex]::Escape($email)) $r.Body
     Check '/me 不泄露 password_hash' (-not ($r.Body -match 'password')) $r.Body
+
+    # 反代会把 Host 改写成 127.0.0.1:8080，而浏览器 Origin 仍是用户地址栏的源；
+    # Go 靠 X-Forwarded-Host 认回同源，否则登录会被 403。
+    $r = Invoke-Curl -Method POST -Path '/api/auth/login' -Body (Json-Body $email $password) `
+        -Headers @('Origin: http://localhost:3000', 'X-Forwarded-Host: localhost:3000')
+    Check '反代改写 Host 后同源写请求仍放行' ($r.Status -eq 200) "$($r.Status) $($r.Body)"
 
     $r = Invoke-Curl -Method POST -Path '/api/auth/login' -Body (Json-Body $email $password) -Headers @('Origin: http://evil.example')
     Check '跨站 Origin 被拒 403' ($r.Status -eq 403) $r.Status

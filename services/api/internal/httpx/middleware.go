@@ -85,20 +85,59 @@ func ClientIP(r *http.Request) string {
 
 // SameOriginOnly 拦截跨站写请求。SameSite=Lax 已经挡住大部分场景，
 // 这层是纵深防御，代价接近零，所以不做 CSRF token。
-func SameOriginOnly(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-			if origin := r.Header.Get("Origin"); origin != "" {
-				u, err := url.Parse(origin)
-				if err != nil || !strings.EqualFold(u.Host, r.Host) {
-					WriteError(w, r, errs.New(errs.CodeForbidden, http.StatusForbidden, "跨站请求被拒绝"))
-					return
+//
+// 判定“同源”时不能只看 r.Host：请求经过 Nitro/Caddy 反代后 Host 可能已被改写，
+// 而浏览器发来的 Origin 仍是用户地址栏里的源。因此依次接受：
+//  1. Origin 的 host == r.Host（直连，或反代保留了 Host）
+//  2. Origin 的 host == X-Forwarded-Host（反代改写了 Host 但转发了原值）
+//  3. Origin 在 ALLOWED_ORIGINS 白名单里（前端与 API 不同端口/域名）
+func SameOriginOnly(allowedOrigins []string) func(http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(allowedOrigins))
+	for _, raw := range allowedOrigins {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
+			allowed[strings.ToLower(u.Host)] = struct{}{}
+		}
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+				// 没有 Origin 的情况（curl、服务端调用、老浏览器）不做拦截，
+				// 此时 SameSite=Lax 仍然生效。
+				if origin := r.Header.Get("Origin"); origin != "" {
+					if !originAllowed(origin, r, allowed) {
+						WriteError(w, r, errs.New(errs.CodeForbidden, http.StatusForbidden, "跨站请求被拒绝"))
+						return
+					}
 				}
 			}
-		}
-		next.ServeHTTP(w, r)
-	})
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func originAllowed(origin string, r *http.Request, allowed map[string]struct{}) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false // 包括 Origin: null
+	}
+	originHost := strings.ToLower(u.Host)
+	if originHost == strings.ToLower(r.Host) {
+		return true
+	}
+	if forwarded := firstValue(r.Header.Get("X-Forwarded-Host")); forwarded != "" && originHost == strings.ToLower(forwarded) {
+		return true
+	}
+	_, ok := allowed[originHost]
+	return ok
+}
+
+func firstValue(header string) string {
+	if i := strings.IndexByte(header, ','); i >= 0 {
+		header = header[:i]
+	}
+	return strings.TrimSpace(header)
 }
 
 func Recover(log *slog.Logger) func(http.Handler) http.Handler {

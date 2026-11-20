@@ -21,7 +21,14 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
 	cookie := authn.CookieConfig{Name: cfg.CookieName, Secure: cfg.CookieSecure, Idle: cfg.SessionIdle}
 
 	authRepo := auth.NewRepo(pool)
-	authSvc := auth.NewService(authRepo, log, cookie, cfg.SessionIdle, cfg.SessionAbsolute)
+	limits := auth.DefaultLimits()
+	if cfg.LoginIPLimit > 0 {
+		limits.IPLimit = cfg.LoginIPLimit
+	}
+	if cfg.LoginAccountLimit > 0 {
+		limits.AccountLimit = cfg.LoginAccountLimit
+	}
+	authSvc := auth.NewService(authRepo, log, cookie, cfg.SessionIdle, cfg.SessionAbsolute, limits)
 	authHandler := auth.NewHandler(authSvc, cookie)
 	session := &authn.SessionMiddleware{Cfg: cookie, Auth: authSvc.Authenticate}
 
@@ -42,7 +49,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
 	authHandler.Register(mux, session.RequireUser)
 
 	var h http.Handler = mux
-	h = httpx.SameOriginOnly(h)
+	h = httpx.SameOriginOnly(cfg.AllowedOrigins)(h)
 	h = httpx.AccessLog(log)(h)
 	h = httpx.Recover(log)(h)
 	h = httpx.RealIP(cfg.TrustedProxies)(h)
