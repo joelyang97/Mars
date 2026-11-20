@@ -45,7 +45,6 @@ onMounted(async () => {
   <main class="page">
     <form class="card" @submit.prevent="submit">
       <h1>登录</h1>
-      <p class="hint">本站在此没有注册入口，账号由管理员创建。</p>
 
       <label>
         <span>邮箱</span>
@@ -100,7 +99,6 @@ onMounted(async () => {
   background: #151922;
 }
 h1 { margin: 0; font-size: 22px; }
-.hint { margin: 0; font-size: 13px; color: #8b93a7; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: #aab2c5; }
 input {
   padding: 10px 12px;
