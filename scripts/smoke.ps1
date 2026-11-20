@@ -17,7 +17,10 @@ if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn,direct' }
 $binDir = Join-Path $root '.cache\bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $exe = Join-Path $binDir 'api.exe'
-$base = 'http://127.0.0.1:8080'
+# 默认 8080；已被其他程序占用时可用 $env:SMOKE_PORT 换一个
+$port = if ($env:SMOKE_PORT) { [int]$env:SMOKE_PORT } else { 8080 }
+$env:APP_ADDR = ":$port"
+$base = "http://127.0.0.1:$port"
 $respFile = Join-Path $root '.cache\resp.json'
 $cookieJar = Join-Path $root '.cache\cookies.txt'
 Remove-Item $respFile, $cookieJar -ErrorAction SilentlyContinue
@@ -31,22 +34,29 @@ $password = -join (1..24 | ForEach-Object { $alphabet[(Get-Random -Maximum $alph
 $email = 'dev@mars.local'
 
 Write-Host '== user-create =='
+# 上一次异常退出可能留下同名账号，先清掉，保证脚本可重复执行
+& $exe user-delete --email $email --yes 2>&1 | Out-Null
 $password | & $exe user-create --email $email --name 'Dev Test' --password-stdin
 if ($LASTEXITCODE -ne 0) { throw 'user-create failed' }
 
 Write-Host '== 清理旧实例 =='
 # 端口被上一轮遗留的实例占用时，新进程会绑定失败，请求会打到旧二进制上，
 # 测试结果会“看起来在跑但测的是旧代码”。这里只清理自己的进程，其他进程直接报错。
-$stale = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue |
+$stale = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
     Select-Object -ExpandProperty OwningProcess -Unique
 foreach ($procId in $stale) {
     $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
-    if ($proc -and $proc.Path -eq $exe) {
+    if (-not $proc) { continue }  # 进程刚退出，端口即将释放
+    if ($proc.Path -eq $exe) {
         & taskkill.exe /PID $procId /T /F 2>&1 | Out-Null
         Write-Host "  已清理旧实例 pid=$procId"
     } else {
-        throw "端口 8080 被其他进程占用: pid=$procId $(if ($proc) { $proc.ProcessName })"
+        throw "端口 $port 被其他进程占用: pid=$procId $($proc.ProcessName)；可用 `$env:SMOKE_PORT 换端口"
     }
+}
+for ($i = 0; $i -lt 20; $i++) {
+    if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 250
 }
 
 $outLog = Join-Path $root '.cache\api.out.log'
