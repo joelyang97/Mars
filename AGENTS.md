@@ -18,6 +18,7 @@
 - 后端唯一入口：`services/api/cmd/api`（`serve` / `migrate` / `db-create` / `user-create` / `user-passwd` / `user-delete`）。
 - `.env.local` 已被 git 忽略；`.env.example` 是模板。**任何情况下不要把凭据写进代码或提交。**
 - 没有注册端点，账号只能由 CLI 创建。不要“顺手加一个注册接口”。
+- 版本号唯一真相源是 git tag `vX.Y.Z`；构建时用 `-ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=vX.Y.Z"` 注入，`api version` 与 `/healthz` 会显示它，未注入时为 `dev`。
 
 ## 常用命令
 
@@ -114,6 +115,12 @@ $env:GOTOOLCHAIN = 'local'
 - 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。阈值可用 `LOGIN_IP_LIMIT` / `LOGIN_ACCOUNT_LIMIT` 覆盖，冒烟脚本会把 IP 维度放宽。
 - 日志：可以记 user_id / ip / 失败原因，**绝不记密码、token、Cookie 值**。`scripts/smoke.ps1` 会断言这一点。
 
+## 开发约定
+
+1. **git工作流**：在进行开发时，遵循[git工作流](docs/git工作流说明.md)中的约定在开发、发布前操作分支。
+2. **版本号**：项目中的版本号遵循[Semantic Versioning](https://semver.org/spec/v2.0.0.html)中的约定进行递增。
+3. **CHANGELOG**: 在项目进入到release阶段时，在项目根目录的[CHANGELOG.md](./CHANGELOG.md)追加ChangeLog.
+
 ## 代码风格
 
 **Go**
@@ -138,6 +145,8 @@ $env:GOTOOLCHAIN = 'local'
 2. 动了鉴权/会话/中间件 → `scripts/smoke.ps1` 18/18 通过。
 3. 动了前端 → 在**普通终端**跑通 `pnpm dev:web`，确认 `/login` → 登录 → 首页 SSR 无闪烁。
 4. 没有把 `.env*`、`.cache/`、`node_modules/` 提交进去（`git status` 自己看一眼）。
+5. 改动落在 `dev` 或 `feature/*` 上；`main` 只由 `release/*`、`hotfix/*` 合并更新，不接受直接提交。
+6. 发布时：`CHANGELOG.md` 有对应版本条目、`git tag vX.Y.Z` 与 `release/X.Y.Z` 一致、`api version` 输出与 tag 一致。
 
 ## 已知环境限制（别浪费时间重试）
 
@@ -148,5 +157,6 @@ $env:GOTOOLCHAIN = 'local'
 
 ## 提交
 
-- 信息格式：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor`）。
+- 信息格式：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf`）。
 - 一次提交只做一件事；迁移与使用它的代码放在同一个提交里。
+- 提交前确认当前在 `dev` 或 `feature/*` 上，不在 `main` 上直接提交；分支与发布流程见 [docs/git工作流说明.md](docs/git工作流说明.md)。
