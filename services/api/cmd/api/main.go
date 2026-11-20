@@ -29,6 +29,7 @@ import (
 
 	"github.com/joelabx/mars/services/api/internal/app"
 	"github.com/joelabx/mars/services/api/internal/authn"
+	"github.com/joelabx/mars/services/api/internal/buildinfo"
 	"github.com/joelabx/mars/services/api/internal/config"
 	"github.com/joelabx/mars/services/api/internal/db"
 	"github.com/joelabx/mars/services/api/internal/logger"
@@ -60,6 +61,9 @@ func main() {
 		err = runUserPasswd(os.Args[2:])
 	case "user-delete":
 		err = runUserDelete(os.Args[2:])
+	case "version":
+		fmt.Println(buildinfo.Version)
+		return
 	case "help", "-h", "--help":
 		usage()
 		return
@@ -85,6 +89,7 @@ func usage() {
   user-create   创建账号
   user-passwd   重置账号密码
   user-delete   删除账号（级联删除其会话）
+  version       打印构建版本号
 `)
 }
 
@@ -115,7 +120,7 @@ func runServe() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", cfg.Addr, "env", cfg.Env, "cookie", cfg.CookieName)
+		log.Info("listening", "addr", cfg.Addr, "env", cfg.Env, "cookie", cfg.CookieName, "version", buildinfo.Version)
 		errCh <- srv.ListenAndServe()
 	}()
 

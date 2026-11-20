@@ -65,6 +65,7 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 5. **迁移只进不退**：schema 变更只通过 `migrations/*.sql`，上线前单独跑 `migrate`。
 6. **同源**：浏览器只和 Nuxt 通信，`/api/**` 由 Nitro 反代，因此不需要 CORS，也不需要 CSRF token。
 
+
 ## 鉴权设计要点
 
 - 会话是**数据库里的随机 token**（只存 SHA-256），不是 JWT；登出立即失效。
@@ -83,6 +84,20 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 # 单元测试
 go test ./...
 ```
+
+## 版本与发布
+
+版本号以 git tag `vX.Y.Z` 为唯一真相源，版本语义按 MAJOR/MINOR/PATCH 对应“公开 URL 与 `/api` 契约变化 / 新增能力 / 修复”，细则和分支流程见 [docs/git工作流说明.md](docs/git工作流说明.md)。
+
+构建时注入版本，使其在运行时可见：
+
+```bash
+go build -ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=v0.1.0" -o bin/api ./services/api/cmd/api
+./bin/api version             # v0.1.0
+curl localhost:8080/healthz   # {"status":"ok","version":"v0.1.0"}
+```
+
+未注入时显示 `dev`。前端版本在 `apps/web/package.json` 的 `version` 字段，发布时与 tag 一起改。
 
 ## 已知限制
 
