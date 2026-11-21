@@ -61,15 +61,15 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 | calendar | POST | `/api/calendar/events` | requireUser | 新建日历事件 |
 | calendar | DELETE | `/api/calendar/events/{id}` | requireUser | 删除日历事件 |
 | rss | GET | `/api/rss/feeds` | requireUser | 列出订阅源 |
-| rss | POST | `/api/rss/feeds` | requireUser | 新建订阅源；数量上限 200，超限 409 |
-| rss | DELETE | `/api/rss/feeds/{id}` | requireUser | 删除订阅源 |
-| rss | POST | `/api/rss/feeds/{id}/refresh` | requireUser | 刷新单个订阅源 |
-| rss | POST | `/api/rss/refresh` | requireUser | 全量刷新（同步，单轮并发抓取上限 8） |
+| rss | POST | `/api/rss/feeds` | requireOwner | 新建订阅源；数量上限 200，超限 409 |
+| rss | DELETE | `/api/rss/feeds/{id}` | requireOwner | 删除订阅源 |
+| rss | POST | `/api/rss/feeds/{id}/refresh` | requireOwner | 刷新单个订阅源 |
+| rss | POST | `/api/rss/refresh` | requireOwner | 全量刷新（同步，单轮并发抓取上限 8） |
 | rss | GET | `/api/rss/items` | requireUser | 列出条目，支持 `limit` 与 `feedId` |
 | 运维 | GET | `/healthz` | 公开 | 进程存活，返回 `{status, version}` |
 | 运维 | GET | `/readyz` | 公开 | 包含数据库连通性 |
 
-**auth / calendar / rss 三个模块的端点全部挂在 `session.RequireUser` 下，唯一例外是登录本身**；`/healthz`、`/readyz` 是运维探针。
+**auth / calendar / rss 三个模块的端点全部要求登录，唯一例外是登录本身**；RSS 的写端点额外要求 `owner`，`editor` 只能读取。`/healthz`、`/readyz` 是运维探针。
 
 错误统一为 `{"error":{"code","message"},"requestId"}`（`requestId` 字段恒在，缺失时为空串），前端只应依赖 `code`。
 
@@ -80,16 +80,16 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 3. **一个模块一个组装点**：路由、依赖、中间件顺序只在 `internal/app/app.go` 里接线。中间件顺序固定为 `RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux`。
 4. **单实现不写 interface**，等真需要替换时再加。
 5. **迁移只进不退**：schema 变更只通过 `migrations/*.sql`，上线前单独跑 `migrate`。
-6. **同源**：浏览器只和 Nuxt 通信，`/api/**` 由 Nitro 反代（`apps/web/server/routes/api/[...path].js`，单次反代超时 120s），因此不需要 CORS，也不需要 CSRF token。
+6. **同源**：浏览器只和 Nuxt 通信，`/api/**` 由 Nitro 反代（`apps/web/server/routes/api/[...path].js`，单次反代超时 300s），因此不需要 CORS，也不需要 CSRF token。反代同时转发原始 Host，并在缺少 `X-Forwarded-For` 时补客户端 socket 地址。
 
 ## 鉴权设计要点
 
 - 会话是**数据库里的随机 token**（只存 SHA-256），不是 JWT；登出立即失效。
 - Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境启用 `Secure` 和 `__Host-` 前缀。装配时会拦截两种自毁配置：`__Host-` 前缀却 `COOKIE_SECURE=false`、`APP_ENV=prod` 显式关掉 Secure。
-- 7 天滑动过期 + 30 天绝对上限，剩余不足一半才写库续期。
+- 7 天滑动过期 + 30 天绝对上限，剩余不足一半才写库续期；续期时数据库与浏览器 Cookie 一起延长。
 - Argon2id（64 MiB / 2 轮），参数随哈希存，登录时按需 rehash。
 - 账号不存在时也跑一次假校验，避免用响应时间枚举邮箱。
-- 登录限流：IP 10 次/5 分钟、账号 5 次/15 分钟（内存实现，单实例够用）。**判定顺序是账号维度在前、IP 维度在后**：反复打同一个已超限账号的请求不再消耗 IP 配额，避免同一 NAT 出口下的真人被连带 429；横扫多个邮箱仍会逐个消耗 IP 配额。
+- 登录限流：IP 10 次/5 分钟、账号 5 次/15 分钟（内存实现，单实例够用）。**判定顺序是账号维度在前、IP 维度在后**：账号维度只惩罚失败尝试，成功登录会立即回退该账号配额；IP 维度仍对全部尝试计数，用来挡住并发 Argon2 消耗。反复打同一个已超限账号的请求不再消耗 IP 配额。
 - 改密默认吊销该账号全部会话（`--keep-sessions` 可保留）。
 
 ## 验证
@@ -122,7 +122,7 @@ curl localhost:8080/healthz   # {"status":"ok","version":"v0.1.0"}
 - `.npmrc` 里已配置国内镜像与 `node-linker=hoisted`（Windows 下更稳）。若 `pnpm install` 出问题，可在 `apps/web` 里退化为 `npm install --ignore-scripts`，再手动跑一次 `node node_modules/nuxt/bin/nuxt.mjs prepare`。
 - RSS 抓取的出站地址一律拦截回环、内网、链路本地与组播地址（SSRF 防护），重定向上限 3 跳；因此**无法订阅只在内网可达的源**。
 - `rss_items` 每个源只保留最近 50 条，且没有按时间的保留期——条目会随抓取被裁剪。
-- `POST /api/rss/refresh` 是同步接口，最坏耗时约“源数量 × `RSS_FETCH_TIMEOUT`”，反代侧给了 120s 硬上限。
+- `POST /api/rss/refresh` 是同步接口。默认 200 个源、并发 8、单源超时 8 秒，最坏约 200 秒；Go 侧为该端点放宽写超时到 4 分钟，反代侧给了 300s 硬上限。
 
 ## 下一步
 

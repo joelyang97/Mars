@@ -1,7 +1,10 @@
 package rss
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -9,12 +12,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/transform"
 )
 
 const (
@@ -23,6 +30,9 @@ const (
 	maxSummaryRunes   = 300
 	maxTitleRunes     = 200
 	maxFeedTitleRunes = 200
+	maxItemsPerFeed   = 200
+	maxGUIDRunes      = 512
+	maxLinkRunes      = 2048
 )
 
 // 抓取失败原因会直接进响应体，所以只用中文短句，
@@ -64,6 +74,39 @@ const maxRedirects = 3
 // errBlockedAddr 表示目标地址落在禁止出站的网段；对外一律归一成 ErrFetchConnect。
 var errBlockedAddr = errors.New("rss: 目标地址不允许访问")
 
+// 标准库的 IsPrivate 只覆盖 RFC1918 / RFC4193；云厂商元数据、CGNAT、
+// 文档网段等仍需显式拦截。尤其是 100.100.100.200（阿里云元数据）
+// 落在 100.64.0.0/10，不能依赖 IsPrivate。
+var blockedIPPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
 func NewFetcher(timeout time.Duration) *Fetcher {
 	if timeout <= 0 {
 		timeout = 8 * time.Second
@@ -103,6 +146,16 @@ func checkIPAllowed(ip net.IP, allowLoopback bool) error {
 	}
 	if allowLoopback && ip.IsLoopback() {
 		return nil
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return errBlockedAddr
+	}
+	addr = addr.Unmap()
+	for _, prefix := range blockedIPPrefixes {
+		if prefix.Contains(addr) {
+			return errBlockedAddr
+		}
 	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
@@ -234,7 +287,9 @@ type atomLinkX struct {
 // ParseFeed 是纯函数：字节进，领域结构出，便于表驱动测试。
 func ParseFeed(body []byte, fetchedAt time.Time) (ParsedFeed, error) {
 	var doc feedDocument
-	if err := xml.Unmarshal(body, &doc); err != nil {
+	dec := xml.NewDecoder(bytes.NewReader(body))
+	dec.CharsetReader = charsetReader
+	if err := dec.Decode(&doc); err != nil {
 		return ParsedFeed{}, ErrFetchFormat
 	}
 	switch doc.XMLName.Local {
@@ -247,6 +302,14 @@ func ParseFeed(body []byte, fetchedAt time.Time) (ParsedFeed, error) {
 	}
 }
 
+func charsetReader(label string, input io.Reader) (io.Reader, error) {
+	enc, err := htmlindex.Get(label)
+	if err != nil {
+		return nil, fmt.Errorf("不支持的字符集 %q: %w", label, err)
+	}
+	return transform.NewReader(input, enc.NewDecoder()), nil
+}
+
 func fromRSS(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 	title := doc.Channel.Title
 	if strings.TrimSpace(title) == "" {
@@ -254,10 +317,13 @@ func fromRSS(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 	}
 	out := ParsedFeed{Title: cleanText(title, maxFeedTitleRunes)}
 	for _, it := range doc.Channel.Items {
-		link := strings.TrimSpace(it.Link)
-		guid := strings.TrimSpace(it.GUID)
+		if len(out.Items) >= maxItemsPerFeed {
+			break
+		}
+		link := boundLink(it.Link)
+		guid := boundGUID(it.GUID)
 		if guid == "" {
-			guid = link // 没有 guid 就退回链接，仍能稳定去重
+			guid = boundGUID(it.Link) // 没有 guid 就退回链接，仍能稳定去重
 		}
 		if guid == "" {
 			continue
@@ -280,10 +346,13 @@ func fromRSS(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 func fromAtom(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 	out := ParsedFeed{Title: cleanText(doc.Title, maxFeedTitleRunes)}
 	for _, e := range doc.Entries {
-		link := atomLink(e.Links)
-		guid := strings.TrimSpace(e.ID)
+		if len(out.Items) >= maxItemsPerFeed {
+			break
+		}
+		link := boundLink(atomLink(e.Links))
+		guid := boundGUID(e.ID)
 		if guid == "" {
-			guid = link
+			guid = boundGUID(atomLink(e.Links))
 		}
 		if guid == "" {
 			continue
@@ -308,6 +377,21 @@ func fromAtom(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 		})
 	}
 	return out
+}
+
+func boundLink(raw string) string {
+	return truncateRunes(strings.TrimSpace(raw), maxLinkRunes)
+}
+
+// GUID 参与唯一索引，不能简单截断：超长输入用稳定哈希代替，
+// 既避开 PostgreSQL btree 索引的行大小上限，也不会让不同条目撞在一起。
+func boundGUID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(s) <= maxGUIDRunes {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // atomLink 优先取 rel=alternate（无 rel 也算），否则退回第一个链接。

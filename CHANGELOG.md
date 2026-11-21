@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 前端切换为 Warm Mars Editorial 视觉：暖白纸张底色、火星红强调、衬线大标题，统一登录、首页、日历与 RSS 页面样式
 - 登录限流判定顺序改为**账号维度在前、IP 维度在后**：被账号维度拦下的请求不再消耗 IP 配额，避免同一 NAT 出口下的访客被连带限流
-- `POST /api/rss/refresh` 等同步接口在 Nitro 反代侧增加 120s 超时预算
+- Nitro 反代超时预算调整为 300s；Go 对全量刷新端点单独放宽写超时到 4 分钟，并让忙碌时的刷新请求快速返回 409
 - 平台能力保持顶层平级包布局（`config` / `logger` / `db` / `httpx` / `errs` / `authn` / `ratelimit`），不设 `internal/platform/` 聚合目录
 
 ### Fixed
@@ -35,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 错误响应中的 `requestId` 字段改为恒在（缺失时为空串），前端不必区分「字段不存在」与「字段为空」
 - 请求解码区分 `415`（`Content-Type` 非 JSON）与 `413`（请求体超 64 KB），不再一律报 400
 - 前端 401 统一处理：清空共享用户状态并跳回登录页，5xx 与网络错误不再被当成未登录
+- 会话滑动过期时同步续发浏览器 Cookie，避免数据库还在续期但浏览器先丢 Cookie
+- 登录限流成功后回退账号维度配额，避免正常用户反复登录触发 429
+- RSS 出站抓取补齐 CGNAT、云元数据、文档网段等保留地址拦截，并限制单源条目数、超长 GUID 与链接
+- 日历事件日期限制在 2000–2100，并固定按 Asia/Shanghai 计算“今天”
+- 配置加载改为失败即报错，拒绝未知 `APP_ENV`、非法时长和非法日志级别
+- RSS 写端点限制为 owner；editor 保持只读
+- 修复冒烟脚本中缺少会话样本时自动通过的日志断言
 
 ## [0.1.0] - 2026-11-20
 

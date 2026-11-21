@@ -67,6 +67,10 @@ type Handler struct {
 
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
+// 全量刷新同步执行；默认上限下网络抓取最坏约 200 秒。这里单独放宽
+// 写超时到 4 分钟，既覆盖抓取也留出数据库写入余量，同时短于反代 300s。
+const refreshAllWriteBudget = 4 * time.Minute
+
 func (h *Handler) Feeds(w http.ResponseWriter, r *http.Request) {
 	if !requirePrincipal(w, r) {
 		return
@@ -127,6 +131,7 @@ func (h *Handler) RefreshAll(w http.ResponseWriter, r *http.Request) {
 	if !requirePrincipal(w, r) {
 		return
 	}
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(refreshAllWriteBudget))
 	results, err := h.svc.RefreshAll(r.Context())
 	if err != nil {
 		httpx.WriteError(w, r, err)

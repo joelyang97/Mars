@@ -92,7 +92,14 @@ type Service struct {
 	now  func() time.Time
 }
 
-func NewService(repo *Repo) *Service { return &Service{repo: repo, now: time.Now} }
+var siteLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
+
+func NewService(repo *Repo) *Service {
+	return &Service{
+		repo: repo,
+		now:  func() time.Time { return time.Now().In(siteLocation) },
+	}
+}
 
 // Month 聚合月份视图：先取该网格区间内的日程，再做纯计算。
 func (s *Service) Month(ctx context.Context, userID string, year, month int) (MonthView, error) {
@@ -217,6 +224,9 @@ func parseDate(raw string) (string, error) {
 	t, err := time.Parse(dateLayout, raw)
 	if err != nil {
 		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "date 必须是 YYYY-MM-DD")
+	}
+	if err := validateYearMonth(t.Year(), int(t.Month())); err != nil {
+		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "日期必须在 2000-01-01 到 2100-12-31 之间")
 	}
 	return t.Format(dateLayout), nil
 }

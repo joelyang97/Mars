@@ -43,7 +43,7 @@ type Service struct {
 	log     *slog.Logger
 	now     func() time.Time
 	// refreshMu 串行化刷新：poller 与手动 refresh 同时跑会读到同一份 id 列表
-	// 并各自 trim，Total 就算错了。
+	// 并各自 trim，Total 就算错了。并发请求直接返回 409，不排队等待整轮抓取。
 	refreshMu sync.Mutex
 }
 
@@ -105,7 +105,9 @@ func (s *Service) DeleteFeed(ctx context.Context, id string) error {
 }
 
 func (s *Service) RefreshFeed(ctx context.Context, id string) (RefreshResult, error) {
-	s.refreshMu.Lock()
+	if !s.refreshMu.TryLock() {
+		return RefreshResult{}, errs.New(errs.CodeConflict, http.StatusConflict, "刷新正在进行，请稍后再试")
+	}
 	defer s.refreshMu.Unlock()
 
 	if _, err := uuid.Parse(id); err != nil {
@@ -124,7 +126,9 @@ func (s *Service) RefreshFeed(ctx context.Context, id string) (RefreshResult, er
 // RefreshAll 并发抓取全部源：单个源失败不影响其他源，结果顺序与源顺序一致。
 // 整轮刷新串行执行，且单轮内的并发抓取数封顶 refreshConcurrency。
 func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
-	s.refreshMu.Lock()
+	if !s.refreshMu.TryLock() {
+		return nil, errs.New(errs.CodeConflict, http.StatusConflict, "刷新正在进行，请稍后再试")
+	}
 	defer s.refreshMu.Unlock()
 
 	feeds, err := s.repo.Feeds(ctx)
@@ -228,7 +232,10 @@ func trimPlan(ids []string, keep int) []string {
 }
 
 func (s *Service) Items(ctx context.Context, limit int, feedID string) ([]Item, int, error) {
-	if limit <= 0 {
+	if limit < 0 {
+		return nil, 0, errs.New(errs.CodeValidation, http.StatusBadRequest, "limit 必须在 1-50 之间")
+	}
+	if limit == 0 {
 		limit = defaultLimit
 	}
 	if limit > maxLimit {

@@ -10,6 +10,8 @@ const { month, loading, loadError, navigate, goToday, addEvent, deleteEvent } = 
 // 主页的订阅卡片：只要最新 10 条，失败时卡片内降级，不影响整页
 const { items: latestItems, loading: latestLoading, loadError: latestError } = await useRssLatest()
 
+const signOutError = ref('')
+
 // 上半区是 3:1 的左右布局（日历 | 订阅摘要）；其余能力在下方网格里占位
 const placeholders = [
   { id: 'notes', title: '笔记' },
@@ -17,8 +19,13 @@ const placeholders = [
 ] as const
 
 async function signOut(): Promise<void> {
-  await logout()
-  await navigateTo('/login')
+  signOutError.value = ''
+  try {
+    await logout()
+    await navigateTo('/login')
+  } catch {
+    signOutError.value = '退出失败，请检查网络后重试。'
+  }
 }
 </script>
 
@@ -41,6 +48,8 @@ async function signOut(): Promise<void> {
           <button type="button" class="logout" @click="signOut">退出 ↗</button>
         </div>
       </header>
+
+      <p v-if="signOutError" class="signout-error" role="alert">{{ signOutError }}</p>
 
       <section class="hero">
         <div class="hero-copy">
@@ -193,6 +202,12 @@ async function signOut(): Promise<void> {
 .logout:hover {
   border-bottom-color: var(--accent);
   color: var(--accent);
+}
+
+.signout-error {
+  margin: 0.7rem 0 0;
+  color: var(--danger);
+  font-size: 0.72rem;
 }
 
 .hero {

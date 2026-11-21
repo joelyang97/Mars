@@ -271,6 +271,8 @@ func TestCreateEventValidation(t *testing.T) {
 		{"日期不可解析", EventInput{Date: "2026-2-1", Title: "体检"}},
 		{"日期不存在", EventInput{Date: "2026-02-30", Title: "体检"}},
 		{"日期为空", EventInput{Date: "", Title: "体检"}},
+		{"日期早于范围", EventInput{Date: "1999-12-31", Title: "体检"}},
+		{"日期晚于范围", EventInput{Date: "2101-01-01", Title: "体检"}},
 		{"标题为空", EventInput{Date: "2026-02-17", Title: ""}},
 		{"标题只有空白", EventInput{Date: "2026-02-17", Title: "   "}},
 		{"标题超长", EventInput{Date: "2026-02-17", Title: longTitle}},
@@ -289,10 +291,21 @@ func TestParseDate(t *testing.T) {
 	if got, err := parseDate("2026-02-17"); err != nil || got != "2026-02-17" {
 		t.Fatalf("期望 2026-02-17，实际 %q/%v", got, err)
 	}
-	for _, bad := range []string{"2026-02-30", "2026/02/17", "2026-13-01", "2026-02-17T00:00:00Z"} {
+	for _, bad := range []string{
+		"2026-02-30", "2026/02/17", "2026-13-01", "2026-02-17T00:00:00Z",
+		"1999-12-31", "2101-01-01",
+	} {
 		if _, err := parseDate(bad); err == nil {
 			t.Fatalf("%q 应被拒绝", bad)
 		}
+	}
+}
+
+func TestServiceUsesShanghaiClock(t *testing.T) {
+	svc := NewService(nil)
+	_, offset := svc.now().Zone()
+	if offset != 8*60*60 {
+		t.Fatalf("日历应固定使用 Asia/Shanghai（UTC+8），实际偏移 %d 秒", offset)
 	}
 }
 

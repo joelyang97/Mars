@@ -5,11 +5,9 @@ export default defineNuxtRouteMiddleware(async (to) => {
   // 否则后端挂掉会被伪装成登录页，用户输完密码还是进不去。
   async function ensureUser(): Promise<boolean> {
     if (user.value) return true
-    try {
-      await fetchMe()
-    } catch {
-      return false
-    }
+    // fetchMe 只把 401 归一成 null；5xx 与网络错误继续向上抛给 Nuxt，
+    // 由错误页明确告诉用户是服务问题，而不是“未登录”。
+    await fetchMe()
     return user.value !== null
   }
 

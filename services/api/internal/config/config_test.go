@@ -31,6 +31,38 @@ func TestLoadRejectsMissingPostgresURL(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsUnknownEnv(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("APP_ENV", "production")
+	if _, err := Load(); err == nil {
+		t.Fatal("未知 APP_ENV 应报错，不能静默落到开发环境默认值")
+	}
+}
+
+func TestLoadRejectsInvalidDurations(t *testing.T) {
+	cases := []struct {
+		name string
+		key  string
+		val  string
+	}{
+		{"非法 session 时长", "SESSION_IDLE", "7d"},
+		{"负数 session 时长", "SESSION_IDLE", "-1h"},
+		{"非法 RSS 轮询间隔", "RSS_POLL_INTERVAL", "30minutes"},
+		{"负数 RSS 轮询间隔", "RSS_POLL_INTERVAL", "-30m"},
+		{"非法 RSS 超时", "RSS_FETCH_TIMEOUT", "8seconds"},
+		{"零 RSS 超时", "RSS_FETCH_TIMEOUT", "0"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(c.key, c.val)
+			if _, err := Load(); err == nil {
+				t.Fatalf("%s=%s 应报错", c.key, c.val)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsIdleNotLessThanAbsolute(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("SESSION_IDLE", "30h")
