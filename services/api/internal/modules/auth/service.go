@@ -99,10 +99,14 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱或密码超出长度限制")
 	}
 
-	if ok, wait := s.ipLimit.Allow("ip:" + meta.IP); !ok {
+	// 限流优先级：账号维度在前，IP 维度在后。
+	// 反过来的话，一个攻击者横扫多个邮箱会先把同出口的 IP 配额打满，
+	// 同一 NAT 下的真人会被连带 429。账号维度只锁定被攻击的那个邮箱，
+	// 被它挡下的请求也就不再消耗 IP 配额。
+	if ok, wait := s.acctLim.Allow("acct:" + email); !ok {
 		return LoginResult{}, tooMany(wait)
 	}
-	if ok, wait := s.acctLim.Allow("acct:" + email); !ok {
+	if ok, wait := s.ipLimit.Allow("ip:" + meta.IP); !ok {
 		return LoginResult{}, tooMany(wait)
 	}
 
