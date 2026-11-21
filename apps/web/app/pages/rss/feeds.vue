@@ -99,239 +99,572 @@ async function refreshAllNow(): Promise<void> {
 
 <template>
   <div class="page">
-    <header class="top">
-      <div>
-        <h1>订阅源管理</h1>
-        <p class="subtle">添加 RSS 地址后点刷新抓取内容</p>
-      </div>
-      <nav class="actions">
-        <NuxtLink class="btn" to="/">‹ 主页</NuxtLink>
-        <NuxtLink class="btn" to="/rss">‹ 订阅</NuxtLink>
-      </nav>
-    </header>
-
-    <section class="card">
-      <form class="add" @submit.prevent="submit">
-        <input
-          v-model="url"
-          type="url"
-          placeholder="https://example.com/feed.xml"
-          :disabled="submitting"
-          maxlength="2048"
-        >
-        <button type="submit" :disabled="submitting">
-          {{ submitting ? '添加中…' : '添加订阅源' }}
-        </button>
-      </form>
-      <p v-if="formError" class="error" role="alert">{{ formError }}</p>
-    </section>
-
-    <section class="card">
-      <header class="bar">
-        <p class="count">共 {{ feeds.length }} 个源</p>
-        <button
-          type="button"
-          class="refresh-all"
-          :disabled="refreshingAll || feeds.length === 0"
-          @click="refreshAllNow"
-        >
-          {{ refreshingAll ? '刷新中…' : '全量刷新' }}
-        </button>
+    <div class="mars-shell">
+      <header class="topbar">
+        <div class="identity">
+          <span class="brand">MARS</span>
+          <span class="topbar-rule" aria-hidden="true"></span>
+          <span class="mars-kicker">Feed registry</span>
+        </div>
+        <nav class="actions" aria-label="页面导航">
+          <NuxtLink class="btn" to="/">主页 ↗</NuxtLink>
+          <NuxtLink class="btn" to="/rss">订阅列表</NuxtLink>
+        </nav>
       </header>
 
-      <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
+      <section class="hero">
+        <p class="mars-kicker">02.1 / Sources</p>
+        <div class="hero-row">
+          <h1>订阅源</h1>
+          <p class="lede">添加 RSS 或 Atom 地址，建立你的阅读来源。<br>刷新之后，新的内容会进入订阅列表。</p>
+        </div>
+      </section>
 
-      <p v-if="lastResults.length > 0" class="summary">
-        刷新完成：新增 {{ addedTotal }} 条<template v-if="failedResults.length > 0">，{{ failedResults.length }} 个源失败</template>
-      </p>
-      <ul v-if="failedResults.length > 0" class="failures">
-        <li v-for="item in failedResults" :key="item.feedId">
-          <span class="fail-name">{{ feedName(item.feedId) }}</span>
-          <span class="fail-reason">{{ item.error }}</span>
-        </li>
-      </ul>
+      <section class="add-panel">
+        <div class="panel-head">
+          <p class="mars-kicker">Add source</p>
+          <span class="panel-note">RSS / Atom</span>
+        </div>
 
-      <p v-if="loading && feeds.length === 0" class="state">加载中…</p>
+        <form class="add" @submit.prevent="submit">
+          <input
+            v-model="url"
+            type="url"
+            aria-label="RSS 或 Atom 地址"
+            placeholder="https://example.com/feed.xml"
+            :disabled="submitting"
+            maxlength="2048"
+          >
+          <button type="submit" :disabled="submitting">
+            {{ submitting ? '添加中…' : '添加订阅源' }}
+          </button>
+        </form>
+        <p v-if="formError" class="error" role="alert">{{ formError }}</p>
+      </section>
 
-      <p v-else-if="feeds.length === 0" class="state">还没有订阅源，在上面填一个 RSS 地址开始。</p>
-
-      <ul v-else class="list">
-        <li v-for="feed in feeds" :key="feed.id" class="row">
-          <div class="info">
-            <p class="name">{{ feedLabel(feed) }}</p>
-            <p class="link">{{ feed.url }}</p>
-            <p class="meta">
-              <span>{{ feed.itemCount }} 条内容</span>
-              <span class="dot">·</span>
-              <span>{{ fetchedLabel(feed.lastFetchedAt) }}</span>
-            </p>
-            <p v-if="feed.lastError" class="feed-error">{{ feed.lastError }}</p>
+      <section class="registry">
+        <header class="registry-head">
+          <div>
+            <p class="mars-kicker">Library</p>
+            <h2>{{ feeds.length }} <span>个源</span></h2>
           </div>
+          <button
+            type="button"
+            class="refresh-all"
+            :disabled="refreshingAll || feeds.length === 0"
+            @click="refreshAllNow"
+          >
+            {{ refreshingAll ? '刷新中…' : '全量刷新' }}
+          </button>
+        </header>
 
-          <div class="ops">
-            <button
-              type="button"
-              class="op"
-              :disabled="busyFeedId === feed.id || refreshingAll"
-              @click="refreshOne(feed.id)"
-            >
-              {{ busyFeedId === feed.id ? '刷新中…' : '刷新' }}
-            </button>
+        <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
 
-            <template v-if="pendingDeleteId === feed.id">
+        <p v-if="lastResults.length > 0" class="summary">
+          刷新完成：新增 {{ addedTotal }} 条<template v-if="failedResults.length > 0">，{{ failedResults.length }} 个源失败</template>
+        </p>
+        <ul v-if="failedResults.length > 0" class="failures">
+          <li v-for="item in failedResults" :key="item.feedId">
+            <span class="fail-name">{{ feedName(item.feedId) }}</span>
+            <span class="fail-reason">{{ item.error }}</span>
+          </li>
+        </ul>
+
+        <p v-if="loading && feeds.length === 0" class="state">加载中…</p>
+
+        <p v-else-if="feeds.length === 0" class="state">还没有订阅源，在上面填一个 RSS 地址开始。</p>
+
+        <ol v-else class="feed-list">
+          <li v-for="(feed, index) in feeds" :key="feed.id" class="row">
+            <span class="row-index">{{ String(index + 1).padStart(2, '0') }}</span>
+            <div class="info">
+              <p class="name">{{ feedLabel(feed) }}</p>
+              <p class="link">{{ feed.url }}</p>
+              <p class="meta">
+                <span>{{ feed.itemCount }} 条内容</span>
+                <span class="dot">·</span>
+                <span>{{ fetchedLabel(feed.lastFetchedAt) }}</span>
+              </p>
+              <p v-if="feed.lastError" class="feed-error">{{ feed.lastError }}</p>
+            </div>
+
+            <div class="ops">
               <button
                 type="button"
-                class="op danger"
+                class="op"
+                :disabled="busyFeedId === feed.id || refreshingAll"
+                @click="refreshOne(feed.id)"
+              >
+                {{ busyFeedId === feed.id ? '刷新中…' : '刷新' }}
+              </button>
+
+              <template v-if="pendingDeleteId === feed.id">
+                <button
+                  type="button"
+                  class="op danger"
+                  :disabled="busyFeedId === feed.id"
+                  @click="confirmDelete(feed.id)"
+                >确认删除</button>
+                <button type="button" class="op" @click="cancelDelete">取消</button>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="op"
                 :disabled="busyFeedId === feed.id"
-                @click="confirmDelete(feed.id)"
-              >确认删除</button>
-              <button type="button" class="op" @click="cancelDelete">取消</button>
-            </template>
-            <button
-              v-else
-              type="button"
-              class="op"
-              :disabled="busyFeedId === feed.id"
-              @click="askDelete(feed.id)"
-            >删除</button>
-          </div>
-        </li>
-      </ul>
-    </section>
+                @click="askDelete(feed.id)"
+              >删除</button>
+            </div>
+          </li>
+        </ol>
+      </section>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .page {
   min-height: 100dvh;
-  padding: 28px 4vw 48px;
-  background: #0f1115;
-  color: #e6e8ee;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: clamp(20px, 3.8vw, 52px) clamp(16px, 4vw, 56px) 56px;
 }
-.top {
+
+.topbar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  gap: 24px;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
 }
-h1 { margin: 0; font-size: 22px; }
-.subtle { margin: 4px 0 0; color: #8b93a7; font-size: 13px; }
-.actions { display: flex; gap: 8px; }
-.btn {
-  padding: 8px 14px;
-  border: 1px solid #2d3341;
-  border-radius: 8px;
-  color: #cbd2e0;
-  font-size: 13px;
-  text-decoration: none;
-}
-.btn:hover { border-color: #4c7dff; color: #fff; }
 
-.card {
+.identity,
+.actions {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 20px;
-  border: 1px solid #262a35;
-  border-radius: 14px;
-  background: #151922;
+  align-items: center;
+  gap: 0.9rem;
 }
-.add { display: flex; gap: 10px; flex-wrap: wrap; }
+
+.brand {
+  font-family: var(--font-display);
+  font-size: 1.52rem;
+  letter-spacing: 0.2em;
+  line-height: 1;
+}
+
+.topbar-rule {
+  width: 3.5rem;
+  height: 1px;
+  background: var(--line-strong);
+}
+
+.actions {
+  gap: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.btn {
+  padding: 0.42rem 0;
+  border-bottom: 1px solid transparent;
+  color: var(--ink-soft);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    color 160ms ease,
+    border-color 160ms ease;
+}
+
+.btn:hover {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+
+.hero {
+  padding: clamp(3.5rem, 8vh, 6.5rem) 0 clamp(2.5rem, 5vh, 4rem);
+}
+
+.hero-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 30rem);
+  gap: clamp(2rem, 5vw, 5rem);
+  align-items: end;
+  margin-top: 1rem;
+}
+
+.hero h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(4rem, 8vw, 7.4rem);
+  font-weight: 400;
+  letter-spacing: -0.065em;
+  line-height: 0.9;
+}
+
+.lede {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  line-height: 1.8;
+}
+
+.add-panel {
+  padding: clamp(16px, 2vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-raised);
+  box-shadow: var(--shadow-soft);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.7rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel-note {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.add {
+  display: flex;
+  align-items: flex-end;
+  gap: 1rem;
+  margin-top: 1rem;
+  flex-wrap: wrap;
+}
+
 .add input {
   flex: 1 1 320px;
   min-width: 0;
-  padding: 9px 12px;
-  border: 1px solid #2d3341;
-  border-radius: 8px;
-  background: #0f131b;
+  padding: 0.6rem 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 14px;
+  font-size: 0.92rem;
 }
-.add input:focus { outline: 2px solid #4c7dff; outline-offset: 1px; }
+
+.add input::placeholder {
+  color: #a69b8d;
+}
+
+.add input:focus {
+  border-color: var(--accent);
+  outline: 0;
+}
+
 .add button {
-  padding: 9px 16px;
-  border: 0;
-  border-radius: 8px;
-  background: #4c7dff;
-  color: #fff;
+  min-height: 42px;
+  padding: 0 1rem;
+  border: 1px solid var(--ink);
+  border-radius: var(--radius-sm);
+  background: var(--ink);
+  color: var(--paper-raised);
   font: inherit;
-  font-size: 14px;
+  font-size: 0.72rem;
+  font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
 }
-.add button:disabled { opacity: .6; cursor: default; }
 
-.bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.count { margin: 0; color: #8b93a7; font-size: 13px; }
+.add button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.add button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.registry {
+  margin-top: clamp(3rem, 6vw, 5rem);
+}
+
+.registry-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--line-strong);
+  flex-wrap: wrap;
+}
+
+.registry-head h2 {
+  margin: 0.25rem 0 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.8rem, 3vw, 2.5rem);
+  font-weight: 400;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.registry-head h2 span {
+  color: var(--muted);
+  font-size: 0.38em;
+  letter-spacing: 0;
+}
+
 .refresh-all {
-  padding: 7px 14px;
-  border: 1px solid #2d3341;
-  border-radius: 8px;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: #cbd2e0;
+  color: var(--ink-soft);
   font: inherit;
-  font-size: 13px;
+  font-size: 0.68rem;
+  font-weight: 600;
   cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease,
+    background-color 160ms ease;
 }
-.refresh-all:hover:not(:disabled) { border-color: #4c7dff; color: #fff; }
-.refresh-all:disabled { opacity: .55; cursor: default; }
 
-.summary { margin: 0; color: #7fd6a4; font-size: 13px; }
+.refresh-all:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+.refresh-all:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.summary {
+  margin: 0.85rem 0 0;
+  color: var(--success);
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
 .failures {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0.28rem;
+  margin: 0.6rem 0 0;
+  padding: 0.6rem 0 0.6rem 0.8rem;
+  border-left: 2px solid var(--warning);
+  list-style: none;
+  font-size: 0.66rem;
+  line-height: 1.5;
+}
+
+.fail-name {
+  margin-right: 0.55rem;
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.fail-reason {
+  color: var(--danger);
+}
+
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 12px;
 }
-.fail-name { color: #ffb86b; margin-right: 8px; }
-.fail-reason { color: #ff7a7a; }
 
-.list { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px;
-  border: 1px solid #262a35;
-  border-radius: 12px;
-  background: #0f131b;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 2.2rem minmax(0, 1fr) auto;
+  gap: clamp(0.8rem, 2vw, 1.5rem);
+  align-items: start;
+  padding: 1.15rem 0;
+  border-bottom: 1px solid var(--line);
+  transition:
+    background-color 160ms ease,
+    padding 160ms ease;
 }
-.info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 320px; }
-.name { margin: 0; font-size: 15px; color: #e6e8ee; }
+
+.row:hover {
+  padding-inline: 0.6rem;
+  background: rgba(250, 247, 240, 0.58);
+}
+
+.row-index {
+  padding-top: 0.24rem;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  letter-spacing: 0.06em;
+}
+
+.info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.name {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 1.22rem;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
 .link {
   margin: 0;
-  color: #6f7d99;
-  font-size: 12px;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  line-height: 1.5;
+  text-overflow: ellipsis;
   word-break: break-all;
 }
-.meta { display: flex; align-items: center; gap: 6px; margin: 0; color: #8b93a7; font-size: 12px; }
-.dot { color: #3a4152; }
-.feed-error { margin: 2px 0 0; color: #ff7a7a; font-size: 12px; word-break: break-all; }
-.ops { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.op {
-  padding: 6px 12px;
-  border: 1px solid #2d3341;
-  border-radius: 8px;
-  background: transparent;
-  color: #cbd2e0;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.op:hover:not(:disabled) { border-color: #4c7dff; color: #fff; }
-.op:disabled { opacity: .55; cursor: default; }
-.op.danger { border-color: #6d2a2a; color: #ff7a7a; }
-.op.danger:hover:not(:disabled) { border-color: #ff7a7a; }
 
-.state { margin: 0; color: #8b93a7; font-size: 13px; }
-.error { margin: 0; color: #ff7a7a; font-size: 13px; }
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.55rem;
+  letter-spacing: 0.03em;
+}
+
+.dot {
+  color: var(--line-strong);
+}
+
+.feed-error {
+  margin: 0.15rem 0 0;
+  color: var(--danger);
+  font-size: 0.63rem;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.ops {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-top: 0.2rem;
+}
+
+.op {
+  padding: 0.32rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.62rem;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease,
+    background-color 160ms ease;
+}
+
+.op:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+.op:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.op.danger {
+  border-color: #dfb2aa;
+  color: var(--danger);
+}
+
+.op.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: #f6e2de;
+}
+
+.state {
+  margin: 0;
+  padding: 2rem 0;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.error {
+  margin: 0.75rem 0 0;
+  color: var(--danger);
+  font-size: 0.72rem;
+  line-height: 1.6;
+}
+
+@media (max-width: 760px) {
+  .hero-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+
+  .row {
+    grid-template-columns: 1.8rem minmax(0, 1fr);
+  }
+
+  .ops {
+    grid-column: 2;
+    justify-content: flex-start;
+    padding-top: 0;
+  }
+
+  .row:hover {
+    padding-inline: 0;
+    background: transparent;
+  }
+}
+
+@media (max-width: 560px) {
+  .page {
+    padding-inline: 14px;
+  }
+
+  .topbar-rule {
+    display: none;
+  }
+
+  .hero h1 {
+    font-size: clamp(3.8rem, 20vw, 5rem);
+  }
+
+  .add {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .add input {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .add button {
+    width: 100%;
+  }
+}
 </style>

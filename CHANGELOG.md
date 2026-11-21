@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 前端切换为 Warm Mars Editorial 视觉：暖白纸张底色、火星红强调、衬线大标题，统一登录、首页、日历与 RSS 页面样式
+
 ### Fixed
 
 ## [0.1.0] - 2026-11-20

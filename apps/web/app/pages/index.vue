@@ -24,94 +24,366 @@ async function signOut(): Promise<void> {
 
 <template>
   <div class="page">
-    <header class="top">
-      <div>
-        <h1>Mars</h1>
-        <p class="subtle">{{ user?.email ?? '未登录' }}</p>
-      </div>
-      <button type="button" class="logout" @click="signOut">登出</button>
-    </header>
+    <div class="mars-shell">
+      <header class="topbar">
+        <div class="identity">
+          <span class="brand">MARS</span>
+          <span class="topbar-rule" aria-hidden="true"></span>
+          <span class="mars-kicker">Personal index</span>
+        </div>
 
-    <main class="board">
-      <MarsCalendar
-        :month="month"
-        :loading="loading"
-        :error="loadError"
-        :navigate="navigate"
-        :go-today="goToday"
-        :add-event="addEvent"
-        :delete-event="deleteEvent"
-      />
+        <div class="account">
+          <span class="account-state">
+            <span class="status-dot" aria-hidden="true"></span>
+            Signed in
+          </span>
+          <span class="email">{{ user?.email ?? '未登录' }}</span>
+          <button type="button" class="logout" @click="signOut">退出 ↗</button>
+        </div>
+      </header>
 
-      <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="mars-kicker">Private log / 01</p>
+          <h1>今天，<br><em>有什么正在发生？</em></h1>
+          <p class="lede">把日历、阅读和还没命名的想法，放在同一张桌面上。</p>
+        </div>
 
-      <section class="others">
-        <section v-for="item in placeholders" :key="item.id" class="placeholder">
-          <h2>{{ item.title }}</h2>
-          <p>占位：下一个能力挂在这里</p>
-        </section>
+        <aside class="hero-meta" aria-label="账户信息">
+          <div class="meta-row">
+            <span class="meta-label">Owner</span>
+            <span class="meta-value">{{ user?.displayName || user?.email || '访客' }}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">Mode</span>
+            <span class="meta-value">Private / Live</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">Timezone</span>
+            <span class="meta-value">Asia / Shanghai</span>
+          </div>
+        </aside>
       </section>
-    </main>
+
+      <main class="board">
+        <MarsCalendar
+          :month="month"
+          :loading="loading"
+          :error="loadError"
+          :navigate="navigate"
+          :go-today="goToday"
+          :add-event="addEvent"
+          :delete-event="deleteEvent"
+        />
+
+        <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
+
+        <section class="others">
+          <header class="section-head">
+            <p class="mars-kicker">03 / Coming next</p>
+            <span class="section-note">Room to grow</span>
+          </header>
+
+          <div class="placeholder-grid">
+            <article v-for="(item, index) in placeholders" :key="item.id" class="placeholder">
+              <span class="placeholder-index">{{ String(index + 1).padStart(2, '0') }}</span>
+              <div>
+                <h2>{{ item.title }}</h2>
+                <p>下一个能力会在这里长出来。</p>
+              </div>
+              <span class="placeholder-mark" aria-hidden="true">↗</span>
+            </article>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>MARS / PRIVATE INDEX</span>
+        <span>Built slowly, on purpose.</span>
+      </footer>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .page {
   min-height: 100dvh;
-  padding: 28px 4vw 48px;
-  background: #0f1115;
-  color: #e6e8ee;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  padding: clamp(20px, 3.8vw, 52px) clamp(16px, 4vw, 56px) 36px;
 }
-.top {
+
+.topbar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
+  gap: 24px;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
 }
-h1 { margin: 0; font-size: 22px; }
-.subtle { margin: 4px 0 0; color: #8b93a7; font-size: 13px; }
+
+.identity,
+.account {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.brand {
+  font-family: var(--font-display);
+  font-size: 1.52rem;
+  letter-spacing: 0.2em;
+  line-height: 1;
+}
+
+.topbar-rule {
+  width: 3.5rem;
+  height: 1px;
+  background: var(--line-strong);
+}
+
+.account {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.7rem 1.1rem;
+}
+
+.account-state,
+.email {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.account-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.status-dot {
+  width: 0.38rem;
+  height: 0.38rem;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(47, 106, 76, 0.11);
+}
+
+.email {
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+}
+
 .logout {
-  padding: 8px 14px;
-  font: inherit;
-  font-size: 13px;
-  border: 1px solid #2d3341;
-  border-radius: 8px;
+  padding: 0.35rem 0;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  border-radius: 0;
   background: transparent;
-  color: inherit;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  font-weight: 600;
   cursor: pointer;
 }
-.logout:hover { border-color: #4c7dff; }
 
-/* 日历 : 订阅摘要 ≈ 3 : 1；minmax(0, …) 防止长标题把列撑破 */
+.logout:hover {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 300px);
+  gap: clamp(2.5rem, 6vw, 6rem);
+  align-items: end;
+  padding: clamp(3.5rem, 9vh, 7.5rem) 0 clamp(3rem, 7vh, 5.5rem);
+}
+
+.hero-copy h1 {
+  max-width: 62rem;
+  margin: 1rem 0 1.5rem;
+  font-family: var(--font-display);
+  font-size: clamp(3.6rem, 7.4vw, 7.8rem);
+  font-weight: 400;
+  letter-spacing: -0.06em;
+  line-height: 0.92;
+}
+
+.hero-copy h1 em {
+  color: var(--accent);
+  font-style: normal;
+}
+
+.lede {
+  max-width: 33rem;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: clamp(0.96rem, 1.15vw, 1.1rem);
+  line-height: 1.8;
+}
+
+.hero-meta {
+  border-top: 1px solid var(--line-strong);
+}
+
+.meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.72rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.meta-label {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.59rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.meta-value {
+  max-width: 12rem;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 日历 : 订阅摘要 ≈ 7 : 3；minmax(0, …) 防止长标题把列撑破 */
 .board {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.75fr);
+  gap: clamp(14px, 1.6vw, 22px);
   align-items: start;
 }
+
 /* 窄屏放不下 3:1，退回单列，日历在上、订阅在下 */
 @media (max-width: 1100px) {
-  .board { grid-template-columns: minmax(0, 1fr); }
+  .board {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .others {
   grid-column: 1 / -1;
+  padding-top: clamp(2.2rem, 4vw, 3.8rem);
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.section-note {
+  color: var(--muted);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-style: italic;
+}
+
+.placeholder-grid {
   display: grid;
-  /* auto-fit 让空轨道塌掉，两张占位卡就能铺满整行 */
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: clamp(1.2rem, 2.5vw, 2.2rem);
 }
 
 .placeholder {
-  padding: 20px;
-  border: 1px dashed #2d3341;
-  border-radius: 14px;
-  background: #12151c;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 1.2rem;
+  padding: 1.35rem 0;
+  border-bottom: 1px solid var(--line);
+  transition: color 160ms ease;
 }
-.placeholder h2 { margin: 0 0 6px; font-size: 16px; }
-.placeholder p { margin: 0; color: #8b93a7; font-size: 12px; }
+
+.placeholder:hover {
+  color: var(--accent);
+}
+
+.placeholder-index {
+  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  line-height: 1;
+}
+
+.placeholder h2 {
+  margin: 0 0 0.32rem;
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.placeholder p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.placeholder-mark {
+  color: var(--muted);
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  line-height: 1.2;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: clamp(4rem, 8vw, 7rem);
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+@media (max-width: 900px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.5rem;
+  }
+
+  .hero-meta {
+    width: min(100%, 24rem);
+  }
+}
+
+@media (max-width: 560px) {
+  .page {
+    padding-inline: 14px;
+  }
+
+  .topbar-rule,
+  .account-state {
+    display: none;
+  }
+
+  .hero-copy h1 {
+    font-size: clamp(2.4rem, 11vw, 4rem);
+  }
+
+  .footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
 </style>
