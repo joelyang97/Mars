@@ -3,6 +3,7 @@ package rss
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,13 +172,17 @@ func TestTimeParsing(t *testing.T) {
 }
 
 func TestFetchOverHTTP(t *testing.T) {
+	// httptest 服务器监听 127.0.0.1，这里验证的是抓取/解析路径而非地址校验，
+	// 所以用显式放行回环的实例；生产代码没有这条路径。
+	newLoopbackFetcher := func(d time.Duration) *Fetcher { return NewFetcherForTest(d, true) }
+
 	t.Run("成功", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(rssSample))
 		}))
 		defer srv.Close()
 
-		got, err := NewFetcher(2*time.Second).Fetch(context.Background(), srv.URL)
+		got, err := newLoopbackFetcher(2*time.Second).Fetch(context.Background(), srv.URL)
 		if err != nil {
 			t.Fatalf("抓取失败: %v", err)
 		}
@@ -192,7 +197,7 @@ func TestFetchOverHTTP(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		if _, err := NewFetcher(2*time.Second).Fetch(context.Background(), srv.URL); err == nil {
+		if _, err := newLoopbackFetcher(2*time.Second).Fetch(context.Background(), srv.URL); err == nil {
 			t.Fatal("HTTP 500 应该报错")
 		}
 	})
@@ -203,7 +208,7 @@ func TestFetchOverHTTP(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		_, err := NewFetcher(5*time.Second).Fetch(context.Background(), srv.URL)
+		_, err := newLoopbackFetcher(5*time.Second).Fetch(context.Background(), srv.URL)
 		if !errors.Is(err, ErrFetchTooLarge) {
 			t.Fatalf("期望 ErrFetchTooLarge，实际 %v", err)
 		}
@@ -217,9 +222,120 @@ func TestFetchOverHTTP(t *testing.T) {
 		}))
 		defer func() { close(release); srv.Close() }()
 
-		_, err := NewFetcher(50*time.Millisecond).Fetch(context.Background(), srv.URL)
+		_, err := newLoopbackFetcher(50*time.Millisecond).Fetch(context.Background(), srv.URL)
 		if !errors.Is(err, ErrFetchTimeout) {
 			t.Fatalf("期望 ErrFetchTimeout，实际 %v", err)
 		}
 	})
+}
+
+// A1：出站地址校验。用的是最普通的 NewFetcher——零值 allowLoopback 即生产口径，
+// 不需要任何开关就能证明拒绝来自地址校验本身。
+func TestFetchRejectsInternalAddresses(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+	}{
+		{"回环 IPv4", "http://127.0.0.1:1/feed.xml"},
+		{"回环 IPv6", "http://[::1]:1/feed.xml"},
+		{"云元数据（链路本地）", "http://169.254.169.254:1/latest/meta-data"},
+		{"私有网段 10/8", "http://10.0.0.1:1/feed.xml"},
+		{"私有网段 192.168/16", "http://192.168.1.1:1/feed.xml"},
+		{"未指定地址", "http://0.0.0.0:1/feed.xml"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := NewFetcher(2*time.Second).Fetch(context.Background(), c.url)
+			if !errors.Is(err, ErrFetchConnect) {
+				t.Fatalf("期望 ErrFetchConnect（地址被拒），实际 %v", err)
+			}
+		})
+	}
+}
+
+// 被拒绝必须在建连之前发生：127.0.0.1 上没有任何服务，
+// 如果校验缺失，得到的是「连接被拒」——两者对外归一成同一个常错，
+// 所以这里直接断言内部的 errBlockedAddr 才是真正的证据。
+func TestGuardedDialContextRejectsLoopback(t *testing.T) {
+	f := NewFetcher(2 * time.Second) // 零值 allowLoopback = 生产口径
+	conn, err := f.guardedDialContext(context.Background(), "tcp", "127.0.0.1:1")
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("不应建立连接")
+	}
+	if !errors.Is(err, errBlockedAddr) {
+		t.Fatalf("期望 errBlockedAddr，实际 %v", err)
+	}
+}
+
+func TestCheckIPAllowed(t *testing.T) {
+	blocked := []string{"127.0.0.1", "::1", "169.254.169.254", "10.1.2.3", "172.16.0.1", "192.168.0.1", "0.0.0.0", "224.0.0.1", "fe80::1"}
+	for _, raw := range blocked {
+		if err := checkIPAllowed(net.ParseIP(raw), false); !errors.Is(err, errBlockedAddr) {
+			t.Fatalf("%s 应被拒绝，实际 err=%v", raw, err)
+		}
+	}
+	for _, raw := range []string{"203.0.113.10", "8.8.8.8", "2001:4860:4860::8888"} {
+		if err := checkIPAllowed(net.ParseIP(raw), false); err != nil {
+			t.Fatalf("%s 应放行，实际 err=%v", raw, err)
+		}
+	}
+	if err := checkIPAllowed(nil, false); !errors.Is(err, errBlockedAddr) {
+		t.Fatal("nil 地址应被拒绝")
+	}
+	// allowLoopback 只放行回环，私有网段与链路本地仍然挡。
+	if err := checkIPAllowed(net.ParseIP("127.0.0.1"), true); err != nil {
+		t.Fatalf("allowLoopback 下回环应放行，实际 err=%v", err)
+	}
+	if err := checkIPAllowed(net.ParseIP("169.254.169.254"), true); !errors.Is(err, errBlockedAddr) {
+		t.Fatal("allowLoopback 不得放行链路本地地址")
+	}
+	if err := checkIPAllowed(net.ParseIP("10.1.2.3"), true); !errors.Is(err, errBlockedAddr) {
+		t.Fatal("allowLoopback 不得放行私有网段")
+	}
+}
+
+// 跳转目标同样要过校验，否则「公网 302 到内网」就能绕过建源时的检查。
+// 这里直接测 CheckRedirect 依赖的 checkHostAllowed：字面量 IP 在建连前就被挡。
+func TestRedirectTargetValidation(t *testing.T) {
+	f := NewFetcher(2 * time.Second) // 零值 allowLoopback = 生产口径
+
+	for _, host := range []string{"127.0.0.1", "::1", "169.254.169.254", "10.0.0.1", "0.0.0.0"} {
+		if err := f.checkHostAllowed(host); !errors.Is(err, errBlockedAddr) {
+			t.Fatalf("跳转目标 %s 应被拒，实际 %v", host, err)
+		}
+	}
+	if err := f.checkHostAllowed("example.com"); err != nil {
+		t.Fatalf("域名应交给拨号闸在解析后校验，实际 %v", err)
+	}
+	if err := f.checkHostAllowed(""); !errors.Is(err, errBlockedAddr) {
+		t.Fatal("空主机名应被拒")
+	}
+}
+
+// 端到端：真实 302 到回环地址必须被拒；入口用放行回环的实例才到得了跳转校验。
+func TestFetchRevalidatesRedirectTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://10.0.0.1:1/feed.xml", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	// 放行回环只影响 127.0.0.1 本身，10/8 仍然被 CheckRedirect 挡下。
+	_, err := NewFetcherForTest(2*time.Second, true).Fetch(context.Background(), srv.URL)
+	if !errors.Is(err, ErrFetchConnect) {
+		t.Fatalf("跳转到私有网段应被拒，实际 %v", err)
+	}
+}
+
+func TestFetcherRefusesTooManyRedirects(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, srv.URL+"/loop", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	_, err := NewFetcherForTest(2*time.Second, true).Fetch(context.Background(), srv.URL)
+	if !errors.Is(err, ErrFetchConnect) {
+		t.Fatalf("超过 %d 次跳转应被拒，实际 %v", maxRedirects, err)
+	}
 }

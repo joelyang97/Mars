@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -51,16 +52,107 @@ type ParsedFeed struct {
 type Fetcher struct {
 	client *http.Client
 	now    func() time.Time
+	// allowLoopback 关掉回环地址拦截。零值即关闭放行，生产路径上
+	// 没有任何代码把它置为 true（唯一的置位点在 export_test.go，不进生产二进制）。
+	allowLoopback bool
 }
+
+// maxRedirects 是跟随跳数的上限。每一跳都要重新过一遍地址校验，
+// 否则「公网地址 302 到 127.0.0.1」就能绕过建源时的检查。
+const maxRedirects = 3
+
+// errBlockedAddr 表示目标地址落在禁止出站的网段；对外一律归一成 ErrFetchConnect。
+var errBlockedAddr = errors.New("rss: 目标地址不允许访问")
 
 func NewFetcher(timeout time.Duration) *Fetcher {
 	if timeout <= 0 {
 		timeout = 8 * time.Second
 	}
-	return &Fetcher{
-		client: &http.Client{Timeout: timeout},
-		now:    time.Now,
+	// 不设 allowLoopback：零值即关闭放行，生产路径恒为严格模式。
+	f := &Fetcher{now: time.Now}
+	f.client = &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			// 建连前解析并校验 IP：域名解析结果也在这里挡。
+			DialContext:           f.guardedDialContext,
+			TLSHandshakeTimeout:   timeout,
+			ResponseHeaderTimeout: timeout,
+			IdleConnTimeout:       30 * time.Second,
+			MaxIdleConns:          16,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errBlockedAddr
+			}
+			// 跳转目标可能是字面量 IP，建连前先挡一次，覆盖面比拨号闸更早。
+			if err := f.checkHostAllowed(req.URL.Hostname()); err != nil {
+				return err
+			}
+			return nil
+		},
 	}
+	return f
+}
+
+// checkIPAllowed 挡掉回环、私有、链路本地、未指定与组播地址。
+// 169.254.169.254 属于链路本地，云元数据接口正是靠它被判掉。
+// allowLoopback 只由 export_test.go 在测试构建里置位，生产路径恒为 false。
+func checkIPAllowed(ip net.IP, allowLoopback bool) error {
+	if ip == nil {
+		return errBlockedAddr
+	}
+	if allowLoopback && ip.IsLoopback() {
+		return nil
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return errBlockedAddr
+	}
+	return nil
+}
+
+// checkHostAllowed 处理字面量 IP；域名留给拨号闸在解析后校验。
+func (f *Fetcher) checkHostAllowed(host string) error {
+	if host == "" {
+		return errBlockedAddr
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return checkIPAllowed(ip, f.allowLoopback)
+	}
+	return nil
+}
+
+// guardedDialContext 是最后一道闸：DNS 解析完成后逐个校验地址，
+// 非法的直接拒绝建连，避免「域名解析到内网」这一路径。
+func (f *Fetcher) guardedDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, errBlockedAddr
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	var lastErr error
+	for _, ipAddr := range ips {
+		if err := checkIPAllowed(ipAddr.IP, f.allowLoopback); err != nil {
+			lastErr = err
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errBlockedAddr
+	}
+	if errors.Is(lastErr, errBlockedAddr) {
+		return nil, errBlockedAddr
+	}
+	return nil, lastErr
 }
 
 func (f *Fetcher) Fetch(ctx context.Context, feedURL string) (ParsedFeed, error) {
@@ -78,6 +170,10 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string) (ParsedFeed, error)
 
 	resp, err := f.client.Do(req)
 	if err != nil {
+		// 被地址校验挡下与「连不上」对外是同一个常错，不给探测者区分内外网的机会。
+		if errors.Is(err, errBlockedAddr) {
+			return ParsedFeed{}, ErrFetchConnect
+		}
 		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
 			return ParsedFeed{}, ErrFetchTimeout
 		}
