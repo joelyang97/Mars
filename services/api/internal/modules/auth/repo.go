@@ -100,6 +100,16 @@ func (r *Repo) CreateUser(ctx context.Context, id, email, hash, displayName, rol
 	return err
 }
 
+// DeleteUserSessions 吊销该账号的全部会话。改密后必须调用：
+// 密码重置通常意味着「怀疑账号已被接管」，留着旧会话等于没改。
+func (r *Repo) DeleteUserSessions(ctx context.Context, userID string) (int, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1::uuid`, userID)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // DeleteUser 会级联删掉该账号的所有会话（sessions.user_id ON DELETE CASCADE）。
 func (r *Repo) DeleteUser(ctx context.Context, userID string) error {
 	_, err := r.pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, userID)
