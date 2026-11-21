@@ -22,6 +22,8 @@ type Config struct {
 	LoginIPLimit      int
 	LoginAccountLimit int
 	LogLevel          slog.Level
+	RSSPollInterval   time.Duration
+	RSSFetchTimeout   time.Duration
 }
 
 func Load() (Config, error) {
@@ -37,6 +39,9 @@ func Load() (Config, error) {
 		LoginIPLimit:      intOr("LOGIN_IP_LIMIT", 10),
 		LoginAccountLimit: intOr("LOGIN_ACCOUNT_LIMIT", 5),
 		LogLevel:          levelOr("LOG_LEVEL", slog.LevelInfo),
+		// RSS_POLL_INTERVAL=0 表示关闭轮询，durationOr 会把 "0" 解析成 0
+		RSSPollInterval: durationOr("RSS_POLL_INTERVAL", 30*time.Minute),
+		RSSFetchTimeout: durationOr("RSS_FETCH_TIMEOUT", 8*time.Second),
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("POSTGRES_URL 未设置")

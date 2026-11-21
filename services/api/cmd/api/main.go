@@ -109,14 +109,17 @@ func runServe() error {
 	}
 	defer pool.Close()
 
+	appHandler := app.New(cfg, pool, log)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           app.New(cfg, pool, log),
+		Handler:           appHandler.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	// 轮询挂在同一个 ctx 上：进程收到信号时后台 goroutine 跟着退出
+	appHandler.StartBackground(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
