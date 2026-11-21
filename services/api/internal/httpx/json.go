@@ -17,9 +17,11 @@ type errorPayload struct {
 	Message string `json:"message"`
 }
 
+// errorBody 不带 omitempty：requestId 缺失时输出空串，
+// 保证错误响应的形状恒定，前端不必区分「字段不存在」与「字段为空」。
 type errorBody struct {
 	Error     errorPayload `json:"error"`
-	RequestID string       `json:"requestId,omitempty"`
+	RequestID string       `json:"requestId"`
 }
 
 func WriteJSON(w http.ResponseWriter, status int, v any) {
