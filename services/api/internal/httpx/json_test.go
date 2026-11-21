@@ -66,11 +66,14 @@ func TestDecodeJSONBranches(t *testing.T) {
 	}
 }
 
-func TestDecodeJSONAcceptsUnknownContentTypeWhenAbsent(t *testing.T) {
-	// Content-Type 为空时不拦截，交给解码器判断。
+func TestDecodeJSONRejectsMissingContentType(t *testing.T) {
 	_, err := decodeOnce(t, "", `{"name":"a"}`)
-	if err != nil {
-		t.Fatalf("不该报错: %v", err)
+	if err == nil {
+		t.Fatal("缺少 Content-Type 应返回 415")
+	}
+	e := errsFrom(t, err)
+	if e.Status != http.StatusUnsupportedMediaType || e.Code != errs.CodeValidation {
+		t.Fatalf("期望 validation_failed/415，实际 %s/%d", e.Code, e.Status)
 	}
 }
 

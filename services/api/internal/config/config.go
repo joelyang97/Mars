@@ -28,26 +28,68 @@ type Config struct {
 
 func Load() (Config, error) {
 	env := envOr("APP_ENV", "dev")
+	if env != "dev" && env != "prod" {
+		return Config{}, fmt.Errorf("APP_ENV 只能是 dev 或 prod，收到 %q", env)
+	}
+
+	sessionIdle, err := durationOr("SESSION_IDLE", 7*24*time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
+	sessionAbsolute, err := durationOr("SESSION_ABSOLUTE", 30*24*time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
+	rssPollInterval, err := durationOr("RSS_POLL_INTERVAL", 30*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	rssFetchTimeout, err := durationOr("RSS_FETCH_TIMEOUT", 8*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	loginIPLimit, err := intOr("LOGIN_IP_LIMIT", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	loginAccountLimit, err := intOr("LOGIN_ACCOUNT_LIMIT", 5)
+	if err != nil {
+		return Config{}, err
+	}
+	logLevel, err := levelOr("LOG_LEVEL", slog.LevelInfo)
+	if err != nil {
+		return Config{}, err
+	}
+
 	c := Config{
 		Env:               env,
 		Addr:              envOr("APP_ADDR", ":8080"),
 		DatabaseURL:       os.Getenv("POSTGRES_URL"),
-		SessionIdle:       durationOr("SESSION_IDLE", 7*24*time.Hour),
-		SessionAbsolute:   durationOr("SESSION_ABSOLUTE", 30*24*time.Hour),
+		SessionIdle:       sessionIdle,
+		SessionAbsolute:   sessionAbsolute,
 		TrustedProxies:    splitList(envOr("TRUSTED_PROXIES", "127.0.0.1,::1")),
 		AllowedOrigins:    splitList(envOr("ALLOWED_ORIGINS", defaultAllowedOrigins(env))),
-		LoginIPLimit:      intOr("LOGIN_IP_LIMIT", 10),
-		LoginAccountLimit: intOr("LOGIN_ACCOUNT_LIMIT", 5),
-		LogLevel:          levelOr("LOG_LEVEL", slog.LevelInfo),
-		// RSS_POLL_INTERVAL=0 表示关闭轮询，durationOr 会把 "0" 解析成 0
-		RSSPollInterval: durationOr("RSS_POLL_INTERVAL", 30*time.Minute),
-		RSSFetchTimeout: durationOr("RSS_FETCH_TIMEOUT", 8*time.Second),
+		LoginIPLimit:      loginIPLimit,
+		LoginAccountLimit: loginAccountLimit,
+		LogLevel:          logLevel,
+		// RSS_POLL_INTERVAL=0 表示关闭轮询。
+		RSSPollInterval: rssPollInterval,
+		RSSFetchTimeout: rssFetchTimeout,
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("POSTGRES_URL 未设置")
 	}
+	if c.SessionIdle <= 0 || c.SessionAbsolute <= 0 {
+		return Config{}, fmt.Errorf("SESSION_IDLE 与 SESSION_ABSOLUTE 必须为正时长")
+	}
 	if c.SessionIdle >= c.SessionAbsolute {
 		return Config{}, fmt.Errorf("SESSION_IDLE(%s) 必须小于 SESSION_ABSOLUTE(%s)", c.SessionIdle, c.SessionAbsolute)
+	}
+	if c.RSSPollInterval < 0 {
+		return Config{}, fmt.Errorf("RSS_POLL_INTERVAL 不能为负数")
+	}
+	if c.RSSFetchTimeout <= 0 {
+		return Config{}, fmt.Errorf("RSS_FETCH_TIMEOUT 必须为正时长")
 	}
 
 	prod := env == "prod"
@@ -90,43 +132,45 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func durationOr(key string, fallback time.Duration) time.Duration {
+func durationOr(key string, fallback time.Duration) (time.Duration, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("%s 不是合法时长: %w", key, err)
 	}
-	return d
+	return d, nil
 }
 
-func levelOr(key string, fallback slog.Level) slog.Level {
+func levelOr(key string, fallback slog.Level) (slog.Level, error) {
 	switch strings.ToLower(os.Getenv(key)) {
 	case "debug":
-		return slog.LevelDebug
+		return slog.LevelDebug, nil
 	case "warn":
-		return slog.LevelWarn
+		return slog.LevelWarn, nil
 	case "error":
-		return slog.LevelError
+		return slog.LevelError, nil
 	case "info":
-		return slog.LevelInfo
+		return slog.LevelInfo, nil
+	case "":
+		return fallback, nil
 	default:
-		return fallback
+		return 0, fmt.Errorf("%s 不是合法日志级别，只能是 debug/info/warn/error", key)
 	}
 }
 
-func intOr(key string, fallback int) int {
+func intOr(key string, fallback int) (int, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
-		return fallback
+		return 0, fmt.Errorf("%s 必须是正整数", key)
 	}
-	return n
+	return n, nil
 }
 
 // 开发环境默认放行本地前端源；生产环境应显式配置 ALLOWED_ORIGINS，

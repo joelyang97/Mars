@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
-	"strings"
 
 	"github.com/joelabx/mars/services/api/internal/errs"
 )
@@ -44,7 +44,12 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
+	contentType := r.Header.Get("Content-Type")
+	if contentType == "" {
+		return errs.New(errs.CodeValidation, http.StatusUnsupportedMediaType, "Content-Type 必须是 application/json")
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "application/json" {
 		return errs.New(errs.CodeValidation, http.StatusUnsupportedMediaType, "Content-Type 必须是 application/json")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
