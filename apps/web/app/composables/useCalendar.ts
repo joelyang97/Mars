@@ -79,6 +79,15 @@ function shiftMonth(year: number, month: number, delta: number): { year: number;
   return { year: Math.floor(index / 12), month: (index % 12) + 1 }
 }
 
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+
+// SSR 与浏览器可能在不同时区、不同时钟下渲染。站点按 Asia/Shanghai
+// 运行，初始锚点直接用 UTC+8 计算，避免跨月边界出现水合不一致。
+function shanghaiMonth(): { year: number; month: number } {
+  const shifted = new Date(Date.now() + SHANGHAI_OFFSET_MS)
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1 }
+}
+
 interface MonthSnapshot {
   month: CalendarMonth | null
   error: string
@@ -91,8 +100,8 @@ export async function useCalendar() {
 
   // 只把「请求参数」放在本地；页面显示的年份/月份一律取服务端返回的值，
   // 这样服务端与客户端时钟在跨月边界上不一致时也不会渲染出不同月份。
-  const now = new Date()
-  const anchor = ref(monthKey(now.getFullYear(), now.getMonth() + 1))
+  const initial = shanghaiMonth()
+  const anchor = ref(monthKey(initial.year, initial.month))
 
   // key 带上月份：切换月份后 payload 缓存必须与请求参数一一对应，
   // 否则跨页返回时会先渲染出上一次的月份再跳。
@@ -137,18 +146,19 @@ export async function useCalendar() {
   async function goToday(): Promise<void> {
     const today = month.value?.today ?? ''
     // 服务端给的 today 形如 2026-11-21，前 7 位正好是月份锚点
-    anchor.value = today ? today.slice(0, 7) : monthKey(now.getFullYear(), now.getMonth() + 1)
+    const fallback = shanghaiMonth()
+    anchor.value = today ? today.slice(0, 7) : monthKey(fallback.year, fallback.month)
     await reload()
   }
 
-  // 写接口只由用户点击触发，普通 $fetch 在浏览器里自动带上同源 Cookie；失败原样抛出交给调用方展示
+  // 写接口只由用户点击触发；统一走 authorizedFetch，会话过期时也会回到登录页。
   async function addEvent(input: CalendarEventInput): Promise<void> {
-    await $fetch<{ event: CalendarEvent }>('/api/calendar/events', { method: 'POST', body: input })
+    await authorizedFetch<{ event: CalendarEvent }>('/api/calendar/events', { method: 'POST', body: input })
     await reload()
   }
 
   async function deleteEvent(id: string): Promise<void> {
-    await $fetch(`/api/calendar/events/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    await authorizedFetch(`/api/calendar/events/${encodeURIComponent(id)}`, { method: 'DELETE' })
     await reload()
   }
 

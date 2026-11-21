@@ -56,9 +56,12 @@ export function useAuth() {
   async function logout(): Promise<void> {
     try {
       await $fetch('/api/auth/logout', { method: 'POST' })
-    } finally {
-      user.value = null
+    } catch (error: unknown) {
+      // 会话已经被服务端删掉时，401 等价于登出成功；其他错误保留本地状态，
+      // 避免页面显示“未登录”但 Cookie 仍然有效。
+      if (httpStatus(error) !== 401) throw error
     }
+    user.value = null
   }
 
   return { user, fetchMe, login, logout }
@@ -84,7 +87,7 @@ export function useAuthorizedFetch() {
     } catch (error: unknown) {
       if (httpStatus(error) === 401) {
         user.value = null
-        const current = route.path || '/'
+        const current = route.fullPath || '/'
         await navigateTo({ path: '/login', query: { redirect: current } })
       }
       throw error

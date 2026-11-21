@@ -30,7 +30,7 @@ type App struct {
 // 中间件执行顺序：RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux。
 // Recover 在内、AccessLog 在外，panic 请求照样留下一条 500 访问日志。
 func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
-	cookie := authn.CookieConfig{Name: cfg.CookieName, Secure: cfg.CookieSecure, Idle: cfg.SessionIdle}
+	cookie := authn.CookieConfig{Name: cfg.CookieName, Secure: cfg.CookieSecure}
 
 	authRepo := auth.NewRepo(pool)
 	limits := auth.DefaultLimits()
@@ -69,7 +69,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 
 	authHandler.Register(mux, session.RequireUser)
 	calendarHandler.Register(mux, session.RequireUser)
-	rssHandler.Register(mux, session.RequireUser)
+	rssHandler.Register(mux, session.RequireUser, session.RequireOwner)
 
 	// 包裹顺序与执行顺序相反：最后包的 RequestID 最先执行。
 	// 执行顺序 = RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux，

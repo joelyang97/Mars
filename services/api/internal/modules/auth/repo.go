@@ -73,13 +73,15 @@ func (r *Repo) SessionUser(ctx context.Context, tokenHash []byte) (*authn.Princi
 }
 
 // TouchSession 续期时用 LEAST 保证滑动窗口永远撞不破绝对上限。
-func (r *Repo) TouchSession(ctx context.Context, tokenHash []byte, idleExp time.Time) error {
+func (r *Repo) TouchSession(ctx context.Context, tokenHash []byte, idleExp time.Time) (time.Time, error) {
 	const q = `
 		UPDATE sessions
 		SET last_seen_at = now(), idle_expires_at = LEAST($2, absolute_expires_at)
-		WHERE token_hash = $1 AND revoked_at IS NULL`
-	_, err := r.pool.Exec(ctx, q, tokenHash, idleExp)
-	return err
+		WHERE token_hash = $1 AND revoked_at IS NULL
+		RETURNING idle_expires_at`
+	var renewed time.Time
+	err := r.pool.QueryRow(ctx, q, tokenHash, idleExp).Scan(&renewed)
+	return renewed, err
 }
 
 func (r *Repo) DeleteSession(ctx context.Context, tokenHash []byte) error {

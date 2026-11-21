@@ -157,8 +157,8 @@ try {
     Start-Sleep -Milliseconds 400
     $logs = [string](Get-Content $outLog -Raw -ErrorAction SilentlyContinue) + [string](Get-Content $errLog -Raw -ErrorAction SilentlyContinue)
     Check '服务日志不含明文密码' (-not ($logs.Contains($password)))
-    # 断言无条件执行：$sid 取不到时该条自动成立，保证总项数恒为 18
-    Check '服务日志不含会话明文' ((-not $sid) -or (-not $logs.Contains($sid)))
+    # 取不到 token 本身就是失败，不能让这条断言在缺少样本时空转。
+    Check '服务日志不含会话明文' ($sid -and (-not $logs.Contains($sid)))
 }
 finally {
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Milliseconds 600 }

@@ -4,6 +4,9 @@ import { feedLabel, formatRelativeTime, rssErrorMessage } from '~/composables/us
 
 definePageMeta({ middleware: 'auth' })
 
+const { user } = useAuth()
+const canManage = computed<boolean>(() => user.value?.role === 'owner')
+
 // 与查看页的默认 key 分开，管理页自己的缓存才不会在页面跳转时被复用
 const { feeds, loading, loadError, createFeed, deleteFeed, refreshFeed, refreshAll } =
   await useRssFeeds('rss:feeds:manage')
@@ -29,7 +32,7 @@ function fetchedLabel(iso: string | null): string {
 }
 
 async function submit(): Promise<void> {
-  if (submitting.value) return
+  if (!canManage.value || submitting.value) return
   const value = url.value.trim()
   if (!value) {
     formError.value = '请填写订阅源地址'
@@ -57,7 +60,7 @@ function cancelDelete(): void {
 }
 
 async function confirmDelete(id: string): Promise<void> {
-  if (busyFeedId.value) return
+  if (!canManage.value || busyFeedId.value) return
   busyFeedId.value = id
   formError.value = ''
   try {
@@ -71,7 +74,7 @@ async function confirmDelete(id: string): Promise<void> {
 }
 
 async function refreshOne(id: string): Promise<void> {
-  if (busyFeedId.value) return
+  if (!canManage.value || busyFeedId.value) return
   busyFeedId.value = id
   formError.value = ''
   try {
@@ -84,7 +87,7 @@ async function refreshOne(id: string): Promise<void> {
 }
 
 async function refreshAllNow(): Promise<void> {
-  if (refreshingAll.value) return
+  if (!canManage.value || refreshingAll.value) return
   refreshingAll.value = true
   formError.value = ''
   try {
@@ -120,7 +123,11 @@ async function refreshAllNow(): Promise<void> {
         </div>
       </section>
 
-      <section class="add-panel">
+      <p v-if="!canManage" class="readonly-note" role="status">
+        当前账号为 editor，只能查看订阅源；新增、删除与刷新需要 owner 权限。
+      </p>
+
+      <section v-if="canManage" class="add-panel">
         <div class="panel-head">
           <p class="mars-kicker">Add source</p>
           <span class="panel-note">RSS / Atom</span>
@@ -149,6 +156,7 @@ async function refreshAllNow(): Promise<void> {
             <h2>{{ feeds.length }} <span>个源</span></h2>
           </div>
           <button
+            v-if="canManage"
             type="button"
             class="refresh-all"
             :disabled="refreshingAll || feeds.length === 0"
@@ -188,7 +196,7 @@ async function refreshAllNow(): Promise<void> {
               <p v-if="feed.lastError" class="feed-error">{{ feed.lastError }}</p>
             </div>
 
-            <div class="ops">
+            <div v-if="canManage" class="ops">
               <button
                 type="button"
                 class="op"
@@ -616,6 +624,16 @@ async function refreshAllNow(): Promise<void> {
   color: var(--danger);
   font-size: 0.72rem;
   line-height: 1.6;
+}
+
+.readonly-note {
+  margin: 0 0 1.25rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper-raised);
+  color: var(--muted);
+  font-size: 0.74rem;
 }
 
 @media (max-width: 760px) {

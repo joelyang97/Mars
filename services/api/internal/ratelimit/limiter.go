@@ -53,6 +53,14 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return true, 0
 }
 
+// Reset 清除一个 key 的窗口计数。登录成功时只回退账号维度，
+// IP 维度继续覆盖所有尝试，防止用成功登录兑换出额外的暴力破解配额。
+func (l *Limiter) Reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.buckets, key)
+}
+
 func (l *Limiter) gc(now time.Time) {
 	for k, b := range l.buckets {
 		if now.Sub(b.start) >= l.window {

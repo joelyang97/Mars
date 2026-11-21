@@ -38,7 +38,7 @@ const RSS_ERROR_MESSAGES: Record<string, string> = {
   unauthorized: '登录已过期，请重新登录',
   forbidden: '没有权限执行该操作',
   not_found: '订阅源不存在，可能已被删除',
-  conflict: '这个订阅源已经添加过了',
+  conflict: '操作冲突，请稍后重试',
   too_many_requests: '操作太频繁，请稍后再试',
   internal: '服务异常，请稍后重试',
 }
@@ -59,8 +59,9 @@ function apiError(error: unknown): ApiError {
 export function rssErrorMessage(error: unknown, fallback: string): string {
   const { code, message } = apiError(error)
   if (!code) return fallback
-  // 参数类错误后端已经把哪一项不合法写在 message 里，直接展示
-  if (code === 'validation_failed' && message) return message
+  // validation/conflict 的具体原因由后端 message 给出（重复源、数量上限、刷新忙等），
+  // 直接展示比在前端猜测更准确。
+  if ((code === 'validation_failed' || code === 'conflict') && message) return message
   return RSS_ERROR_MESSAGES[code] ?? fallback
 }
 
@@ -119,19 +120,19 @@ export async function useRssFeeds(key: string = 'rss:feeds:view') {
     await asyncData.refresh()
   }
 
-  // 写操作只由用户点击触发，普通 $fetch 在浏览器里自动带上同源 Cookie；失败原样抛出交给调用方
+  // 写操作只由用户点击触发；统一走 authorizedFetch，会话过期时也会回到登录页。
   async function createFeed(url: string): Promise<void> {
-    await $fetch<{ feed: RssFeed }>('/api/rss/feeds', { method: 'POST', body: { url } })
+    await authorizedFetch<{ feed: RssFeed }>('/api/rss/feeds', { method: 'POST', body: { url } })
     await reload()
   }
 
   async function deleteFeed(id: string): Promise<void> {
-    await $fetch('/api/rss/feeds/' + encodeURIComponent(id), { method: 'DELETE' })
+    await authorizedFetch('/api/rss/feeds/' + encodeURIComponent(id), { method: 'DELETE' })
     await reload()
   }
 
   async function refreshFeed(id: string): Promise<RssRefreshResult> {
-    const res = await $fetch<{ result: RssRefreshResult }>(
+    const res = await authorizedFetch<{ result: RssRefreshResult }>(
       '/api/rss/feeds/' + encodeURIComponent(id) + '/refresh',
       { method: 'POST' },
     )
@@ -140,7 +141,7 @@ export async function useRssFeeds(key: string = 'rss:feeds:view') {
   }
 
   async function refreshAll(): Promise<RssRefreshResult[]> {
-    const res = await $fetch<{ results: RssRefreshResult[] }>('/api/rss/refresh', { method: 'POST' })
+    const res = await authorizedFetch<{ results: RssRefreshResult[] }>('/api/rss/refresh', { method: 'POST' })
     await reload()
     return res.results
   }
