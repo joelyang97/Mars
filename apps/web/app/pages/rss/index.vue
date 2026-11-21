@@ -19,6 +19,20 @@ function optionLabel(feed: RssFeed): string {
   const name = feedLabel(feed)
   return feed.itemCount > 0 ? name + '（' + feed.itemCount + '）' : name
 }
+
+// 订阅源列表变了（或加载失败）之后，选中的源可能已经不存在，
+// 那时必须退回「全部源」，否则会带着一个扫不到的 feedId 一直查下去。
+watch(feeds, (list) => {
+  if (!filterFeedId.value) return
+  if (!list.some(feed => feed.id === filterFeedId.value)) {
+    filterFeedId.value = ''
+  }
+})
+
+// 外链只放行 http/https：feed 的 link 来自第三方内容，不能直接塞进 href
+function isSafeExternalLink(link: string): boolean {
+  return /^https?:\/\//i.test(link)
+}
 </script>
 
 <template>
@@ -60,7 +74,7 @@ function optionLabel(feed: RssFeed): string {
 
         <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
 
-        <p v-if="loading && items.length === 0" class="state">加载中…</p>
+        <p v-else-if="loading && items.length === 0" class="state">加载中…</p>
 
         <div v-else-if="items.length === 0" class="empty">
           <p class="empty-title">这里还没有内容。</p>
@@ -73,7 +87,7 @@ function optionLabel(feed: RssFeed): string {
             <span class="row-index">{{ String(index + 1).padStart(2, '0') }}</span>
             <div class="row-main">
               <a
-                v-if="item.link"
+                v-if="isSafeExternalLink(item.link)"
                 class="title"
                 :href="item.link"
                 target="_blank"
