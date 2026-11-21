@@ -3,6 +3,7 @@ module github.com/joelabx/mars
 go 1.25.1
 
 require (
+	github.com/6tail/lunar-go v1.4.7
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.8.0
 	github.com/joho/godotenv v1.5.1
