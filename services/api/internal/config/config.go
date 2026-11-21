@@ -61,12 +61,24 @@ func Load() (Config, error) {
 	if v := os.Getenv("COOKIE_NAME"); v != "" {
 		c.CookieName = v
 	}
+	secureExplicit := false
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("COOKIE_SECURE 不是合法布尔值: %w", err)
 		}
 		c.CookieSecure = b
+		secureExplicit = true
+	}
+
+	// 两条覆盖项各自都能把安全属性打回原形，所以在装配前先拦住：
+	// 1) __Host- 前缀本身强制 Secure，浏览器会直接拒收不 Secure 的同名 Cookie；
+	// 2) 生产环境显式关掉 Secure 会让会话明文过网，属于静默降级。
+	if strings.HasPrefix(c.CookieName, "__Host-") && !c.CookieSecure {
+		return Config{}, fmt.Errorf("COOKIE_NAME=%q 带 __Host- 前缀，必须同时 COOKIE_SECURE=true（浏览器会拒收非 Secure 的 __Host- Cookie）", c.CookieName)
+	}
+	if prod && secureExplicit && !c.CookieSecure {
+		return Config{}, fmt.Errorf("APP_ENV=prod 时不允许 COOKIE_SECURE=false，会话会以明文传输")
 	}
 	return c, nil
 }
