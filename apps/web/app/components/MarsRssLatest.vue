@@ -9,6 +9,11 @@ const props = defineProps<{
 }>()
 
 const hasItems = computed<boolean>(() => props.items.length > 0)
+
+// 外链只放行 http/https：feed 的 link 来自第三方内容，不能直接塞进 href
+function isSafeExternalLink(link: string): boolean {
+  return /^https?:\/\//i.test(link)
+}
 </script>
 
 <template>
@@ -38,7 +43,7 @@ const hasItems = computed<boolean>(() => props.items.length > 0)
         <span class="row-index">{{ String(index + 1).padStart(2, '0') }}</span>
         <div class="row-content">
           <a
-            v-if="item.link"
+            v-if="isSafeExternalLink(item.link)"
             class="title"
             :href="item.link"
             target="_blank"

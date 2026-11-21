@@ -42,6 +42,17 @@ function dayNumber(iso: string): string {
   return String(Number(iso.slice(8, 10)))
 }
 
+// 日历格子内部是 "21 / 初三 / 节气" 这类碎片文本，屏幕阅读器拼不出日期，
+// 所以每个格子单独给一个完整可读名。
+function dayAriaLabel(day: CalendarDay): string {
+  const parts = [`${day.date} ${weekdayLabel(day.date)}`]
+  if (day.lunarLabel) parts.push(`农历${day.lunarLabel}`)
+  if (day.jieQi) parts.push(day.jieQi)
+  if (day.holiday) parts.push(day.holiday === 'holiday' ? '休息日' : '调休上班')
+  parts.push(`${day.events.length} 个事件`)
+  return parts.join('，')
+}
+
 function dayClass(day: CalendarDay): Record<string, boolean> {
   const weekday = weekdayIndex(day.date)
   return {
@@ -169,6 +180,7 @@ async function toToday(): Promise<void> {
             type="button"
             class="day"
             :class="dayClass(day)"
+            :aria-label="dayAriaLabel(day)"
             :aria-pressed="day.date === selectedDate"
             @click="select(day)"
           >
@@ -224,8 +236,22 @@ async function toToday(): Promise<void> {
           <p v-else class="empty">这一天还没有事件</p>
 
           <form class="form" @submit.prevent="submit">
-            <input v-model="title" type="text" maxlength="100" placeholder="事件标题" :disabled="submitting">
-            <input v-model="note" type="text" maxlength="500" placeholder="备注（可选）" :disabled="submitting">
+            <input
+              v-model="title"
+              type="text"
+              maxlength="100"
+              placeholder="事件标题"
+              aria-label="事件标题"
+              :disabled="submitting"
+            >
+            <input
+              v-model="note"
+              type="text"
+              maxlength="500"
+              placeholder="备注（可选）"
+              aria-label="事件备注（可选）"
+              :disabled="submitting"
+            >
             <button type="submit" :disabled="!canSubmit">{{ submitting ? '保存中…' : '新增事件' }}</button>
           </form>
 
