@@ -7,6 +7,9 @@ const { user, logout } = useAuth()
 // 但把取数放在最前面永远不会有意外。
 const { month, loading, loadError, navigate, goToday, addEvent, deleteEvent } = await useCalendar()
 
+// 主页的订阅卡片：只要最新 10 条，失败时卡片内降级，不影响整页
+const { items: latestItems, loading: latestLoading, loadError: latestError } = await useRssLatest()
+
 // 主页是模块网格；日历之外的能力先占位，接入时替换成真正的组件
 const placeholders = [
   { id: 'notes', title: '笔记' },
@@ -40,6 +43,8 @@ async function signOut(): Promise<void> {
         :add-event="addEvent"
         :delete-event="deleteEvent"
       />
+
+      <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
 
       <section v-for="item in placeholders" :key="item.id" class="placeholder">
         <h2>{{ item.title }}</h2>
