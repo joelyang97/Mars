@@ -22,6 +22,11 @@ const (
 	maxURLLen     = 2048
 	defaultLimit  = 10
 	maxLimit      = 50
+	// maxFeeds 是订阅源数量上限：RefreshAll 会为每个源起一个 goroutine，
+	// 不设上限时源数量就是出站并发数与内存用量的上限。
+	maxFeeds = 200
+	// refreshConcurrency 限制一次全量刷新的并发抓取数。
+	refreshConcurrency = 8
 )
 
 // RefreshResult 是单个源的刷新结果；抓取失败也走这里，而不是 5xx。
@@ -37,6 +42,9 @@ type Service struct {
 	fetcher *Fetcher
 	log     *slog.Logger
 	now     func() time.Time
+	// refreshMu 串行化刷新：poller 与手动 refresh 同时跑会读到同一份 id 列表
+	// 并各自 trim，Total 就算错了。
+	refreshMu sync.Mutex
 }
 
 func NewService(repo *Repo, fetcher *Fetcher, log *slog.Logger) *Service {
@@ -60,6 +68,17 @@ func (s *Service) CreateFeed(ctx context.Context, rawURL string) (Feed, error) {
 		return Feed{}, errs.New(errs.CodeConflict, http.StatusConflict, "该订阅源已存在")
 	} else if !errors.Is(err, ErrNotFound) {
 		return Feed{}, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
+	}
+
+	// 源数量直接决定 RefreshAll 的 Goroutine 数与出站连接数，先在这里封顶。
+	// CreateFeed 是低频人工动作，多一次 count 可以接受。
+	existing, err := s.repo.Feeds(ctx)
+	if err != nil {
+		return Feed{}, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
+	}
+	if len(existing) >= maxFeeds {
+		return Feed{}, errs.New(errs.CodeConflict, http.StatusConflict,
+			fmt.Sprintf("订阅源数量已达上限 %d", maxFeeds))
 	}
 
 	feed := Feed{ID: uuid.NewString(), URL: normalized}
@@ -86,6 +105,9 @@ func (s *Service) DeleteFeed(ctx context.Context, id string) error {
 }
 
 func (s *Service) RefreshFeed(ctx context.Context, id string) (RefreshResult, error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
 	if _, err := uuid.Parse(id); err != nil {
 		return RefreshResult{}, errs.New(errs.CodeNotFound, http.StatusNotFound, "订阅源不存在")
 	}
@@ -100,7 +122,11 @@ func (s *Service) RefreshFeed(ctx context.Context, id string) (RefreshResult, er
 }
 
 // RefreshAll 并发抓取全部源：单个源失败不影响其他源，结果顺序与源顺序一致。
+// 整轮刷新串行执行，且单轮内的并发抓取数封顶 refreshConcurrency。
 func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+
 	feeds, err := s.repo.Feeds(ctx)
 	if err != nil {
 		return nil, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
@@ -108,10 +134,14 @@ func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
 
 	results := make([]RefreshResult, len(feeds))
 	var wg sync.WaitGroup
+	// 用带缓冲的 channel 当信号量，不引入 x/sync。
+	sem := make(chan struct{}, refreshConcurrency)
 	for i, feed := range feeds {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(idx int, f Feed) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			res, err := s.refresh(ctx, f)
 			if err != nil {
 				s.log.Warn("rss refresh failed", "feed_id", f.ID, "reason", err.Error())
