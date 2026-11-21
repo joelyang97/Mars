@@ -41,7 +41,7 @@ Nuxt 只负责渲染与交互；所有持久化经 Go。
 
 收益：无需 CORS、无需处理 Cookie Domain、CSRF 退化为 `SameSite=Lax` + `Origin` 校验。
 
-代价：多一跳反代（本机回环，可忽略）；SSR 取数必须用 `useRequestFetch()` 才能带上 Cookie；反代必须显式把浏览器原始 `Host` 写进 `X-Forwarded-Host`（否则 Go 的 `SameOriginOnly` 判 403）；同步型接口（如全量刷新）需要在反代侧给超时预算，当前为 120s。
+代价：多一跳反代（本机回环，可忽略）；SSR 取数必须用 `useRequestFetch()` 才能带上 Cookie；反代必须显式把浏览器原始 `Host` 写进 `X-Forwarded-Host`（否则 Go 的 `SameOriginOnly` 判 403）；同步型接口（如全量刷新）需要在反代侧给超时预算，当前为 300s，Go 侧对全量刷新单独放宽到 4 分钟。
 
 ### 5. 会话用数据库 token，而不是 JWT
 

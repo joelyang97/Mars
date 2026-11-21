@@ -55,8 +55,8 @@ $env:GOTOOLCHAIN = 'local'
 4. **只有一个组装点**：`internal/app/app.go`。路由、中间件顺序、依赖注入全部在那一个文件里接线；模块不自己 init 全局状态。中间件顺序固定为 `RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux`，改动等于改全局策略。
 5. **单实现不写 interface**。Go 接口是隐式的，等真要替换时再加。
 6. **不引入**事件总线、消息队列、微服务、k8s、通用 CRUD 引擎。个人站没有这些收益。
-7. **前端不碰数据库**，一切走 `/api`；浏览器只与 Nuxt 同源通信，反代在 `apps/web/server/routes/api/[...path].js`（单次反代超时 120s）。
-8. **公开读接口可缓存，写接口必须过 `RequireUser`**。两类接口的安全模型不同，不要混。**现状：auth / calendar / rss 三个模块的全部端点都在 `requireUser` 下，只有登录本身与 `/healthz`、`/readyz` 是公开的——目前没有公开读接口。**
+7. **前端不碰数据库**，一切走 `/api`；浏览器只与 Nuxt 同源通信，反代在 `apps/web/server/routes/api/[...path].js`（单次反代超时 300s）。
+8. **公开读接口可缓存，写接口必须过鉴权**。两类接口的安全模型不同，不要混。**现状：auth / calendar / rss 三个模块的全部端点都要求登录；RSS 写端点额外要求 `owner`，`editor` 只读。只有登录本身与 `/healthz`、`/readyz` 是公开的——目前没有公开读接口。**
 
 ## 新增一个能力的标准动作
 
@@ -114,12 +114,12 @@ $env:GOTOOLCHAIN = 'local'
 
 - 会话：数据库里只存 token 的 SHA-256（`sessions.token_hash` 主键），原文只出现在 Cookie。
 - Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀（`APP_ENV=prod` 时自动切换）。`config.Load()` 会拒绝两种自毁配置：`COOKIE_NAME` 带 `__Host-` 前缀却 `COOKIE_SECURE=false`；`APP_ENV=prod` 时显式 `COOKIE_SECURE=false`。
-- 跨站校验：`httpx.SameOriginOnly` 依次比对 `Origin` 与 `r.Host`、`X-Forwarded-Host`、`ALLOWED_ORIGINS`。**反代会改写 Host**（Nitro 到 Go 看到的是 `127.0.0.1:8080`），所以反代必须转发原始 Host，否则所有登录请求都被判成跨站 403。改这一层时先看 `middleware_test.go` 的用例表。
+- 跨站校验：`httpx.SameOriginOnly` 依次比对 `Origin` 与 `r.Host`、`X-Forwarded-Host`、`ALLOWED_ORIGINS`。**反代会改写 Host**（Nitro 到 Go 看到的是 `127.0.0.1:8080`），所以反代必须转发原始 Host，否则所有登录请求都被判成跨站 403；同时反代必须保证 `X-Forwarded-For` 有客户端地址（缺失时补 socket 地址），否则 IP 限流会全部落在 `127.0.0.1` 上。改这一层时先看 `middleware_test.go` 的用例表。
 - 密码：argon2id，参数随 PHC 字符串存储。**改参数时必须保留 `VerifyPassword` 的 rehash 路径**，否则老用户永远停在旧参数。
 - 改密：`user-passwd` **默认吊销该账号的全部会话**（`auth.Repo.DeleteUserSessions`）；只有显式 `--keep-sessions` 才保留旧会话。
 - 登录失败：无论账号是否存在都返回同一文案；账号不存在时也要跑 `authn.VerifyDummy`，否则响应时间就是账号枚举接口。
 - 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。阈值可用 `LOGIN_IP_LIMIT` / `LOGIN_ACCOUNT_LIMIT` 覆盖，冒烟脚本会把 IP 维度放宽。
-- 限流判定顺序是**账号维度在前、IP 维度在后**（`auth/service.go` 的 `Login`）：被账号维度挡下的请求不再消耗 IP 配额，这样反复打同一个已超限账号不会拖垮同一 NAT 出口下的其他访客；横扫多个邮箱时每个邮箱各消耗一次 IP 配额，仍然会被挡住。**调整这个顺序前先想清楚这两种攻击面。**
+- 限流判定顺序是**账号维度在前、IP 维度在后**（`auth/service.go` 的 `Login`）：账号维度只惩罚失败尝试，成功登录会回退账号配额；IP 维度仍对全部尝试计数，用来挡住并发 Argon2 消耗。被账号维度挡下的请求不再消耗 IP 配额，这样反复打同一个已超限账号不会拖垮同一 NAT 出口下的其他访客；横扫多个邮箱时每个邮箱各消耗一次 IP 配额，仍然会被挡住。**调整这个顺序前先想清楚这两种攻击面。**
 - 出站抓取：RSS 抓取器只允许公网地址，回环 / 内网 / 链路本地 / 组播 / 未指定地址一律拦截，重定向上限 3 跳且每跳重新校验。不要在业务代码里绕过这道闸。
 - 日志：可以记 user_id / ip / 失败原因，**绝不记密码、token、Cookie 值**。`scripts/smoke.ps1` 会断言这一点。
 
