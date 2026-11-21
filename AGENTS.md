@@ -62,15 +62,16 @@ $env:GOTOOLCHAIN = 'local'
 
 严格按顺序，别跳步：
 
-1. `services/api/migrations/000N_<name>.sql`（goose 注释格式，见下）
-2. `internal/modules/<cap>/{repo,service,handler,routes}.go`
+1. 按照[开发约定](#开发约定)中的git工作流，创建工作分支，后续动作都在该分支下执行。
+2. `services/api/migrations/000N_<name>.sql`（goose 注释格式，见下）
+3. `internal/modules/<cap>/{repo,service,handler,routes}.go`
    - `repo.go` 只放该模块的 SQL；返回领域结构体；`pgx.ErrNoRows` 归一成模块内的 `ErrNotFound`
    - `service.go` 放业务规则与错误语义（用 `errs.New` 带 HTTP 状态）
    - `handler.go` 只做解码/调用/编码，错误一律 `httpx.WriteError`
    - `routes.go` 只登记路由，中间件由组装层注入
-3. `internal/app/app.go` 里注册（连接 repo → service → handler → 路由）
-4. 前端：`apps/web/app/pages/<cap>.vue` + 需要时 `app/composables/use<Cap>.ts`
-5. 测试：至少 `go test ./...` 通过；触及鉴权要跑 `scripts/smoke.ps1`
+4. `internal/app/app.go` 里注册（连接 repo → service → handler → 路由）
+5. 前端：`apps/web/app/pages/<cap>.vue` + 需要时 `app/composables/use<Cap>.ts`
+6. 测试：至少 `go test ./...` 通过；触及鉴权要跑 `scripts/smoke.ps1`
 
 需要 ADR 的情形：改了依赖方向、引入新中间件/新存储、新增跨模块调用方式、换掉会话或鉴权模型。
 
