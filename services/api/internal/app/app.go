@@ -14,6 +14,7 @@ import (
 	"github.com/joelabx/mars/services/api/internal/errs"
 	"github.com/joelabx/mars/services/api/internal/httpx"
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
+	"github.com/joelabx/mars/services/api/internal/modules/calendar"
 )
 
 // New 是唯一的组装点：中间件顺序、模块注册、依赖注入都在这一个文件里。
@@ -33,6 +34,10 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
 	authHandler := auth.NewHandler(authSvc, cookie)
 	session := &authn.SessionMiddleware{Cfg: cookie, Auth: authSvc.Authenticate}
 
+	calendarRepo := calendar.NewRepo(pool)
+	calendarSvc := calendar.NewService(calendarRepo)
+	calendarHandler := calendar.NewHandler(calendarSvc)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": buildinfo.Version})
@@ -48,6 +53,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
 	})
 
 	authHandler.Register(mux, session.RequireUser)
+	calendarHandler.Register(mux, session.RequireUser)
 
 	var h http.Handler = mux
 	h = httpx.SameOriginOnly(cfg.AllowedOrigins)(h)
