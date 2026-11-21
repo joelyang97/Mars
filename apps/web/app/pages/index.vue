@@ -10,7 +10,7 @@ const { month, loading, loadError, navigate, goToday, addEvent, deleteEvent } = 
 // 主页的订阅卡片：只要最新 10 条，失败时卡片内降级，不影响整页
 const { items: latestItems, loading: latestLoading, loadError: latestError } = await useRssLatest()
 
-// 主页是模块网格；日历之外的能力先占位，接入时替换成真正的组件
+// 上半区是 3:1 的左右布局（日历 | 订阅摘要）；其余能力在下方网格里占位
 const placeholders = [
   { id: 'notes', title: '笔记' },
   { id: 'tasks', title: '待办' },
@@ -32,9 +32,8 @@ async function signOut(): Promise<void> {
       <button type="button" class="logout" @click="signOut">登出</button>
     </header>
 
-    <main class="modules">
+    <main class="board">
       <MarsCalendar
-        class="wide"
         :month="month"
         :loading="loading"
         :error="loadError"
@@ -46,9 +45,11 @@ async function signOut(): Promise<void> {
 
       <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
 
-      <section v-for="item in placeholders" :key="item.id" class="placeholder">
-        <h2>{{ item.title }}</h2>
-        <p>占位：下一个能力挂在这里</p>
+      <section class="others">
+        <section v-for="item in placeholders" :key="item.id" class="placeholder">
+          <h2>{{ item.title }}</h2>
+          <p>占位：下一个能力挂在这里</p>
+        </section>
       </section>
     </main>
   </div>
@@ -84,13 +85,26 @@ h1 { margin: 0; font-size: 22px; }
 }
 .logout:hover { border-color: #4c7dff; }
 
-.modules {
+/* 日历 : 订阅摘要 ≈ 3 : 1；minmax(0, …) 防止长标题把列撑破 */
+.board {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
-.wide { grid-column: 1 / -1; }
+/* 窄屏放不下 3:1，退回单列，日历在上、订阅在下 */
+@media (max-width: 1100px) {
+  .board { grid-template-columns: minmax(0, 1fr); }
+}
+
+.others {
+  grid-column: 1 / -1;
+  display: grid;
+  /* auto-fit 让空轨道塌掉，两张占位卡就能铺满整行 */
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
 
 .placeholder {
   padding: 20px;
