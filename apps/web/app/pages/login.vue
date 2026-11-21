@@ -1,44 +1,57 @@
 <script setup lang="ts">
-definePageMeta({ layout: false })
+definePageMeta({ layout: false, middleware: 'auth' })
 
 const route = useRoute()
-const { user, fetchMe, login } = useAuth()
+const { login } = useAuth()
 
 const email = ref('')
 const password = ref('')
-const error = ref('')
+const submitError = ref('')
 const submitting = ref(false)
 
-// 只接受站内相对路径，挡掉 ?redirect=//evil.example 这类开放重定向
-function safeRedirect(): string {
-  const raw = route.query.redirect
-  const path = typeof raw === 'string' ? raw : '/'
-  return path.startsWith('/') && !path.startsWith('//') ? path : '/'
-}
+// 回跳目标由 utils/safeRedirect.ts 的 safeRedirectTarget 统一清洗（Nuxt 自动导入）：
+// 只接受站内相对路径，挡掉 ?redirect=//evil.example 这类开放重定向。
+// 「已登录就跳走」也在那个 middleware 里，SSR 阶段即生效，不会先渲染表单再闪一下。
 
-async function continueToTarget() {
-  await navigateTo(safeRedirect(), { replace: true })
+function respondWith(error: unknown): void {
+  const err = error as {
+    statusCode?: number
+    data?: { error?: { message?: string }; requestId?: string }
+    response?: { status?: number }
+  }
+  const status = err?.response?.status ?? err?.statusCode ?? 0
+  const requestId = err?.data?.requestId
+
+  if (status === 401) {
+    // 凭据错误：后端对「账号不存在」与「密码错误」返回同一文案，直接沿用
+    submitError.value = err?.data?.error?.message || '邮箱或密码错误'
+  } else if (status === 429) {
+    submitError.value = '尝试次数过多，请稍后再试'
+  } else if (status >= 500 || status === 0) {
+    submitError.value = '服务暂时不可用，请稍后重试'
+  } else {
+    submitError.value = err?.data?.error?.message || '登录失败，请稍后重试'
+  }
+
+  // requestId 是后端错误响应里的固定字段，报障时能直接定位到那条日志
+  if (requestId) {
+    submitError.value += `（请求 ID：${requestId}）`
+  }
 }
 
 async function submit() {
   if (submitting.value) return
-  error.value = ''
+  submitError.value = ''
   submitting.value = true
   try {
     await login(email.value.trim(), password.value)
-    await continueToTarget()
-  } catch (e: unknown) {
-    const err = e as { data?: { error?: { message?: string } } }
-    error.value = err?.data?.error?.message ?? '登录失败，请稍后重试'
+    await navigateTo(safeRedirectTarget(route.query.redirect), { replace: true })
+  } catch (error: unknown) {
+    respondWith(error)
   } finally {
     submitting.value = false
   }
 }
-
-onMounted(async () => {
-  if (!user.value) await fetchMe()
-  if (user.value) await continueToTarget()
-})
 </script>
 
 <template>
@@ -103,7 +116,7 @@ onMounted(async () => {
             >
           </label>
 
-          <p v-if="error" class="error" role="alert">{{ error }}</p>
+          <p v-if="submitError" class="error" role="alert">{{ submitError }}</p>
 
           <button class="submit" type="submit" :disabled="submitting">
             <span>{{ submitting ? '正在验证…' : '进入 Mars' }}</span>

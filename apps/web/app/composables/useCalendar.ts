@@ -85,20 +85,23 @@ interface MonthSnapshot {
 }
 
 export async function useCalendar() {
-  // SSR 必须用 useRequestFetch 才会带上浏览器发来的 Cookie，否则服务端渲染成未登录
-  const requestFetch = useRequestFetch()
+  // SSR 必须用 useRequestFetch 才会带上浏览器发来的 Cookie，否则服务端渲染成未登录。
+  // 它同时负责 401 的会话失效跳转，日历本身不需要再判断一次。
+  const authorizedFetch = useAuthorizedFetch()
 
   // 只把「请求参数」放在本地；页面显示的年份/月份一律取服务端返回的值，
   // 这样服务端与客户端时钟在跨月边界上不一致时也不会渲染出不同月份。
   const now = new Date()
   const anchor = ref(monthKey(now.getFullYear(), now.getMonth() + 1))
 
+  // key 带上月份：切换月份后 payload 缓存必须与请求参数一一对应，
+  // 否则跨页返回时会先渲染出上一次的月份再跳。
   const asyncData = useAsyncData<MonthSnapshot>(
-    'calendar:month',
+    computed(() => 'calendar:month:' + anchor.value),
     async () => {
       const { year, month } = parseMonthKey(anchor.value)
       try {
-        const data = await requestFetch<CalendarMonth>('/api/calendar/month', {
+        const data = await authorizedFetch<CalendarMonth>('/api/calendar/month', {
           query: { year, month },
         })
         return { month: data, error: '' }

@@ -91,14 +91,15 @@ interface FeedsSnapshot {
 
 // key 必须全应用唯一：查看页与管理页各持一份缓存，否则两页之间跳转会复用旧数据
 export async function useRssFeeds(key: string = 'rss:feeds:view') {
-  // SSR 必须用 useRequestFetch 才会带上浏览器发来的 Cookie，否则服务端渲染成未登录
-  const requestFetch = useRequestFetch()
+  // SSR 必须用 useRequestFetch 才会带上浏览器发来的 Cookie，否则服务端渲染成未登录。
+  // 它同时负责 401 的会话失效跳转。
+  const authorizedFetch = useAuthorizedFetch()
 
   const asyncData = useAsyncData<FeedsSnapshot>(
     key,
     async () => {
       try {
-        const data = await requestFetch<{ feeds: RssFeed[] }>('/api/rss/feeds')
+        const data = await authorizedFetch<{ feeds: RssFeed[] }>('/api/rss/feeds')
         return { feeds: data.feeds, error: '' }
       } catch (error: unknown) {
         return { feeds: [], error: rssErrorMessage(error, '订阅源加载失败，请稍后重试') }
@@ -161,7 +162,7 @@ interface ItemsSnapshot {
 }
 
 export async function useRssItems(options: UseRssItemsOptions) {
-  const requestFetch = useRequestFetch()
+  const authorizedFetch = useAuthorizedFetch()
 
   const asyncData = useAsyncData<ItemsSnapshot>(
     options.key,
@@ -170,7 +171,7 @@ export async function useRssItems(options: UseRssItemsOptions) {
       const feedId = options.filter ? options.filter.value : ''
       if (feedId) query.feedId = feedId
       try {
-        const data = await requestFetch<RssItemList>('/api/rss/items', { query })
+        const data = await authorizedFetch<RssItemList>('/api/rss/items', { query })
         return { items: data.items, total: data.total, error: '' }
       } catch (error: unknown) {
         return { items: [], total: 0, error: rssErrorMessage(error, '订阅内容加载失败，请稍后重试') }

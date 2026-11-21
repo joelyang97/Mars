@@ -5,19 +5,41 @@ export interface AuthUser {
   role: string
 }
 
+/** 认证相关的最小错误形状：ofetch 的 FetchError 在这两个字段上与它结构一致。 */
+export interface AuthError {
+  statusCode?: number
+  response?: { status?: number }
+}
+
+/** 从任意错误里取出 HTTP 状态码；拿不到就返回 0（网络错误、莫名异常）。 */
+function httpStatus(error: unknown): number {
+  const e = error as AuthError | null
+  const fromResponse = e?.response?.status
+  if (typeof fromResponse === 'number') return fromResponse
+  if (typeof e?.statusCode === 'number') return e.statusCode
+  return 0
+}
+
 export function useAuth() {
   // useState 而不是 Pinia：跨页面共享的客户端状态目前只有“当前用户”一项
   const user = useState<AuthUser | null>('auth:user', () => null)
 
   // SSR 时必须用 useRequestFetch，它会带上浏览器发来的 Cookie；
   // 用普通 $fetch 会渲染成未登录，客户端再闪一下——Nuxt 鉴权最经典的 bug。
+  //
+  // 只有 401 才代表“这个人没登录”。5xx 与网络错误原样抛出，
+  // 否则后端挂掉会被伪装成未登录，用户永远搞不清是密码错了还是服务没起来。
   async function fetchMe(): Promise<AuthUser | null> {
     const requestFetch = useRequestFetch()
     try {
       const res = await requestFetch<{ user: AuthUser }>('/api/auth/me')
       user.value = res.user
-    } catch {
-      user.value = null
+    } catch (error: unknown) {
+      if (httpStatus(error) === 401) {
+        user.value = null
+      } else {
+        throw error
+      }
     }
     return user.value
   }
@@ -40,4 +62,32 @@ export function useAuth() {
   }
 
   return { user, fetchMe, login, logout }
+}
+
+/**
+ * 带会话失效处理的服务端取数。
+ *
+ * - SSR 与客户端都走 useRequestFetch()，保证服务端渲染时带上浏览器发来的 Cookie。
+ * - 遇 401 时清空共享的 user 状态并跳回登录页，带上来时的路径以便登录后回到原处。
+ *   其它错误（5xx、网络）原样抛出，由调用方决定怎么降级。
+ */
+export function useAuthorizedFetch() {
+  const requestFetch = useRequestFetch()
+  const { user } = useAuth()
+  const route = useRoute()
+
+  type FetchOptions = Parameters<typeof requestFetch>[1]
+
+  return async function authorizedFetch<T>(path: string, options?: FetchOptions): Promise<T> {
+    try {
+      return await requestFetch<T>(path, options)
+    } catch (error: unknown) {
+      if (httpStatus(error) === 401) {
+        user.value = null
+        const current = route.path || '/'
+        await navigateTo({ path: '/login', query: { redirect: current } })
+      }
+      throw error
+    }
+  }
 }

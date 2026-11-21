@@ -1,10 +1,28 @@
 export default defineNuxtRouteMiddleware(async (to) => {
-  if (to.path === '/login') return
   const { user, fetchMe } = useAuth()
-  if (!user.value) {
-    await fetchMe()
+
+  // 拿不到身份时不再静默放行：服务不可用要能与「未登录」区分开，
+  // 否则后端挂掉会被伪装成登录页，用户输完密码还是进不去。
+  async function ensureUser(): Promise<boolean> {
+    if (user.value) return true
+    try {
+      await fetchMe()
+    } catch {
+      return false
+    }
+    return user.value !== null
   }
-  if (!user.value) {
-    return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
+
+  // SSR 阶段也走这里，所以已登录的人不会先看到登录表单再被跳走。
+  if (to.path === '/login') {
+    if (await ensureUser()) {
+      return navigateTo(safeRedirectTarget(to.query.redirect), { replace: true })
+    }
+    return
   }
+
+  if (await ensureUser()) return
+
+  // 401（确认未登录）与网络/5xx 都会落到这里，兜底提示交给登录页的错误条。
+  return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
 })
