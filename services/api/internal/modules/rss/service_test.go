@@ -143,3 +143,27 @@ func TestPollerDisabledWhenIntervalZero(t *testing.T) {
 		t.Fatal("间隔为 0 时应立即返回")
 	}
 }
+
+func TestItemsRejectsNegativeLimit(t *testing.T) {
+	if _, _, err := (&Service{}).Items(t.Context(), -1, ""); !isValidation(err) {
+		t.Fatalf("负数 limit 应返回 validation_failed，实际 %v", err)
+	}
+}
+
+func TestRefreshRejectsConcurrentRun(t *testing.T) {
+	svc := &Service{}
+	svc.refreshMu.Lock()
+	defer svc.refreshMu.Unlock()
+
+	if _, err := svc.RefreshAll(t.Context()); !isConflict(err) {
+		t.Fatalf("并发的全量刷新应返回 409，实际 %v", err)
+	}
+	if _, err := svc.RefreshFeed(t.Context(), "00000000-0000-0000-0000-000000000000"); !isConflict(err) {
+		t.Fatalf("并发的单源刷新应返回 409，实际 %v", err)
+	}
+}
+
+func isConflict(err error) bool {
+	var e *errs.Error
+	return errors.As(err, &e) && e.Code == errs.CodeConflict
+}

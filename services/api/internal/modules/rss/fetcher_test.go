@@ -3,12 +3,16 @@ package rss
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 const rssSample = `<?xml version="1.0" encoding="UTF-8"?>
@@ -269,13 +273,18 @@ func TestGuardedDialContextRejectsLoopback(t *testing.T) {
 }
 
 func TestCheckIPAllowed(t *testing.T) {
-	blocked := []string{"127.0.0.1", "::1", "169.254.169.254", "10.1.2.3", "172.16.0.1", "192.168.0.1", "0.0.0.0", "224.0.0.1", "fe80::1"}
+	blocked := []string{
+		"127.0.0.1", "::1", "169.254.169.254", "10.1.2.3", "172.16.0.1",
+		"192.168.0.1", "0.0.0.0", "224.0.0.1", "fe80::1",
+		"100.64.0.1", "100.100.100.200", "192.0.2.1", "198.18.0.1",
+		"203.0.113.10", "2001:db8::1", "::ffff:100.100.100.200",
+	}
 	for _, raw := range blocked {
 		if err := checkIPAllowed(net.ParseIP(raw), false); !errors.Is(err, errBlockedAddr) {
 			t.Fatalf("%s 应被拒绝，实际 err=%v", raw, err)
 		}
 	}
-	for _, raw := range []string{"203.0.113.10", "8.8.8.8", "2001:4860:4860::8888"} {
+	for _, raw := range []string{"1.1.1.1", "8.8.8.8", "2001:4860:4860::8888"} {
 		if err := checkIPAllowed(net.ParseIP(raw), false); err != nil {
 			t.Fatalf("%s 应放行，实际 err=%v", raw, err)
 		}
@@ -337,5 +346,49 @@ func TestFetcherRefusesTooManyRedirects(t *testing.T) {
 	_, err := NewFetcherForTest(2*time.Second, true).Fetch(context.Background(), srv.URL)
 	if !errors.Is(err, ErrFetchConnect) {
 		t.Fatalf("超过 %d 次跳转应被拒，实际 %v", maxRedirects, err)
+	}
+}
+
+func TestParseFeedBoundsItemsAndFields(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title>`)
+	huge := strings.Repeat("a", maxLinkRunes+100)
+	for i := 0; i < maxItemsPerFeed+5; i++ {
+		fmt.Fprintf(&b, `<item><guid>%s-%d</guid><title>t%d</title><link>%s</link></item>`,
+			strings.Repeat("g", maxGUIDRunes+50), i, i, huge)
+	}
+	b.WriteString(`</channel></rss>`)
+
+	feed, err := ParseFeed([]byte(b.String()), time.Unix(0, 0))
+	if err != nil {
+		t.Fatalf("ParseFeed: %v", err)
+	}
+	if len(feed.Items) != maxItemsPerFeed {
+		t.Fatalf("条目应封顶 %d，实际 %d", maxItemsPerFeed, len(feed.Items))
+	}
+	first := feed.Items[0]
+	if !strings.HasPrefix(first.GUID, "sha256:") {
+		t.Fatalf("超长 GUID 应被稳定哈希，实际 %q", first.GUID)
+	}
+	if utf8.RuneCountInString(first.Link) > maxLinkRunes {
+		t.Fatalf("超长 link 应被截断，实际 %d 个字符", utf8.RuneCountInString(first.Link))
+	}
+}
+
+func TestParseFeedGBK(t *testing.T) {
+	const source = `<?xml version="1.0" encoding="GBK"?>
+<rss version="2.0"><channel><title>中文源</title><item>
+<guid>1</guid><title>中文标题</title><link>https://example.com/1</link>
+</item></channel></rss>`
+	encoded, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed, err := ParseFeed(encoded, time.Unix(0, 0))
+	if err != nil {
+		t.Fatalf("GBK feed 应可解析: %v", err)
+	}
+	if feed.Title != "中文源" || len(feed.Items) != 1 || feed.Items[0].Title != "中文标题" {
+		t.Fatalf("GBK 内容解析错误: %+v", feed)
 	}
 }

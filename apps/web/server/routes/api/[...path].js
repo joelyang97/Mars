@@ -11,9 +11,16 @@ export default defineEventHandler((event) => {
     event.node.req.headers['x-forwarded-host'] = host
   }
 
-  // 全量抓取是同步请求，上游最坏耗时是「源数量 × RSS_FETCH_TIMEOUT」，
-  // 不设上限会一直占着这条连接，所以给一个显式预算。
+  // 直接暴露 Nuxt（前面没有 Caddy 等代理）时，H3 不会自动生成 XFF。
+  // Go 的 RealIP 需要它来区分客户端，否则所有请求都会共享 127.0.0.1 的限流桶。
+  // 已有 XFF 时保持原值，避免覆盖外层代理写入的真实客户端地址。
+  if (!event.node?.req?.headers?.['x-forwarded-for']) {
+    const remoteAddress = event.node?.req?.socket?.remoteAddress
+    if (remoteAddress) event.node.req.headers['x-forwarded-for'] = remoteAddress
+  }
+
+  // 全量抓取是同步请求，默认上限下最坏约 200 秒；Go 侧会为该端点放宽写超时。
   return proxyRequest(event, `${apiOrigin}${event.path}`, {
-    fetchOptions: { timeout: 120_000 },
+    fetchOptions: { timeout: 300_000 },
   })
 })

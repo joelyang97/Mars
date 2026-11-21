@@ -53,7 +53,7 @@ func RealIP(trusted []string) func(http.Handler) http.Handler {
 				if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 					parts := strings.Split(xff, ",")
 					client := strings.TrimSpace(parts[len(parts)-1])
-					if client != "" {
+					if ip := net.ParseIP(client); ip != nil {
 						r = r.WithContext(context.WithValue(r.Context(), clientIPKey, client))
 					}
 				}
@@ -158,6 +158,12 @@ type statusRecorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int
+}
+
+// ResponseController 通过 Unwrap 找到底层连接；缺了它，handler 里
+// 调 SetWriteDeadline 会静默失败，全量刷新仍会被全局 30 秒 WriteTimeout 截断。
+func (s *statusRecorder) Unwrap() http.ResponseWriter {
+	return s.ResponseWriter
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
