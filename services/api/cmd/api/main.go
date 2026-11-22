@@ -109,14 +109,17 @@ func runServe() error {
 	}
 	defer pool.Close()
 
+	appHandler := app.New(cfg, pool, log)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           app.New(cfg, pool, log),
+		Handler:           appHandler.Handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
+	// 轮询挂在同一个 ctx 上：进程收到信号时后台 goroutine 跟着退出
+	appHandler.StartBackground(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -227,6 +230,7 @@ func runUserPasswd(args []string) error {
 	fs := flag.NewFlagSet("user-passwd", flag.ExitOnError)
 	email := fs.String("email", "", "要重置密码的邮箱")
 	passwordStdin := fs.Bool("password-stdin", false, "从 stdin 读取密码，用于自动化")
+	keepSessions := fs.Bool("keep-sessions", false, "保留该账号的现有会话（默认改密即强制下线）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -269,7 +273,19 @@ func runUserPasswd(args []string) error {
 		return err
 	}
 	log.Info("password updated", "user_id", user.ID)
-	fmt.Println("密码已更新；该账号的现有会话仍然有效，如需强制下线请清空 sessions 表。")
+
+	// 改密默认吊销全部会话：密码重置的常见动机就是账号已被接管，
+	// 留着旧 token 等于让接管者继续用。「仍然有效」的提示文案与这个默认相反，别再改回去。
+	if *keepSessions {
+		fmt.Println("密码已更新；按 --keep-sessions 保留了现有会话。")
+		return nil
+	}
+	revoked, err := repo.DeleteUserSessions(ctx, user.ID)
+	if err != nil {
+		return fmt.Errorf("密码已更新，但吊销会话失败: %w", err)
+	}
+	log.Info("sessions revoked after password change", "user_id", user.ID, "revoked", revoked)
+	fmt.Printf("密码已更新；已强制下线该账号的 %d 个会话。需要保留时用 --keep-sessions。\n", revoked)
 	return nil
 }
 

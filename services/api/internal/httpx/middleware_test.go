@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestSameOriginOnly(t *testing.T) {
@@ -60,5 +61,39 @@ func TestSameOriginOnlySkipsSafeMethods(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET 不应被拦截，得到 %d", rec.Code)
+	}
+}
+
+func TestRealIPIgnoresInvalidForwardedFor(t *testing.T) {
+	handler := RealIP([]string{"127.0.0.1"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := ClientIP(r); got != "127.0.0.1" {
+			t.Fatalf("无效 XFF 应回退到对端地址，实际 %q", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.RemoteAddr = "127.0.0.1:4567"
+	req.Header.Set("X-Forwarded-For", "not-an-ip")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+}
+
+type deadlineWriter struct {
+	http.ResponseWriter
+	deadlineSet bool
+}
+
+func (w *deadlineWriter) SetWriteDeadline(time.Time) error {
+	w.deadlineSet = true
+	return nil
+}
+
+func TestStatusRecorderSupportsWriteDeadline(t *testing.T) {
+	base := &deadlineWriter{ResponseWriter: httptest.NewRecorder()}
+	rec := &statusRecorder{ResponseWriter: base}
+	if err := http.NewResponseController(rec).SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("SetWriteDeadline: %v", err)
+	}
+	if !base.deadlineSet {
+		t.Fatal("statusRecorder 没有把 SetWriteDeadline 透到底层")
 	}
 }

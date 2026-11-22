@@ -99,10 +99,14 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱或密码超出长度限制")
 	}
 
-	if ok, wait := s.ipLimit.Allow("ip:" + meta.IP); !ok {
+	// 限流优先级：账号维度在前，IP 维度在后。
+	// 反过来的话，一个攻击者横扫多个邮箱会先把同出口的 IP 配额打满，
+	// 同一 NAT 下的真人会被连带 429。账号维度只锁定被攻击的那个邮箱，
+	// 被它挡下的请求也就不再消耗 IP 配额。
+	if ok, wait := s.acctLim.Allow("acct:" + email); !ok {
 		return LoginResult{}, tooMany(wait)
 	}
-	if ok, wait := s.acctLim.Allow("acct:" + email); !ok {
+	if ok, wait := s.ipLimit.Allow("ip:" + meta.IP); !ok {
 		return LoginResult{}, tooMany(wait)
 	}
 
@@ -130,6 +134,10 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 		s.log.Warn("login failed", "reason", "bad_password", "user_id", user.ID, "ip", meta.IP)
 		return LoginResult{}, errInvalidCredentials
 	}
+	// 账号维度只惩罚失败尝试；成功登录后立即回退该账号的配额，
+	// 避免正常用户反复登录把自己锁在 429 里。IP 维度仍按全部尝试计数，
+	// 用来防止并发打满 Argon2。
+	s.acctLim.Reset("acct:" + email)
 
 	// 参数升级：用户下次登录时顺手把旧哈希换成当前参数，不需要迁移脚本
 	if needsRehash {
@@ -173,21 +181,24 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 
 // Authenticate 供中间件使用。只有剩余寿命不足一半时才写库续期，
 // 否则每个请求都会多一次 UPDATE。
-func (s *Service) Authenticate(ctx context.Context, tokenHash []byte) (*authn.Principal, error) {
+func (s *Service) Authenticate(ctx context.Context, tokenHash []byte) (*authn.Principal, time.Time, error) {
 	p, idleExp, err := s.repo.SessionUser(ctx, tokenHash)
 	if errors.Is(err, ErrNotFound) {
-		return nil, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "会话已失效，请重新登录")
+		return nil, time.Time{}, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "会话已失效，请重新登录")
 	}
 	if err != nil {
-		return nil, errs.Internal(fmt.Errorf("读取会话: %w", err))
+		return nil, time.Time{}, errs.Internal(fmt.Errorf("读取会话: %w", err))
 	}
 	now := time.Now()
 	if idleExp.Sub(now) < s.idle/2 {
-		if err := s.repo.TouchSession(ctx, tokenHash, now.Add(s.idle)); err != nil {
+		renewed, err := s.repo.TouchSession(ctx, tokenHash, now.Add(s.idle))
+		if err != nil {
 			s.log.Warn("session touch failed", "user_id", p.UserID, "err", err)
+		} else {
+			idleExp = renewed
 		}
 	}
-	return p, nil
+	return p, idleExp, nil
 }
 
 func tooMany(wait time.Duration) error {

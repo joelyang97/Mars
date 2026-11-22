@@ -14,12 +14,23 @@ import (
 	"github.com/joelabx/mars/services/api/internal/errs"
 	"github.com/joelabx/mars/services/api/internal/httpx"
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
+	"github.com/joelabx/mars/services/api/internal/modules/calendar"
+	"github.com/joelabx/mars/services/api/internal/modules/rss"
 )
+
+// App 把 HTTP 处理器与后台任务一起交出去，组装点仍然只有这一个文件。
+type App struct {
+	Handler         http.Handler
+	StartBackground func(ctx context.Context)
+}
 
 // New 是唯一的组装点：中间件顺序、模块注册、依赖注入都在这一个文件里。
 // 加一个新能力 = 在这里多三行，而不是改平台层。
-func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
-	cookie := authn.CookieConfig{Name: cfg.CookieName, Secure: cfg.CookieSecure, Idle: cfg.SessionIdle}
+//
+// 中间件执行顺序：RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux。
+// Recover 在内、AccessLog 在外，panic 请求照样留下一条 500 访问日志。
+func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
+	cookie := authn.CookieConfig{Name: cfg.CookieName, Secure: cfg.CookieSecure}
 
 	authRepo := auth.NewRepo(pool)
 	limits := auth.DefaultLimits()
@@ -32,6 +43,15 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
 	authSvc := auth.NewService(authRepo, log, cookie, cfg.SessionIdle, cfg.SessionAbsolute, limits)
 	authHandler := auth.NewHandler(authSvc, cookie)
 	session := &authn.SessionMiddleware{Cfg: cookie, Auth: authSvc.Authenticate}
+
+	calendarRepo := calendar.NewRepo(pool)
+	calendarSvc := calendar.NewService(calendarRepo)
+	calendarHandler := calendar.NewHandler(calendarSvc)
+
+	rssRepo := rss.NewRepo(pool)
+	rssFetcher := rss.NewFetcher(cfg.RSSFetchTimeout)
+	rssSvc := rss.NewService(rssRepo, rssFetcher, log)
+	rssHandler := rss.NewHandler(rssSvc)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -48,12 +68,24 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) http.Handler {
 	})
 
 	authHandler.Register(mux, session.RequireUser)
+	calendarHandler.Register(mux, session.RequireUser)
+	rssHandler.Register(mux, session.RequireUser, session.RequireOwner)
 
+	// 包裹顺序与执行顺序相反：最后包的 RequestID 最先执行。
+	// 执行顺序 = RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux，
+	// 这样 panic 被 Recover 兜住后仍会落在 AccessLog 之内，访问日志不会漏掉 500。
 	var h http.Handler = mux
 	h = httpx.SameOriginOnly(cfg.AllowedOrigins)(h)
-	h = httpx.AccessLog(log)(h)
 	h = httpx.Recover(log)(h)
+	h = httpx.AccessLog(log)(h)
 	h = httpx.RealIP(cfg.TrustedProxies)(h)
 	h = httpx.RequestID(h)
-	return h
+
+	poller := rss.NewPoller(rssSvc, log, cfg.RSSPollInterval)
+	return &App{
+		Handler: h,
+		StartBackground: func(ctx context.Context) {
+			go poller.Run(ctx)
+		},
+	}
 }

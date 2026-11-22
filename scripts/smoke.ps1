@@ -14,6 +14,16 @@ $env:GOTOOLCHAIN = 'local'
 $env:LOGIN_IP_LIMIT = '100'
 if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn,direct' }
 
+# Windows PowerShell 5.1 会把原生命令写到 stderr 的内容包成 ErrorRecord；只要发生重定向
+# （`2>&1`、`2>$null` 都算），`$ErrorActionPreference = 'Stop'` 就直接终止脚本，pwsh 7 则不会。
+# “允许失败、只看其余断言”的原生调用统一走这里，免得换个 shell 结果就不同。
+function Invoke-NativeQuiet {
+    param([string]$FilePath, [string[]]$Arguments = @())
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $FilePath @Arguments 2>&1 | Out-Null } finally { $ErrorActionPreference = $previous }
+}
+
 $binDir = Join-Path $root '.cache\bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $exe = Join-Path $binDir 'api.exe'
@@ -35,7 +45,7 @@ $email = 'dev@mars.local'
 
 Write-Host '== user-create =='
 # 上一次异常退出可能留下同名账号，先清掉，保证脚本可重复执行
-& $exe user-delete --email $email --yes 2>&1 | Out-Null
+Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes')
 $password | & $exe user-create --email $email --name 'Dev Test' --password-stdin
 if ($LASTEXITCODE -ne 0) { throw 'user-create failed' }
 
@@ -48,7 +58,7 @@ foreach ($procId in $stale) {
     $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
     if (-not $proc) { continue }  # 进程刚退出，端口即将释放
     if ($proc.Path -eq $exe) {
-        & taskkill.exe /PID $procId /T /F 2>&1 | Out-Null
+        Invoke-NativeQuiet 'taskkill.exe' @('/PID', "$procId", '/T', '/F')
         Write-Host "  已清理旧实例 pid=$procId"
     } else {
         throw "端口 $port 被其他进程占用: pid=$procId $($proc.ProcessName)；可用 `$env:SMOKE_PORT 换端口"
@@ -147,11 +157,12 @@ try {
     Start-Sleep -Milliseconds 400
     $logs = [string](Get-Content $outLog -Raw -ErrorAction SilentlyContinue) + [string](Get-Content $errLog -Raw -ErrorAction SilentlyContinue)
     Check '服务日志不含明文密码' (-not ($logs.Contains($password)))
-    if ($sid) { Check '服务日志不含会话明文' (-not ($logs.Contains($sid))) }
+    # 取不到 token 本身就是失败，不能让这条断言在缺少样本时空转。
+    Check '服务日志不含会话明文' ($sid -and (-not $logs.Contains($sid)))
 }
 finally {
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Milliseconds 600 }
-    & $exe user-delete --email $email --yes 2>&1 | Out-Null
+    Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes')
 }
 
 Write-Host ''

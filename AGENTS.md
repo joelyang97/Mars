@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-个人站点，功能未知、按“切片”逐个长出来。当前只有一条切片：**登录（不含注册）**。
+个人站点，功能未知、按“切片”逐个长出来。当前有三条切片：**登录（不含注册）**、**日历**、**RSS 订阅**。
 
 - 前端：Nuxt 4 + TypeScript（`apps/web`）
 - 后端：Go（`services/api`），唯一数据入口
@@ -15,7 +15,7 @@
 ## 硬性事实
 
 - Go module 是 `github.com/joelabx/mars`，`go 1.25.1`；go.mod 在**仓库根目录**，不在 `services/api`。
-- 后端唯一入口：`services/api/cmd/api`（`serve` / `migrate` / `db-create` / `user-create` / `user-passwd` / `user-delete`）。
+- 后端唯一入口：`services/api/cmd/api`（`serve` / `migrate` / `db-create` / `user-create` / `user-passwd` / `user-delete` / `version`）。
 - `.env.local` 已被 git 忽略；`.env.example` 是模板。**任何情况下不要把凭据写进代码或提交。**
 - 没有注册端点，账号只能由 CLI 创建。不要“顺手加一个注册接口”。
 - 版本号唯一真相源是 git tag `vX.Y.Z`；构建时用 `-ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=vX.Y.Z"` 注入，`api version` 与 `/healthz` 会显示它，未注入时为 `dev`。
@@ -35,8 +35,10 @@ pnpm dev:web          # :3000，/api/** 反代到 :8080
 pnpm build:web
 
 # 端到端（会自建临时账号、跑完自动清理）
-.\scripts\smoke.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1
 ```
+
+冒烟脚本必须用上面这条显式带 `-ExecutionPolicy Bypass` 的方式调用：本机默认策略是 `RemoteSigned`，直接 `.\scripts\smoke.ps1` 会被拒绝执行。脚本同时兼容 Windows PowerShell 5.1 与 pwsh 7（本机没有 `pwsh`），修改时保持文件为 **UTF-8 BOM + LF** —— 5.1 在没有 BOM 时会按 ANSI 读取，中文注释会被解析成乱码。
 
 本机网络/沙箱需要时：
 
@@ -47,28 +49,29 @@ $env:GOTOOLCHAIN = 'local'
 
 ## 架构约束（改代码前先确认没违反）
 
-1. **依赖方向单向**：`internal/app → internal/modules/* → internal/platform`。`platform` 永不 import `modules`。
-2. **模块拥有自己的表**，禁止跨模块 SQL/JOIN。需要聚合就在调用方建 read model，或调对方 service。
-3. **平台层定义接口、模块实现接口**（参照 `authn.Authenticator`：函数类型定义在 platform，`auth.Service.Authenticate` 实现它）。不要在 platform 里 import 业务包。
-4. **只有一个组装点**：`internal/app/app.go`。路由、中间件顺序、依赖注入全部在那一个文件里接线；模块不自己 init 全局状态。
+1. **依赖方向单向**：`internal/app → internal/modules/* → 顶层的平台包`（`config` / `logger` / `db` / `httpx` / `errs` / `authn` / `ratelimit`），平台包永不 import `modules`。**平台能力以顶层平级包存在，不设 `platform` 聚合目录**——扁平布局已经满足单向依赖，聚合目录只会多一层。
+2. **模块拥有自己的表**，禁止跨模块 SQL/JOIN。需要聚合就在调用方建 read model，或调对方 service。跨模块外键允许，跨模块查询禁止。
+3. **平台层定义接口、模块实现接口**（参照 `authn.Authenticator`：函数类型定义在平台包，`auth.Service.Authenticate` 实现它）。不要在平台包里 import 业务包。
+4. **只有一个组装点**：`internal/app/app.go`。路由、中间件顺序、依赖注入全部在那一个文件里接线；模块不自己 init 全局状态。中间件顺序固定为 `RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux`，改动等于改全局策略。
 5. **单实现不写 interface**。Go 接口是隐式的，等真要替换时再加。
 6. **不引入**事件总线、消息队列、微服务、k8s、通用 CRUD 引擎。个人站没有这些收益。
-7. **前端不碰数据库**，一切走 `/api`；浏览器只与 Nuxt 同源通信，反代在 `apps/web/server/routes/api/[...path].js`。
-8. **公开读接口可缓存，写接口必须过 `RequireUser`**。两类接口的安全模型不同，不要混。
+7. **前端不碰数据库**，一切走 `/api`；浏览器只与 Nuxt 同源通信，反代在 `apps/web/server/routes/api/[...path].js`（单次反代超时 300s）。
+8. **公开读接口可缓存，写接口必须过鉴权**。两类接口的安全模型不同，不要混。**现状：auth / calendar / rss 三个模块的全部端点都要求登录；RSS 写端点额外要求 `owner`，`editor` 只读。只有登录本身与 `/healthz`、`/readyz` 是公开的——目前没有公开读接口。**
 
 ## 新增一个能力的标准动作
 
 严格按顺序，别跳步：
 
-1. `services/api/migrations/000N_<name>.sql`（goose 注释格式，见下）
-2. `internal/modules/<cap>/{repo,service,handler,routes}.go`
+1. 按照[开发约定](#开发约定)中的git工作流，创建工作分支，后续动作都在该分支下执行。
+2. `services/api/migrations/000N_<name>.sql`（goose 注释格式，见下）
+3. `internal/modules/<cap>/{repo,service,handler,routes}.go`
    - `repo.go` 只放该模块的 SQL；返回领域结构体；`pgx.ErrNoRows` 归一成模块内的 `ErrNotFound`
    - `service.go` 放业务规则与错误语义（用 `errs.New` 带 HTTP 状态）
    - `handler.go` 只做解码/调用/编码，错误一律 `httpx.WriteError`
    - `routes.go` 只登记路由，中间件由组装层注入
-3. `internal/app/app.go` 里注册（连接 repo → service → handler → 路由）
-4. 前端：`apps/web/app/pages/<cap>.vue` + 需要时 `app/composables/use<Cap>.ts`
-5. 测试：至少 `go test ./...` 通过；触及鉴权要跑 `scripts/smoke.ps1`
+4. `internal/app/app.go` 里注册（连接 repo → service → handler → 路由）
+5. 前端：`apps/web/app/pages/<cap>.vue` + 需要时 `app/composables/use<Cap>.ts`
+6. 测试：至少 `go test ./...` 通过；触及鉴权要跑 `scripts/smoke.ps1`
 
 需要 ADR 的情形：改了依赖方向、引入新中间件/新存储、新增跨模块调用方式、换掉会话或鉴权模型。
 
@@ -93,26 +96,31 @@ $env:GOTOOLCHAIN = 'local'
 
 ## API 约定
 
-- JSON 字段 `camelCase`；请求体解码走 `httpx.DecodeJSON`（有 64 KB 上限、拒绝未知字段）。
+- JSON 字段 `camelCase`；请求体解码走 `httpx.DecodeJSON`（有 64 KB 上限、拒绝未知字段、要求 `Content-Type: application/json`）。
 - 错误响应固定为：
 
 ```json
 { "error": { "code": "invalid_credentials", "message": "邮箱或密码错误" }, "requestId": "..." }
 ```
 
+- `requestId` 字段**恒在**：缺失时输出空串，前端不必区分「字段不存在」与「字段为空」。
 - **`code` 是稳定契约，前端只依赖它**；`message` 可以随时改文案。
-- 状态码语义：`400` 参数问题、`401` 未认证/凭据错误、`403` 跨站或无权、`429` 限流、`500` 其他。`204` 不带 body。
+- 状态码语义：`400` 参数问题、`401` 未认证/凭据错误、`403` 跨站或无权、`409` 业务冲突（目前仅 RSS：订阅源重复、订阅源数量达上限）、`413` 请求体超过 64 KB、`415` `Content-Type` 不是 `application/json`、`429` 限流、`500` 其他。`204` 不带 body。
+- `413` 与 `415` 由 `DecodeJSON` 产生，`code` 均为 `validation_failed`。
 - 不要用 GET 做写操作。
 - 目前没有 OpenAPI 生成链路，接口契约以 handler + 前端类型为准。要引入 codegen 先写 ADR。
 
 ## 安全约定
 
 - 会话：数据库里只存 token 的 SHA-256（`sessions.token_hash` 主键），原文只出现在 Cookie。
-- Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀（`APP_ENV=prod` 时自动切换）。
-- 跨站校验：`httpx.SameOriginOnly` 依次比对 `Origin` 与 `r.Host`、`X-Forwarded-Host`、`ALLOWED_ORIGINS`。**反代会改写 Host**（Nitro 到 Go 看到的是 `127.0.0.1:8080`），所以反代必须转发原始 Host，否则所有登录请求都被判成跨站 403。改这一层时先看 `middleware_test.go` 的用例表。
+- Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀（`APP_ENV=prod` 时自动切换）。`config.Load()` 会拒绝两种自毁配置：`COOKIE_NAME` 带 `__Host-` 前缀却 `COOKIE_SECURE=false`；`APP_ENV=prod` 时显式 `COOKIE_SECURE=false`。
+- 跨站校验：`httpx.SameOriginOnly` 依次比对 `Origin` 与 `r.Host`、`X-Forwarded-Host`、`ALLOWED_ORIGINS`。**反代会改写 Host**（Nitro 到 Go 看到的是 `127.0.0.1:8080`），所以反代必须转发原始 Host，否则所有登录请求都被判成跨站 403；同时反代必须保证 `X-Forwarded-For` 有客户端地址（缺失时补 socket 地址），否则 IP 限流会全部落在 `127.0.0.1` 上。改这一层时先看 `middleware_test.go` 的用例表。
 - 密码：argon2id，参数随 PHC 字符串存储。**改参数时必须保留 `VerifyPassword` 的 rehash 路径**，否则老用户永远停在旧参数。
+- 改密：`user-passwd` **默认吊销该账号的全部会话**（`auth.Repo.DeleteUserSessions`）；只有显式 `--keep-sessions` 才保留旧会话。
 - 登录失败：无论账号是否存在都返回同一文案；账号不存在时也要跑 `authn.VerifyDummy`，否则响应时间就是账号枚举接口。
 - 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。阈值可用 `LOGIN_IP_LIMIT` / `LOGIN_ACCOUNT_LIMIT` 覆盖，冒烟脚本会把 IP 维度放宽。
+- 限流判定顺序是**账号维度在前、IP 维度在后**（`auth/service.go` 的 `Login`）：账号维度只惩罚失败尝试，成功登录会回退账号配额；IP 维度仍对全部尝试计数，用来挡住并发 Argon2 消耗。被账号维度挡下的请求不再消耗 IP 配额，这样反复打同一个已超限账号不会拖垮同一 NAT 出口下的其他访客；横扫多个邮箱时每个邮箱各消耗一次 IP 配额，仍然会被挡住。**调整这个顺序前先想清楚这两种攻击面。**
+- 出站抓取：RSS 抓取器只允许公网地址，回环 / 内网 / 链路本地 / 组播 / 未指定地址一律拦截，重定向上限 3 跳且每跳重新校验。不要在业务代码里绕过这道闸。
 - 日志：可以记 user_id / ip / 失败原因，**绝不记密码、token、Cookie 值**。`scripts/smoke.ps1` 会断言这一点。
 
 ## 开发约定
@@ -136,6 +144,7 @@ $env:GOTOOLCHAIN = 'local'
 - 跨页面共享状态用 `useState`；**不要引 Pinia**，直到出现真正复杂的客户端状态。
 - 页面用 `<script setup lang="ts">`；`definePageMeta` 必须在顶层。
 - 回跳类参数只接受站内相对路径：`p.startsWith('/') && !p.startsWith('//')`。
+- 401 统一由 `useAuth` 处理：清空共享 user 状态并跳回 `/login`（带 `redirect`）；5xx 与网络错误原样抛出，不要把它们也当成“未登录”。
 
 ## 完成定义
 
@@ -157,6 +166,7 @@ $env:GOTOOLCHAIN = 'local'
 
 ## 提交
 
-- 信息格式：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf`）。
+- 信息格式：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`）。
+- 合并分支用 `merge: 中文简述`；**不得用 `feat:` 标记纯合并**——合并提交不改变产品行为，混进 feat 会让 CHANGELOG 的 `feat → Added` 映射产生虚条目。
 - 一次提交只做一件事；迁移与使用它的代码放在同一个提交里。
 - 提交前确认当前在 `dev` 或 `feature/*` 上，不在 `main` 上直接提交；分支与发布流程见 [docs/git工作流说明.md](docs/git工作流说明.md)。

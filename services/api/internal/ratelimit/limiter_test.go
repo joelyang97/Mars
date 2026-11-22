@@ -47,3 +47,17 @@ func TestLimiterResetsAfterWindow(t *testing.T) {
 		t.Fatal("窗口过期后应重新放行")
 	}
 }
+
+func TestLimiterReset(t *testing.T) {
+	l := New(1, time.Minute)
+	if ok, _ := l.Allow("k"); !ok {
+		t.Fatal("首次应放行")
+	}
+	if ok, _ := l.Allow("k"); ok {
+		t.Fatal("配额用尽后应被拒")
+	}
+	l.Reset("k")
+	if ok, _ := l.Allow("k"); !ok {
+		t.Fatal("Reset 后应重新放行")
+	}
+}

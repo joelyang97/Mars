@@ -22,27 +22,74 @@ type Config struct {
 	LoginIPLimit      int
 	LoginAccountLimit int
 	LogLevel          slog.Level
+	RSSPollInterval   time.Duration
+	RSSFetchTimeout   time.Duration
 }
 
 func Load() (Config, error) {
 	env := envOr("APP_ENV", "dev")
+	if env != "dev" && env != "prod" {
+		return Config{}, fmt.Errorf("APP_ENV 只能是 dev 或 prod，收到 %q", env)
+	}
+
+	sessionIdle, err := durationOr("SESSION_IDLE", 7*24*time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
+	sessionAbsolute, err := durationOr("SESSION_ABSOLUTE", 30*24*time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
+	rssPollInterval, err := durationOr("RSS_POLL_INTERVAL", 30*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	rssFetchTimeout, err := durationOr("RSS_FETCH_TIMEOUT", 8*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	loginIPLimit, err := intOr("LOGIN_IP_LIMIT", 10)
+	if err != nil {
+		return Config{}, err
+	}
+	loginAccountLimit, err := intOr("LOGIN_ACCOUNT_LIMIT", 5)
+	if err != nil {
+		return Config{}, err
+	}
+	logLevel, err := levelOr("LOG_LEVEL", slog.LevelInfo)
+	if err != nil {
+		return Config{}, err
+	}
+
 	c := Config{
 		Env:               env,
 		Addr:              envOr("APP_ADDR", ":8080"),
 		DatabaseURL:       os.Getenv("POSTGRES_URL"),
-		SessionIdle:       durationOr("SESSION_IDLE", 7*24*time.Hour),
-		SessionAbsolute:   durationOr("SESSION_ABSOLUTE", 30*24*time.Hour),
+		SessionIdle:       sessionIdle,
+		SessionAbsolute:   sessionAbsolute,
 		TrustedProxies:    splitList(envOr("TRUSTED_PROXIES", "127.0.0.1,::1")),
 		AllowedOrigins:    splitList(envOr("ALLOWED_ORIGINS", defaultAllowedOrigins(env))),
-		LoginIPLimit:      intOr("LOGIN_IP_LIMIT", 10),
-		LoginAccountLimit: intOr("LOGIN_ACCOUNT_LIMIT", 5),
-		LogLevel:          levelOr("LOG_LEVEL", slog.LevelInfo),
+		LoginIPLimit:      loginIPLimit,
+		LoginAccountLimit: loginAccountLimit,
+		LogLevel:          logLevel,
+		// RSS_POLL_INTERVAL=0 表示关闭轮询。
+		RSSPollInterval: rssPollInterval,
+		RSSFetchTimeout: rssFetchTimeout,
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, fmt.Errorf("POSTGRES_URL 未设置")
 	}
+	if c.SessionIdle <= 0 || c.SessionAbsolute <= 0 {
+		return Config{}, fmt.Errorf("SESSION_IDLE 与 SESSION_ABSOLUTE 必须为正时长")
+	}
 	if c.SessionIdle >= c.SessionAbsolute {
 		return Config{}, fmt.Errorf("SESSION_IDLE(%s) 必须小于 SESSION_ABSOLUTE(%s)", c.SessionIdle, c.SessionAbsolute)
+	}
+	if c.RSSPollInterval < 0 {
+		return Config{}, fmt.Errorf("RSS_POLL_INTERVAL 不能为负数")
+	}
+	if c.RSSFetchTimeout <= 0 {
+		return Config{}, fmt.Errorf("RSS_FETCH_TIMEOUT 必须为正时长")
 	}
 
 	prod := env == "prod"
@@ -56,12 +103,24 @@ func Load() (Config, error) {
 	if v := os.Getenv("COOKIE_NAME"); v != "" {
 		c.CookieName = v
 	}
+	secureExplicit := false
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("COOKIE_SECURE 不是合法布尔值: %w", err)
 		}
 		c.CookieSecure = b
+		secureExplicit = true
+	}
+
+	// 两条覆盖项各自都能把安全属性打回原形，所以在装配前先拦住：
+	// 1) __Host- 前缀本身强制 Secure，浏览器会直接拒收不 Secure 的同名 Cookie；
+	// 2) 生产环境显式关掉 Secure 会让会话明文过网，属于静默降级。
+	if strings.HasPrefix(c.CookieName, "__Host-") && !c.CookieSecure {
+		return Config{}, fmt.Errorf("COOKIE_NAME=%q 带 __Host- 前缀，必须同时 COOKIE_SECURE=true（浏览器会拒收非 Secure 的 __Host- Cookie）", c.CookieName)
+	}
+	if prod && secureExplicit && !c.CookieSecure {
+		return Config{}, fmt.Errorf("APP_ENV=prod 时不允许 COOKIE_SECURE=false，会话会以明文传输")
 	}
 	return c, nil
 }
@@ -73,43 +132,45 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-func durationOr(key string, fallback time.Duration) time.Duration {
+func durationOr(key string, fallback time.Duration) (time.Duration, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		return fallback
+		return 0, fmt.Errorf("%s 不是合法时长: %w", key, err)
 	}
-	return d
+	return d, nil
 }
 
-func levelOr(key string, fallback slog.Level) slog.Level {
+func levelOr(key string, fallback slog.Level) (slog.Level, error) {
 	switch strings.ToLower(os.Getenv(key)) {
 	case "debug":
-		return slog.LevelDebug
+		return slog.LevelDebug, nil
 	case "warn":
-		return slog.LevelWarn
+		return slog.LevelWarn, nil
 	case "error":
-		return slog.LevelError
+		return slog.LevelError, nil
 	case "info":
-		return slog.LevelInfo
+		return slog.LevelInfo, nil
+	case "":
+		return fallback, nil
 	default:
-		return fallback
+		return 0, fmt.Errorf("%s 不是合法日志级别，只能是 debug/info/warn/error", key)
 	}
 }
 
-func intOr(key string, fallback int) int {
+func intOr(key string, fallback int) (int, error) {
 	v := os.Getenv(key)
 	if v == "" {
-		return fallback
+		return fallback, nil
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
-		return fallback
+		return 0, fmt.Errorf("%s 必须是正整数", key)
 	}
-	return n
+	return n, nil
 }
 
 // 开发环境默认放行本地前端源；生产环境应显式配置 ALLOWED_ORIGINS，

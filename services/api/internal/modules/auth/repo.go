@@ -73,13 +73,15 @@ func (r *Repo) SessionUser(ctx context.Context, tokenHash []byte) (*authn.Princi
 }
 
 // TouchSession 续期时用 LEAST 保证滑动窗口永远撞不破绝对上限。
-func (r *Repo) TouchSession(ctx context.Context, tokenHash []byte, idleExp time.Time) error {
+func (r *Repo) TouchSession(ctx context.Context, tokenHash []byte, idleExp time.Time) (time.Time, error) {
 	const q = `
 		UPDATE sessions
 		SET last_seen_at = now(), idle_expires_at = LEAST($2, absolute_expires_at)
-		WHERE token_hash = $1 AND revoked_at IS NULL`
-	_, err := r.pool.Exec(ctx, q, tokenHash, idleExp)
-	return err
+		WHERE token_hash = $1 AND revoked_at IS NULL
+		RETURNING idle_expires_at`
+	var renewed time.Time
+	err := r.pool.QueryRow(ctx, q, tokenHash, idleExp).Scan(&renewed)
+	return renewed, err
 }
 
 func (r *Repo) DeleteSession(ctx context.Context, tokenHash []byte) error {
@@ -98,6 +100,16 @@ func (r *Repo) CreateUser(ctx context.Context, id, email, hash, displayName, rol
 		VALUES ($1::uuid, $2, $3, $4, $5)`
 	_, err := r.pool.Exec(ctx, q, id, email, hash, displayName, role)
 	return err
+}
+
+// DeleteUserSessions 吊销该账号的全部会话。改密后必须调用：
+// 密码重置通常意味着「怀疑账号已被接管」，留着旧会话等于没改。
+func (r *Repo) DeleteUserSessions(ctx context.Context, userID string) (int, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1::uuid`, userID)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // DeleteUser 会级联删掉该账号的所有会话（sessions.user_id ON DELETE CASCADE）。

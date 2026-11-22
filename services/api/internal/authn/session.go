@@ -13,7 +13,6 @@ const tokenSize = 32
 type CookieConfig struct {
 	Name   string
 	Secure bool
-	Idle   time.Duration
 }
 
 // NewToken 生成会话凭据；返回值里只有 raw 会进 Cookie，

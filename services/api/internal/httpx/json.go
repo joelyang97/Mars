@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
-	"strings"
 
 	"github.com/joelabx/mars/services/api/internal/errs"
 )
@@ -17,9 +17,11 @@ type errorPayload struct {
 	Message string `json:"message"`
 }
 
+// errorBody 不带 omitempty：requestId 缺失时输出空串，
+// 保证错误响应的形状恒定，前端不必区分「字段不存在」与「字段为空」。
 type errorBody struct {
 	Error     errorPayload `json:"error"`
-	RequestID string       `json:"requestId,omitempty"`
+	RequestID string       `json:"requestId"`
 }
 
 func WriteJSON(w http.ResponseWriter, status int, v any) {
@@ -42,7 +44,12 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
+	contentType := r.Header.Get("Content-Type")
+	if contentType == "" {
+		return errs.New(errs.CodeValidation, http.StatusUnsupportedMediaType, "Content-Type 必须是 application/json")
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "application/json" {
 		return errs.New(errs.CodeValidation, http.StatusUnsupportedMediaType, "Content-Type 必须是 application/json")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)

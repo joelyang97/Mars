@@ -10,13 +10,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 分类只保留用到的：Added / Changed / Fixed / Removed。
 -->
 
-## [Unreleased]
+## [0.2.0] - 2026-11-22
 
 ### Added
 
+- calendar 模块与月视图事件接口（`GET /api/calendar/month`、`POST /api/calendar/events`、`DELETE /api/calendar/events/{id}`），配套迁移 `0002_calendar.sql`
+- rss 模块与订阅接口（`/api/rss/feeds` 读写删、单源刷新、全量刷新、`/api/rss/items`），配套迁移 `0003_rss.sql`；进程内定时抓取轮询，间隔由 `RSS_POLL_INTERVAL` 控制（`0` 关闭），抓取超时由 `RSS_FETCH_TIMEOUT` 控制
+- 主页（日历 + 订阅摘要 3:1 布局）、RSS 订阅查看页与源管理页
+- `api user-passwd` 新增 `--keep-sessions` 开关
+
 ### Changed
 
+- 前端切换为 Warm Mars Editorial 视觉：暖白纸张底色、火星红强调、衬线大标题，统一登录、首页、日历与 RSS 页面样式
+- 登录限流判定顺序改为**账号维度在前、IP 维度在后**：被账号维度拦下的请求不再消耗 IP 配额，避免同一 NAT 出口下的访客被连带限流
+- Nitro 反代超时预算调整为 300s；Go 对全量刷新端点单独放宽写超时到 4 分钟，并让忙碌时的刷新请求快速返回 409
+- 平台能力保持顶层平级包布局（`config` / `logger` / `db` / `httpx` / `errs` / `authn` / `ratelimit`），不设 `internal/platform/` 聚合目录
+
 ### Fixed
+
+- 改密默认吊销该账号全部会话（此前重置密码后旧会话仍然有效）
+- RSS 出站抓取增加 SSRF 防护：拦截回环、内网、链路本地与组播地址，重定向逐跳校验且上限 3 跳
+- 删除遗留的 `apps/web/server/routes/api/[...path].ts`，反代只保留 `.js` 实现
+- 装配期拦截两种自毁 Cookie 配置：`__Host-` 前缀却 `COOKIE_SECURE=false`、`APP_ENV=prod` 时显式关闭 Secure
+- 错误响应中的 `requestId` 字段改为恒在（缺失时为空串），前端不必区分「字段不存在」与「字段为空」
+- 请求解码区分 `415`（`Content-Type` 非 JSON）与 `413`（请求体超 64 KB），不再一律报 400
+- 前端 401 统一处理：清空共享用户状态并跳回登录页，5xx 与网络错误不再被当成未登录
+- 会话滑动过期时同步续发浏览器 Cookie，避免数据库还在续期但浏览器先丢 Cookie
+- 登录限流成功后回退账号维度配额，避免正常用户反复登录触发 429
+- RSS 出站抓取补齐 CGNAT、云元数据、文档网段等保留地址拦截，并限制单源条目数、超长 GUID 与链接
+- 日历事件日期限制在 2000–2100，并固定按 Asia/Shanghai 计算“今天”
+- 配置加载改为失败即报错，拒绝未知 `APP_ENV`、非法时长和非法日志级别
+- RSS 写端点限制为 owner；editor 保持只读
+- 修复冒烟脚本中缺少会话样本时自动通过的日志断言
 
 ## [0.1.0] - 2026-11-20
 
