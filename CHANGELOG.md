@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 分类只保留用到的：Added / Changed / Fixed / Removed。
 -->
 
-## [Unreleased]
+## [0.2.0] - 2026-11-22
 
 ### Added
 
