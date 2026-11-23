@@ -107,7 +107,6 @@ async function refreshAllNow(): Promise<void> {
         <div class="identity">
           <span class="brand">MARS</span>
           <span class="topbar-rule" aria-hidden="true"></span>
-          <span class="mars-kicker">Feed registry</span>
         </div>
         <nav class="actions" aria-label="页面导航">
           <NuxtLink class="btn" to="/">主页 ↗</NuxtLink>
@@ -116,11 +115,7 @@ async function refreshAllNow(): Promise<void> {
       </header>
 
       <section class="hero">
-        <p class="mars-kicker">02.1 / Sources</p>
-        <div class="hero-row">
-          <h1>订阅源</h1>
-          <p class="lede">添加 RSS 或 Atom 地址，建立你的阅读来源。<br>刷新之后，新的内容会进入订阅列表。</p>
-        </div>
+        <h1>订阅源</h1>
       </section>
 
       <p v-if="!canManage" class="readonly-note" role="status">
@@ -128,11 +123,6 @@ async function refreshAllNow(): Promise<void> {
       </p>
 
       <section v-if="canManage" class="add-panel">
-        <div class="panel-head">
-          <p class="mars-kicker">Add source</p>
-          <span class="panel-note">RSS / Atom</span>
-        </div>
-
         <form class="add" @submit.prevent="submit">
           <input
             v-model="url"
@@ -152,7 +142,6 @@ async function refreshAllNow(): Promise<void> {
       <section class="registry">
         <header class="registry-head">
           <div>
-            <p class="mars-kicker">Library</p>
             <h2>{{ feeds.length }} <span>个源</span></h2>
           </div>
           <button
@@ -292,14 +281,6 @@ async function refreshAllNow(): Promise<void> {
   padding: clamp(3.5rem, 8vh, 6.5rem) 0 clamp(2.5rem, 5vh, 4rem);
 }
 
-.hero-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 30rem);
-  gap: clamp(2rem, 5vw, 5rem);
-  align-items: end;
-  margin-top: 1rem;
-}
-
 .hero h1 {
   margin: 0;
   font-family: var(--font-display);
@@ -309,36 +290,12 @@ async function refreshAllNow(): Promise<void> {
   line-height: 0.9;
 }
 
-.lede {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 0.9rem;
-  line-height: 1.8;
-}
-
 .add-panel {
   padding: clamp(16px, 2vw, 24px);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--paper-raised);
   box-shadow: var(--shadow-soft);
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-bottom: 0.7rem;
-  border-bottom: 1px solid var(--line);
-}
-
-.panel-note {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.56rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 
 .add {
@@ -637,11 +594,6 @@ async function refreshAllNow(): Promise<void> {
 }
 
 @media (max-width: 760px) {
-  .hero-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1.5rem;
-  }
-
   .row {
     grid-template-columns: 1.8rem minmax(0, 1fr);
   }

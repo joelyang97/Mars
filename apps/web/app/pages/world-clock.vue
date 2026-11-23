@@ -94,7 +94,6 @@ async function remove(id: string): Promise<void> {
         <div class="identity">
           <span class="brand">MARS</span>
           <span class="topbar-rule" aria-hidden="true"></span>
-          <span class="mars-kicker">World clocks</span>
         </div>
         <nav class="actions" aria-label="页面导航">
           <NuxtLink class="btn" to="/">主页 ↗</NuxtLink>
@@ -104,9 +103,7 @@ async function remove(id: string): Promise<void> {
 
       <section class="page-head">
         <div class="page-title">
-          <p class="mars-kicker">03 / Time</p>
           <h1>世界时钟</h1>
-          <p class="lede">把不同城市的此刻并排放好。<br>每一只表盘，都按当地时区与夏令时走动。</p>
         </div>
       </section>
 
@@ -169,10 +166,6 @@ async function remove(id: string): Promise<void> {
         </div>
       </section>
 
-      <footer class="footer">
-        <span>MARS / WORLD CLOCKS</span>
-        <span>Every second, somewhere.</span>
-      </footer>
     </div>
   </div>
 </template>
@@ -245,20 +238,12 @@ async function remove(id: string): Promise<void> {
 }
 
 .page-head h1 {
-  margin: 0.7rem 0 0.85rem;
+  margin: 0;
   font-family: var(--font-display);
   font-size: clamp(3rem, 5.4vw, 5.2rem);
   font-weight: 400;
   letter-spacing: -0.055em;
   line-height: 0.94;
-}
-
-.lede {
-  max-width: 32rem;
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 0.9rem;
-  line-height: 1.8;
 }
 
 .workspace {
@@ -415,21 +400,6 @@ select:disabled {
   line-height: 1.55;
 }
 
-.footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-top: clamp(4rem, 8vw, 7rem);
-  padding-top: 1rem;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.58rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
 @media (max-width: 760px) {
   .add-bar {
     align-items: flex-start;
@@ -475,9 +445,5 @@ select:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .footer {
-    align-items: flex-start;
-    flex-direction: column;
-  }
 }
 </style>

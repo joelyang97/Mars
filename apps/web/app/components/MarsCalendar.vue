@@ -149,11 +149,7 @@ async function toToday(): Promise<void> {
   <section class="card">
     <header class="head">
       <div class="title-block">
-        <p class="mars-kicker">01 / Calendar</p>
-        <div class="title-line">
-          <h2>日历</h2>
-          <p class="sub">农历 · 节气 · 节假日</p>
-        </div>
+        <h2>日历</h2>
       </div>
       <div class="nav">
         <button type="button" class="icon" aria-label="上一月" @click="shift(-1)">‹</button>
@@ -285,17 +281,6 @@ async function toToday(): Promise<void> {
   flex-wrap: wrap;
 }
 
-.mars-kicker {
-  margin-bottom: 0.35rem;
-}
-
-.title-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.8rem;
-  flex-wrap: wrap;
-}
-
 h2 {
   margin: 0;
   font-family: var(--font-display);
@@ -303,12 +288,6 @@ h2 {
   font-weight: 400;
   letter-spacing: -0.035em;
   line-height: 1;
-}
-
-.sub {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.66rem;
 }
 
 .nav {
