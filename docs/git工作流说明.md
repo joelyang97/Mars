@@ -76,6 +76,9 @@ hotfix 不改版本号规划：PATCH 直接 +1。
 - 冲突在**源分支**上解决，不要在 `main` 上解冲突——`main` 上出现冲突解决提交，说明流程走错了。
 - 要撤销一次发布：`git revert -m 1 <merge-commit>`，不要 `reset` 已发布的 `main`。
 
+## 删除策略
+- **feature 分支清理**：`feature/*` 合并进 `dev` 后，必须立即删除对应的 feature 分支；若已推送远端，同时删除远端同名分支。
+
 ## 版本号
 
 遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)，但需要先定义“对外接口”是什么——对一个站点而言不是代码 API，而是：
