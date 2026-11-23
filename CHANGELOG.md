@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 分类只保留用到的：Added / Changed / Fixed / Removed。
 -->
 
+## [Unreleased]
+
+### Added
+
+- worldclock 模块与时区管理接口（`GET/POST /api/world-clock/zones`、`DELETE /api/world-clock/zones/{id}`），每个用户最多保存 12 个 IANA 时区，配套迁移 `0004_world_clock.sql`
+- 世界时钟页面：可添加/移除时区，每个时区显示模拟表盘与 `YYYY-MM-DD HH-mm-ss` 日期时间，逐秒更新；主页增加入口
+
+### Changed
+
+- 世界时钟页面改为更轻的雾蓝版式：冷白底色、无衬线标题、无卡片阴影
+
 ## [0.2.0] - 2026-11-22
 
 ### Added

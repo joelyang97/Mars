@@ -2,7 +2,7 @@
 
 个人站点。前端 Nuxt 4 + TypeScript，后端 Go，数据库 PostgreSQL。
 
-功能按“纵向切片”逐条添加；当前有三条：**登录（不含注册）**、**日历**、**RSS 订阅**。
+功能按“纵向切片”逐条添加；当前有四条：**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**。
 
 ## 目录
 
@@ -11,7 +11,7 @@ apps/web/                 Nuxt 4 前端（SSR + 同源反代）
 services/api/             Go 后端
   cmd/api/                唯一入口：serve / migrate / db-create / user-create / user-passwd / user-delete / version
   internal/app/           唯一组装点
-  internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes（现有 auth、calendar、rss）
+  internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes（现有 auth、calendar、rss、worldclock）
   internal/               平台能力以顶层平级包存在：config / logger / db / httpx / errs / authn / ratelimit / buildinfo
   migrations/             内嵌进二进制的 SQL 迁移
 docs/adr/                 架构决策记录
@@ -66,10 +66,13 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 | rss | POST | `/api/rss/feeds/{id}/refresh` | requireOwner | 刷新单个订阅源 |
 | rss | POST | `/api/rss/refresh` | requireOwner | 全量刷新（同步，单轮并发抓取上限 8） |
 | rss | GET | `/api/rss/items` | requireUser | 列出条目，支持 `limit` 与 `feedId` |
+| worldclock | GET | `/api/world-clock/zones` | requireUser | 列出当前用户选择的时区 |
+| worldclock | POST | `/api/world-clock/zones` | requireUser | 添加 IANA 时区；重复或超过 12 个返回 409 |
+| worldclock | DELETE | `/api/world-clock/zones/{id}` | requireUser | 移除当前用户的一个时区 |
 | 运维 | GET | `/healthz` | 公开 | 进程存活，返回 `{status, version}` |
 | 运维 | GET | `/readyz` | 公开 | 包含数据库连通性 |
 
-**auth / calendar / rss 三个模块的端点全部要求登录，唯一例外是登录本身**；RSS 的写端点额外要求 `owner`，`editor` 只能读取。`/healthz`、`/readyz` 是运维探针。
+**auth / calendar / rss / worldclock 四个模块的端点全部要求登录，唯一例外是登录本身**；RSS 的写端点额外要求 `owner`，`editor` 只能读取。`/healthz`、`/readyz` 是运维探针。
 
 错误统一为 `{"error":{"code","message"},"requestId"}`（`requestId` 字段恒在，缺失时为空串），前端只应依赖 `code`。
 

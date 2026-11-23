@@ -12,10 +12,11 @@ const { items: latestItems, loading: latestLoading, loadError: latestError } = a
 
 const signOutError = ref('')
 
-// 上半区是 3:1 的左右布局（日历 | 订阅摘要）；其余能力在下方网格里占位
-const placeholders = [
-  { id: 'notes', title: '笔记' },
-  { id: 'tasks', title: '待办' },
+// 上半区是 3:1 的左右布局（日历 | 订阅摘要）；下方网格放已入口与后续能力
+const surfaces = [
+  { id: 'world-clock', title: '世界时钟', description: '多个城市的此刻，一秒一秒地并排走。', to: '/world-clock' },
+  { id: 'notes', title: '笔记', description: '下一个能力会在这里长出来。', to: '' },
+  { id: 'tasks', title: '待办', description: '下一个能力会在这里长出来。', to: '' },
 ] as const
 
 async function signOut(): Promise<void> {
@@ -38,6 +39,11 @@ async function signOut(): Promise<void> {
           <span class="topbar-rule" aria-hidden="true"></span>
           <span class="mars-kicker">Personal index</span>
         </div>
+
+        <nav class="topnav" aria-label="主要功能">
+          <NuxtLink class="topnav-link" to="/rss">订阅</NuxtLink>
+          <NuxtLink class="topnav-link" to="/world-clock">世界时钟</NuxtLink>
+        </nav>
 
         <div class="account">
           <span class="account-state">
@@ -89,19 +95,25 @@ async function signOut(): Promise<void> {
 
         <section class="others">
           <header class="section-head">
-            <p class="mars-kicker">03 / Coming next</p>
-            <span class="section-note">Room to grow</span>
+            <p class="mars-kicker">03 / More surfaces</p>
+            <span class="section-note">World clocks + room to grow</span>
           </header>
 
           <div class="placeholder-grid">
-            <article v-for="(item, index) in placeholders" :key="item.id" class="placeholder">
+            <component
+              :is="item.to ? 'NuxtLink' : 'article'"
+              v-for="(item, index) in surfaces"
+              :key="item.id"
+              class="placeholder"
+              :to="item.to || undefined"
+            >
               <span class="placeholder-index">{{ String(index + 1).padStart(2, '0') }}</span>
               <div>
                 <h2>{{ item.title }}</h2>
-                <p>下一个能力会在这里长出来。</p>
+                <p>{{ item.description }}</p>
               </div>
               <span class="placeholder-mark" aria-hidden="true">↗</span>
-            </article>
+            </component>
           </div>
         </section>
       </main>
@@ -131,10 +143,33 @@ async function signOut(): Promise<void> {
 }
 
 .identity,
+.topnav,
 .account {
   display: flex;
   align-items: center;
   gap: 0.9rem;
+}
+
+.topnav {
+  gap: 1rem;
+  margin-left: auto;
+}
+
+.topnav-link {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid transparent;
+  color: var(--ink-soft);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    color 160ms ease,
+    border-color 160ms ease;
+}
+
+.topnav-link:hover {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
 }
 
 .brand {
@@ -321,11 +356,17 @@ async function signOut(): Promise<void> {
   gap: 1.2rem;
   padding: 1.35rem 0;
   border-bottom: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
   transition: color 160ms ease;
 }
 
 .placeholder:hover {
   color: var(--accent);
+}
+
+.placeholder:hover .placeholder-mark {
+  transform: translate(2px, -2px);
 }
 
 .placeholder-index {
@@ -354,6 +395,7 @@ async function signOut(): Promise<void> {
   font-family: var(--font-display);
   font-size: 1.25rem;
   line-height: 1.2;
+  transition: transform 160ms ease;
 }
 
 .footer {
@@ -390,6 +432,14 @@ async function signOut(): Promise<void> {
   .topbar-rule,
   .account-state {
     display: none;
+  }
+
+  .topnav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--line);
   }
 
   .hero-copy h1 {
