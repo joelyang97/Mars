@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 全站切换为雾蓝主题：冷白底色、青蓝强调色、无衬线标题、无卡片阴影；`MARS` 字标保留衬线字体
 - 清理装饰性介绍文案、重复小标题和无内容占位模块；登录页改为单一登录卡片
+- 世界时钟移入主页，排在日历与 RSS 下方；旧 `/world-clock` 地址重定向到主页对应区块
 
 ## [0.2.0] - 2026-11-22
 

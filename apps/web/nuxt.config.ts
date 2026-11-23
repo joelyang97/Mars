@@ -6,6 +6,9 @@ export default defineNuxtConfig({
   app: {
     head: { title: 'Mars' },
   },
+  routeRules: {
+    '/world-clock': { redirect: { to: '/#world-clock', statusCode: 302 } },
+  },
   runtimeConfig: {
     // 服务端反代目标；浏览器永远只和 Nuxt 同源通信。
     // 这是私有配置（不在 public 里），内网地址不会下发到浏览器。

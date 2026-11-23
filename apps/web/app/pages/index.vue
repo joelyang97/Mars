@@ -34,7 +34,7 @@ async function signOut(): Promise<void> {
 
         <nav class="topnav" aria-label="主要功能">
           <NuxtLink class="topnav-link" to="/rss">订阅</NuxtLink>
-          <NuxtLink class="topnav-link" to="/world-clock">世界时钟</NuxtLink>
+          <a class="topnav-link" href="#world-clock">世界时钟</a>
         </nav>
 
         <div class="account">
@@ -61,6 +61,8 @@ async function signOut(): Promise<void> {
         />
 
         <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
+
+        <MarsWorldClock />
       </main>
     </div>
   </div>
