@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 世界时钟页面改为更轻的雾蓝版式：冷白底色、无衬线标题、无卡片阴影
+- 全站切换为雾蓝主题：冷白底色、青蓝强调色、无衬线标题、无卡片阴影；`MARS` 字标保留衬线字体
 
 ## [0.2.0] - 2026-11-22
 

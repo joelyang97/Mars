@@ -173,7 +173,7 @@ async function signOut(): Promise<void> {
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: 1.52rem;
   letter-spacing: 0.2em;
   line-height: 1;
@@ -211,7 +211,7 @@ async function signOut(): Promise<void> {
   height: 0.38rem;
   border-radius: 50%;
   background: var(--success);
-  box-shadow: 0 0 0 3px rgba(47, 106, 76, 0.11);
+  box-shadow: 0 0 0 3px rgba(47, 118, 87, 0.12);
 }
 
 .email {

@@ -123,7 +123,7 @@ const ariaLabel = computed<string>(() => {
 h2 {
   margin: 0;
   overflow: hidden;
-  font-family: var(--clock-display, var(--font-display));
+  font-family: var(--font-display);
   font-size: clamp(1.55rem, 2.2vw, 2rem);
   font-weight: 400;
   letter-spacing: -0.035em;
@@ -181,7 +181,6 @@ h2 {
   display: block;
   width: min(72%, 188px);
   height: auto;
-  filter: drop-shadow(0 12px 20px rgba(58, 45, 30, 0.07));
 }
 
 .bezel {
@@ -191,7 +190,7 @@ h2 {
 }
 
 .dial {
-  fill: var(--clock-face, #fcf9f2);
+  fill: var(--clock-face, #fbfdfe);
   stroke: var(--line);
   stroke-width: 1;
 }

@@ -153,7 +153,7 @@ async function submit() {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background:
-    linear-gradient(135deg, rgba(250, 247, 240, 0.96), rgba(241, 236, 226, 0.94)),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(243, 246, 248, 0.94)),
     var(--paper-raised);
   box-shadow: var(--shadow-soft);
 }
@@ -177,7 +177,7 @@ async function submit() {
   right: -0.08em;
   bottom: -0.34em;
   color: var(--accent);
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: clamp(24rem, 42vw, 40rem);
   font-weight: 400;
   line-height: 0.7;
@@ -200,7 +200,7 @@ async function submit() {
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: clamp(1.65rem, 2.4vw, 2.1rem);
   letter-spacing: 0.2em;
   line-height: 1;
@@ -332,7 +332,7 @@ input {
 }
 
 input::placeholder {
-  color: #aaa094;
+  color: #8a99a1;
 }
 
 input:focus {
@@ -451,7 +451,7 @@ input:disabled {
   }
 
   .cover {
-    border-radius: 6px;
+    border-radius: 10px;
   }
 
   .cover-copy h1 {

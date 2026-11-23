@@ -133,7 +133,7 @@ function isSafeExternalLink(link: string): boolean {
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: 1.52rem;
   letter-spacing: 0.2em;
   line-height: 1;
@@ -277,7 +277,7 @@ select:focus {
 
 .row:hover {
   padding-inline: 0.6rem;
-  background: rgba(250, 247, 240, 0.58);
+  background: rgba(255, 255, 255, 0.66);
 }
 
 .row-index {

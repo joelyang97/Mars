@@ -254,7 +254,7 @@ async function refreshAllNow(): Promise<void> {
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: 1.52rem;
   letter-spacing: 0.2em;
   line-height: 1;
@@ -363,7 +363,7 @@ async function refreshAllNow(): Promise<void> {
 }
 
 .add input::placeholder {
-  color: #a69b8d;
+  color: #8a99a1;
 }
 
 .add input:focus {
@@ -505,7 +505,7 @@ async function refreshAllNow(): Promise<void> {
 
 .row:hover {
   padding-inline: 0.6rem;
-  background: rgba(250, 247, 240, 0.58);
+  background: rgba(255, 255, 255, 0.66);
 }
 
 .row-index {
@@ -603,13 +603,13 @@ async function refreshAllNow(): Promise<void> {
 }
 
 .op.danger {
-  border-color: #dfb2aa;
+  border-color: #e3b7b2;
   color: var(--danger);
 }
 
 .op.danger:hover:not(:disabled) {
   border-color: var(--danger);
-  background: #f6e2de;
+  background: #f8e8e6;
 }
 
 .state {

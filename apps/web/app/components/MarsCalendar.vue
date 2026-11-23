@@ -432,7 +432,7 @@ h2 {
 }
 
 .day:hover {
-  background: #f6eee5;
+  background: #f8fbfc;
 }
 
 .day.is-out {
@@ -441,7 +441,7 @@ h2 {
 }
 
 .day.is-weekend .num {
-  color: #b05a47;
+  color: #6a8793;
 }
 
 .day.is-today {
@@ -494,14 +494,14 @@ h2 {
 }
 
 .mark.holiday {
-  border: 1px solid #e2b3a7;
+  border: 1px solid #b9d6de;
   background: var(--accent-soft);
   color: var(--accent-deep);
 }
 
 .mark.workday {
-  border: 1px solid #b9d5c5;
-  background: #e2efe7;
+  border: 1px solid #bddacb;
+  background: #e7f3ec;
   color: var(--success);
 }
 
@@ -615,7 +615,7 @@ h2 {
 }
 
 .badge.workday {
-  background: #e2efe7;
+  background: #e7f3ec;
   color: var(--success);
 }
 
@@ -704,7 +704,7 @@ h2 {
 }
 
 .form input::placeholder {
-  color: #a69b8d;
+  color: #8a99a1;
 }
 
 .form input:focus {

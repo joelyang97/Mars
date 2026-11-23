@@ -179,25 +179,9 @@ async function remove(id: string): Promise<void> {
 
 <style scoped>
 .page {
-  --paper: #f3f6f8;
-  --paper-raised: #ffffff;
-  --paper-deep: #e8eef1;
-  --ink: #1d2a30;
-  --ink-soft: #52636b;
-  --muted: #81919a;
-  --line: #dfe6ea;
-  --line-strong: #c2cfd6;
-  --accent: #2f7f96;
-  --accent-deep: #1f6075;
-  --accent-soft: #dceef3;
-  --radius-md: 16px;
-  --radius-sm: 9px;
-  --shadow-soft: none;
-  --clock-display: var(--font-sans);
   --clock-face: #fbfdfe;
   min-height: 100dvh;
   padding: clamp(20px, 3.8vw, 52px) clamp(16px, 4vw, 56px) 56px;
-  background: var(--paper);
 }
 
 .topbar {
@@ -218,7 +202,7 @@ async function remove(id: string): Promise<void> {
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: 1.52rem;
   letter-spacing: 0.2em;
   line-height: 1;
@@ -262,7 +246,7 @@ async function remove(id: string): Promise<void> {
 
 .page-head h1 {
   margin: 0.7rem 0 0.85rem;
-  font-family: var(--clock-display);
+  font-family: var(--font-display);
   font-size: clamp(3rem, 5.4vw, 5.2rem);
   font-weight: 400;
   letter-spacing: -0.055em;
