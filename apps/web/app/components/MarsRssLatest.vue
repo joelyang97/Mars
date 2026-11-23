@@ -20,11 +20,7 @@ function isSafeExternalLink(link: string): boolean {
   <section class="card">
     <header class="head">
       <div class="title-block">
-        <p class="mars-kicker">02 / Reading</p>
-        <div class="title-line">
-          <h2>最新订阅</h2>
-          <p class="sub">所有源混合 · 按发布时间</p>
-        </div>
+        <h2>最新订阅</h2>
       </div>
       <NuxtLink class="more" to="/rss">全部 ↗</NuxtLink>
     </header>
@@ -82,17 +78,6 @@ function isSafeExternalLink(link: string): boolean {
   border-bottom: 1px solid var(--line);
 }
 
-.mars-kicker {
-  margin-bottom: 0.35rem;
-}
-
-.title-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.65rem;
-  flex-wrap: wrap;
-}
-
 h2 {
   margin: 0;
   font-family: var(--font-display);
@@ -100,12 +85,6 @@ h2 {
   font-weight: 400;
   letter-spacing: -0.03em;
   line-height: 1;
-}
-
-.sub {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.63rem;
 }
 
 .more {

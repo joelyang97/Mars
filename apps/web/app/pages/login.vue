@@ -56,31 +56,11 @@ async function submit() {
 
 <template>
   <main class="login-page">
-    <section class="cover" aria-label="Mars 私人索引">
-      <header class="brand-row">
-        <span class="brand">MARS</span>
-        <span class="edition">Personal index / 001</span>
-      </header>
-
-      <div class="cover-copy">
-        <p class="mars-kicker">A quiet place for small things</p>
-        <h1>把散落的日子，<br><em>收进一颗星球。</em></h1>
-        <p class="intro">日历、订阅，以及还在生长的想法。它们都在这里，等你回来。</p>
-      </div>
-
-      <footer class="cover-foot">
-        <span>Private space</span>
-        <span class="foot-rule" aria-hidden="true"></span>
-        <span>Est. 2026</span>
-      </footer>
-    </section>
-
-    <section class="panel">
+    <section class="panel" aria-labelledby="login-title">
       <div class="panel-inner">
         <header class="form-head">
-          <p class="mars-kicker">Access / 登录</p>
-          <h2>欢迎回来。</h2>
-          <p>输入站点账号，继续进入你的私人索引。</p>
+          <span class="brand">MARS</span>
+          <h2 id="login-title">欢迎回来。</h2>
         </header>
 
         <form class="form" @submit.prevent="submit">
@@ -126,7 +106,7 @@ async function submit() {
 
         <footer class="form-foot">
           <span class="seal" aria-hidden="true"></span>
-          <p>没有开放注册。账号由站点主人创建。</p>
+          <p>账号由站点主人创建。</p>
         </footer>
       </div>
     </section>
@@ -136,156 +116,46 @@ async function submit() {
 <style scoped>
 .login-page {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
-  gap: clamp(14px, 2vw, 28px);
+  place-items: center;
   min-height: 100dvh;
-  padding: clamp(14px, 2vw, 28px);
-}
-
-.cover {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  min-height: calc(100dvh - 56px);
-  padding: clamp(26px, 4.5vw, 64px);
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background:
-    linear-gradient(135deg, rgba(250, 247, 240, 0.96), rgba(241, 236, 226, 0.94)),
-    var(--paper-raised);
-  box-shadow: var(--shadow-soft);
-}
-
-.cover::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.28;
-  background-image:
-    linear-gradient(var(--line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--line) 1px, transparent 1px);
-  background-size: 88px 88px;
-  mask-image: linear-gradient(135deg, transparent 10%, #000 58%, transparent 100%);
-}
-
-.cover::after {
-  content: "M";
-  position: absolute;
-  right: -0.08em;
-  bottom: -0.34em;
-  color: var(--accent);
-  font-family: var(--font-display);
-  font-size: clamp(24rem, 42vw, 40rem);
-  font-weight: 400;
-  line-height: 0.7;
-  opacity: 0.055;
-  pointer-events: none;
-}
-
-.brand-row,
-.cover-copy,
-.cover-foot {
-  position: relative;
-  z-index: 1;
-}
-
-.brand-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
+  padding: clamp(16px, 4vw, 48px);
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: clamp(1.65rem, 2.4vw, 2.1rem);
   letter-spacing: 0.2em;
   line-height: 1;
 }
 
-.edition,
-.cover-foot {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.66rem;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-}
-
-.cover-copy {
-  width: min(100%, 54rem);
-  margin-block: clamp(3rem, 9vh, 8rem);
-}
-
-.cover-copy h1 {
-  margin: 1.1rem 0 1.65rem;
-  font-family: var(--font-display);
-  font-size: clamp(3.5rem, 5.4vw, 6.4rem);
-  font-weight: 400;
-  letter-spacing: -0.055em;
-  line-height: 0.97;
-}
-
-.cover-copy h1 em {
-  color: var(--accent);
-  font-style: normal;
-}
-
-.intro {
-  max-width: 31rem;
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: clamp(0.98rem, 1.15vw, 1.12rem);
-  line-height: 1.8;
-}
-
-.cover-foot {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.foot-rule {
-  width: 4.5rem;
-  height: 1px;
-  background: var(--line-strong);
-}
-
 .panel {
-  display: grid;
-  place-items: center;
-  padding: clamp(28px, 4vw, 64px);
+  width: min(100%, 430px);
+  padding: clamp(26px, 4.5vw, 42px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-raised);
 }
 
 .panel-inner {
   display: flex;
   flex-direction: column;
-  width: min(100%, 390px);
-  min-height: min(680px, calc(100dvh - 120px));
+  width: 100%;
 }
 
 .form-head {
-  margin-bottom: clamp(2.4rem, 5vh, 4.4rem);
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  margin-bottom: 2.4rem;
 }
 
 .form-head h2 {
-  margin: 0.85rem 0 0.55rem;
+  margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(2.5rem, 4vw, 3.6rem);
+  font-size: clamp(2.3rem, 4vw, 3.2rem);
   font-weight: 400;
   letter-spacing: -0.045em;
   line-height: 1;
-}
-
-.form-head > p:last-child {
-  max-width: 26rem;
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.89rem;
-  line-height: 1.7;
 }
 
 .form {
@@ -332,7 +202,7 @@ input {
 }
 
 input::placeholder {
-  color: #aaa094;
+  color: #8a99a1;
 }
 
 input:focus {
@@ -397,8 +267,9 @@ input:disabled {
   display: flex;
   align-items: center;
   gap: 0.65rem;
-  margin-top: auto;
-  padding-top: 3rem;
+  margin-top: 2.4rem;
+  padding-top: 1.2rem;
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.72rem;
   line-height: 1.5;
@@ -417,57 +288,18 @@ input:disabled {
   box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 540px) {
   .login-page {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .cover {
-    min-height: auto;
-    padding: clamp(26px, 6vw, 46px);
-  }
-
-  .cover-copy {
-    margin-block: clamp(4rem, 11vh, 7rem);
+    padding: 12px;
   }
 
   .panel {
-    padding: 2.5rem clamp(8px, 5vw, 48px) 4rem;
-  }
-
-  .panel-inner {
-    min-height: auto;
-  }
-
-  .form-foot {
-    margin-top: 0;
-  }
-}
-
-@media (max-width: 540px) {
-  .login-page {
-    padding: 8px;
-    gap: 8px;
-  }
-
-  .cover {
-    border-radius: 6px;
-  }
-
-  .cover-copy h1 {
-    font-size: clamp(2.25rem, 10vw, 3.4rem);
-  }
-
-  .edition {
-    display: none;
-  }
-
-  .cover-foot {
-    font-size: 0.58rem;
+    padding: 24px 20px;
+    border-radius: 14px;
   }
 
   .form-head h2 {
-    font-size: 2.6rem;
+    font-size: 2.3rem;
   }
 }
 </style>
