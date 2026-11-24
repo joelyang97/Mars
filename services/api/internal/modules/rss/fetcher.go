@@ -124,7 +124,7 @@ func NewFetcher(timeout time.Duration) *Fetcher {
 			MaxIdleConns:          16,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
+			if len(via) > maxRedirects {
 				return errBlockedAddr
 			}
 			// 跳转目标可能是字面量 IP，建连前先挡一次，覆盖面比拨号闸更早。

@@ -81,7 +81,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	// 执行顺序 = RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux，
 	// 这样 panic 被 Recover 兜住后仍会落在 AccessLog 之内，访问日志不会漏掉 500。
 	var h http.Handler = mux
-	h = httpx.SameOriginOnly(cfg.AllowedOrigins)(h)
+	h = httpx.SameOriginOnly(cfg.AllowedOrigins, cfg.TrustedProxies)(h)
 	h = httpx.Recover(log)(h)
 	h = httpx.AccessLog(log)(h)
 	h = httpx.RealIP(cfg.TrustedProxies)(h)

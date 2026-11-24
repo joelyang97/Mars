@@ -13,6 +13,7 @@ import (
 var (
 	ErrNotFound  = errors.New("rss: 未找到")
 	ErrDuplicate = errors.New("rss: 已存在")
+	ErrLimit     = errors.New("rss: 数量上限")
 )
 
 // Feed 是 rss_feeds 的一行；ItemCount 由 rss_items 聚合而来。
@@ -86,12 +87,30 @@ func (r *Repo) oneFeed(ctx context.Context, q string, arg any) (Feed, error) {
 	return f, nil
 }
 
-func (r *Repo) CreateFeed(ctx context.Context, f Feed) error {
-	_, err := r.pool.Exec(ctx, `INSERT INTO rss_feeds (id, url) VALUES ($1::uuid, $2)`, f.ID, f.URL)
+func (r *Repo) CreateFeed(ctx context.Context, f Feed, limit int) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `LOCK TABLE rss_feeds IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM rss_feeds`).Scan(&count); err != nil {
+		return err
+	}
+	if count >= limit {
+		return ErrLimit
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO rss_feeds (id, url) VALUES ($1::uuid, $2)`, f.ID, f.URL)
 	if isUniqueViolation(err) {
 		return ErrDuplicate
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *Repo) DeleteFeed(ctx context.Context, id string) error {
@@ -114,56 +133,60 @@ func (r *Repo) UpdateFeedFetch(ctx context.Context, id, title string, fetchedAt 
 	return err
 }
 
-// InsertItems 逐条插入并靠唯一索引去重，返回真正新增的条数。
-func (r *Repo) InsertItems(ctx context.Context, items []Item) (int, error) {
-	const q = `
-		INSERT INTO rss_items (id, feed_id, guid, title, summary, link, published_at)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)
-		ON CONFLICT (feed_id, guid) DO NOTHING`
-	added := 0
-	for _, it := range items {
-		tag, err := r.pool.Exec(ctx, q, it.ID, it.FeedID, it.GUID, it.Title, it.Summary, it.Link, it.PublishedAt)
-		if err != nil {
-			return added, err
-		}
-		added += int(tag.RowsAffected())
-	}
-	return added, nil
-}
-
-// ItemIDsByFeed 按展示顺序（新到旧）返回该源全部条目 id，裁剪规则由 service 计算。
-func (r *Repo) ItemIDsByFeed(ctx context.Context, feedID string) ([]string, error) {
-	const q = `
-		SELECT id::text FROM rss_items
-		WHERE feed_id = $1::uuid
-		ORDER BY published_at DESC, created_at DESC, id`
-	rows, err := r.pool.Query(ctx, q, feedID)
+func (r *Repo) SaveFetch(ctx context.Context, feed Feed, items []Item, fetchedAt time.Time, keep int) (int, int, error) {
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return 0, 0, err
 	}
-	defer rows.Close()
-
-	ids := make([]string, 0, 64)
+	defer tx.Rollback(ctx)
+	var id string
+	if err := tx.QueryRow(ctx, `SELECT id::text FROM rss_feeds WHERE id = $1::uuid FOR UPDATE`, feed.ID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, 0, ErrNotFound
+		}
+		return 0, 0, err
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, guid, published_at FROM rss_items
+		WHERE feed_id = $1::uuid
+		ORDER BY published_at DESC, created_at DESC, id`, feed.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	existing := make([]Item, 0, keep)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		var item Item
+		if err := rows.Scan(&item.ID, &item.GUID, &item.PublishedAt); err != nil {
+			rows.Close()
+			return 0, 0, err
 		}
-		ids = append(ids, id)
+		existing = append(existing, item)
 	}
-	return ids, rows.Err()
-}
-
-func (r *Repo) DeleteItems(ctx context.Context, ids []string) (int, error) {
-	deleted := 0
-	for _, id := range ids {
-		tag, err := r.pool.Exec(ctx, `DELETE FROM rss_items WHERE id = $1::uuid`, id)
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	rows.Close()
+	insert, drop, total := retentionPlan(existing, items, keep)
+	for _, item := range insert {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO rss_items (id, feed_id, guid, title, summary, link, published_at)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
+			item.ID, feed.ID, item.GUID, item.Title, item.Summary, item.Link, item.PublishedAt)
 		if err != nil {
-			return deleted, err
+			return 0, 0, err
 		}
-		deleted += int(tag.RowsAffected())
 	}
-	return deleted, nil
+	if len(drop) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM rss_items WHERE id = ANY($1::uuid[]) AND feed_id = $2::uuid`, drop, feed.ID); err != nil {
+			return 0, 0, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE rss_feeds SET title = $2, last_fetched_at = $3, last_error = ''
+		WHERE id = $1::uuid`, feed.ID, feed.Title, fetchedAt); err != nil {
+		return 0, 0, err
+	}
+	return len(insert), total, tx.Commit(ctx)
 }
 
 const itemsSelectBase = `

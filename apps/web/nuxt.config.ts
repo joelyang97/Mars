@@ -16,5 +16,6 @@ export default defineNuxtConfig({
     //   - process.env.API_ORIGIN 只在构建期求值，构建完成后就固定了；
     //   - 运行期覆盖必须用 Nuxt 的惯例名 NUXT_API_ORIGIN（容器/进程环境变量）。
     apiOrigin: process.env.API_ORIGIN || 'http://127.0.0.1:8080',
+    trustedProxies: '',
   },
 })

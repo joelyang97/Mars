@@ -124,6 +124,15 @@ func TestLoadRejectsSecureFalseInProd(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsPlainCookieNameInProd(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("APP_ENV", "prod")
+	t.Setenv("COOKIE_NAME", "mars_sid")
+	if _, err := Load(); err == nil {
+		t.Fatal("生产环境应拒绝缺少 __Host- 前缀的 Cookie")
+	}
+}
+
 // 覆盖项在合法组合下仍然生效。
 func TestLoadAllowsSecureOverrideInDev(t *testing.T) {
 	clearEnv(t)

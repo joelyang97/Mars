@@ -103,9 +103,16 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 	// 反过来的话，一个攻击者横扫多个邮箱会先把同出口的 IP 配额打满，
 	// 同一 NAT 下的真人会被连带 429。账号维度只锁定被攻击的那个邮箱，
 	// 被它挡下的请求也就不再消耗 IP 配额。
-	if ok, wait := s.acctLim.Allow("acct:" + email); !ok {
+	ok, wait, refund := s.acctLim.Reserve("acct:" + email)
+	if !ok {
 		return LoginResult{}, tooMany(wait)
 	}
+	failedCredentials := false
+	defer func() {
+		if !failedCredentials {
+			refund()
+		}
+	}()
 	if ok, wait := s.ipLimit.Allow("ip:" + meta.IP); !ok {
 		return LoginResult{}, tooMany(wait)
 	}
@@ -113,6 +120,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 	user, err := s.repo.UserByEmail(ctx, email)
 	switch {
 	case errors.Is(err, ErrNotFound):
+		failedCredentials = true
 		// 账不存在也要真跑一次 argon2，否则响应时间就是账号枚举接口
 		authn.VerifyDummy(in.Password)
 		s.log.Warn("login failed", "reason", "unknown_user", "ip", meta.IP)
@@ -121,6 +129,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 		return LoginResult{}, errs.Internal(fmt.Errorf("查询用户: %w", err))
 	}
 	if user.Disabled {
+		failedCredentials = true
 		authn.VerifyDummy(in.Password)
 		s.log.Warn("login failed", "reason", "disabled", "user_id", user.ID, "ip", meta.IP)
 		return LoginResult{}, errInvalidCredentials
@@ -131,20 +140,16 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 		return LoginResult{}, errs.Internal(fmt.Errorf("校验密码: %w", err))
 	}
 	if !matched {
+		failedCredentials = true
 		s.log.Warn("login failed", "reason", "bad_password", "user_id", user.ID, "ip", meta.IP)
 		return LoginResult{}, errInvalidCredentials
 	}
-	// 账号维度只惩罚失败尝试；成功登录后立即回退该账号的配额，
-	// 避免正常用户反复登录把自己锁在 429 里。IP 维度仍按全部尝试计数，
-	// 用来防止并发打满 Argon2。
-	s.acctLim.Reset("acct:" + email)
-
 	// 参数升级：用户下次登录时顺手把旧哈希换成当前参数，不需要迁移脚本
+	var rehash string
 	if needsRehash {
-		if h, err := authn.HashPassword(in.Password); err == nil {
-			if err := s.repo.UpdatePasswordHash(ctx, user.ID, h); err != nil {
-				s.log.Warn("rehash failed", "user_id", user.ID, "err", err)
-			}
+		rehash, err = authn.HashPassword(in.Password)
+		if err != nil {
+			return LoginResult{}, errs.Internal(fmt.Errorf("升级密码哈希: %w", err))
 		}
 	}
 
@@ -155,9 +160,14 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 	now := time.Now()
 	idleExp := now.Add(s.idle)
 	absExp := now.Add(s.absolute)
-	if err := s.repo.CreateSession(ctx, hash, user.ID, idleExp, absExp, meta.IP, meta.UserAgent); err != nil {
+	user, err = s.repo.CreateSession(ctx, hash, user, rehash, idleExp, absExp, meta.IP, meta.UserAgent)
+	if errors.Is(err, ErrNotFound) {
+		return LoginResult{}, errInvalidCredentials
+	}
+	if err != nil {
 		return LoginResult{}, errs.Internal(fmt.Errorf("写入会话: %w", err))
 	}
+	s.acctLim.Reset("acct:" + email)
 
 	s.log.Info("login ok", "user_id", user.ID, "ip", meta.IP)
 	return LoginResult{

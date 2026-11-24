@@ -47,6 +47,7 @@ func TestDecodeJSONBranches(t *testing.T) {
 	}{
 		{"非 JSON Content-Type → 415", "text/plain", `{"name":"a"}`, http.StatusUnsupportedMediaType},
 		{"超 64KB → 413", "application/json", `{"name":"` + strings.Repeat("a", maxBodyBytes+16) + `"}`, http.StatusRequestEntityTooLarge},
+		{"对象后空白超 64KB → 413", "application/json", `{"name":"a"}` + strings.Repeat(" ", maxBodyBytes), http.StatusRequestEntityTooLarge},
 		{"非法 JSON → 400", "application/json", "{\"name\":", http.StatusBadRequest},
 		{"两个对象 → 400", "application/json", `{"name":"a"}{"name":"b"}`, http.StatusBadRequest},
 		{"未知字段 → 400", "application/json", `{"name":"a","extra":1}`, http.StatusBadRequest},

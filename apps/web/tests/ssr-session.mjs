@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { test } from 'node:test'
+import { setTimeout } from 'node:timers/promises'
+
+test('login and SSR preserve authentication and renewed cookies', async context => {
+  const renewedCookie = `mars_sid=fixture; HttpOnly; SameSite=Lax; Path=/; Expires=${new Date(Date.now() + 86400_000).toUTCString()}`
+  const user = { id: 'fixture', email: 'ssr@example.com', displayName: 'SSR', role: 'owner' }
+  const upstream = createServer((incoming, response) => {
+    response.setHeader('content-type', 'application/json')
+    if (incoming.url === '/api/auth/login') {
+      response.setHeader('set-cookie', renewedCookie)
+      response.end(JSON.stringify({ user }))
+      return
+    }
+    if (!incoming.headers.cookie?.includes('mars_sid=fixture')) {
+      response.statusCode = 401
+      response.end(JSON.stringify({ error: { code: 'unauthorized', message: '未登录' }, requestId: '' }))
+      return
+    }
+    response.setHeader('set-cookie', renewedCookie)
+    if (incoming.url === '/api/auth/me') {
+      response.end(JSON.stringify({ user }))
+    } else if (incoming.url.startsWith('/api/rss/items')) {
+      response.end(JSON.stringify({ items: [], total: 0 }))
+    } else if (incoming.url === '/api/world-clock/zones') {
+      response.end(JSON.stringify({ zones: [] }))
+    } else {
+      response.statusCode = 503
+      response.end(JSON.stringify({ error: { code: 'internal', message: 'fixture' }, requestId: '' }))
+    }
+  })
+  upstream.listen(0, '127.0.0.1')
+  await once(upstream, 'listening')
+  context.after(() => {
+    upstream.closeAllConnections()
+    return new Promise(resolve => upstream.close(resolve))
+  })
+  const portProbe = createServer()
+  portProbe.listen(0, '127.0.0.1')
+  await once(portProbe, 'listening')
+  const port = portProbe.address().port
+  await new Promise(resolve => portProbe.close(resolve))
+  let output = ''
+  const server = spawn(process.execPath, ['.output/server/index.mjs'], {
+    cwd: new URL('..', import.meta.url),
+    env: {
+      ...process.env,
+      NITRO_HOST: '127.0.0.1',
+      NITRO_PORT: String(port),
+      NUXT_API_ORIGIN: `http://127.0.0.1:${upstream.address().port}`,
+      NUXT_TRUSTED_PROXIES: '',
+    },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  server.stdout.on('data', chunk => { output += chunk })
+  server.stderr.on('data', chunk => { output += chunk })
+  context.after(async () => {
+    if (server.exitCode === null) {
+      server.kill()
+      await once(server, 'exit')
+    }
+  })
+  const origin = `http://127.0.0.1:${port}`
+  let ready = false
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (server.exitCode !== null) throw new Error(output)
+    try {
+      const response = await fetch(origin + '/login')
+      if (response.status >= 500) throw new Error('SSR server error')
+      if (response.status === 200) {
+        ready = true
+        break
+      }
+    } catch {
+      if (output.includes('[request error]')) throw new Error(output.slice(-4000))
+    }
+    await setTimeout(100)
+  }
+  assert.equal(ready, true, output)
+  const login = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin },
+    body: '{}',
+  })
+  assert.equal(login.status, 200)
+  assert.ok(login.headers.getSetCookie().includes(renewedCookie))
+  const home = await fetch(origin + '/', { headers: { cookie: 'mars_sid=fixture' }, redirect: 'manual' })
+  assert.equal(home.status, 200, output)
+  assert.ok(home.headers.getSetCookie().includes(renewedCookie), 'SSR 必须把续期 Cookie 送回浏览器')
+  assert.match(await home.text(), /ssr@example\.com/)
+})

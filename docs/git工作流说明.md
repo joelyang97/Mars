@@ -107,7 +107,7 @@ curl localhost:8080/healthz # {"status":"ok","version":"v0.1.0"}
 
 - 文件是仓库根目录的 [CHANGELOG.md](../CHANGELOG.md)，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 - 日常开发把条目写进 `## [Unreleased]`，按 `Added` / `Changed` / `Fixed` / `Removed` 分类。
-- **发布时**在 `release/*` 分支上把 `[Unreleased]` 改名为 `## [X.Y.Z] - YYYY-MM-DD`，与 tag 放在同一个提交里。
+- **发布时**在 `release/*` 分支上把 `[Unreleased]` 改名为 `## [X.Y.Z] - YYYY-MM-DD` 并提交；随后在包含该条目的 `main` 发布合并提交上打 tag。
 - 分类来源是提交类型：`feat → Added`、`fix → Fixed`、`refactor → Changed`、`perf → Changed`；`chore` / `test` / `docs` / `build` 一般不进 CHANGELOG。
 
 ## 首次落地说明

@@ -44,17 +44,12 @@ func (s *Service) Add(ctx context.Context, userID, raw string) (Zone, error) {
 		return Zone{}, err
 	}
 
-	count, err := s.repo.CountZones(ctx, userID)
-	if err != nil {
-		return Zone{}, errs.Internal(fmt.Errorf("统计世界时钟时区: %w", err))
-	}
-	if count >= maxZones {
-		return Zone{}, errs.New(errs.CodeConflict, http.StatusConflict,
-			fmt.Sprintf("最多添加 %d 个时区", maxZones))
-	}
-
 	zone := Zone{ID: uuid.NewString(), Timezone: timezone}
-	if err := s.repo.CreateZone(ctx, zone, userID); err != nil {
+	if err := s.repo.CreateZone(ctx, zone, userID, maxZones); err != nil {
+		if errors.Is(err, ErrLimit) {
+			return Zone{}, errs.New(errs.CodeConflict, http.StatusConflict,
+				fmt.Sprintf("最多添加 %d 个时区", maxZones))
+		}
 		if errors.Is(err, ErrDuplicate) {
 			return Zone{}, errs.New(errs.CodeConflict, http.StatusConflict, "该时区已添加")
 		}

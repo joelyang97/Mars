@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!--
-发布时把 [Unreleased] 改名为 "## [x.y.z] - YYYY-MM-DD"，与 git tag 放在同一个提交里。
+发布时把 [Unreleased] 改名为 "## [x.y.z] - YYYY-MM-DD"；在包含该条目的 main 发布合并提交上打 git tag。
 分类只保留用到的：Added / Changed / Fixed / Removed。
 -->
 
@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 全站切换为雾蓝主题：冷白底色、青蓝强调色、无衬线标题、无卡片阴影；`MARS` 字标保留衬线字体
 - 清理装饰性介绍文案、重复小标题和无内容占位模块；登录页改为单一登录卡片
 - 世界时钟移入主页，排在日历与 RSS 下方；旧 `/world-clock` 地址重定向到主页对应区块
+
+### Fixed
+
+- 改密与会话吊销原子提交，会话签发与 rehash 校验用户行中的当前哈希；IP 限流拒绝和内部错误退还本次账号预约
+- Nitro 按可信代理边界重建转发头、读取时限制 64 KiB 请求体，并使用 AbortSignal 执行上游截止时间；Go 同源校验比较完整来源
+- SSR 页面响应传递续期 Cookie，生产配置拒绝缺少 `__Host-` 前缀的会话名称
+- RSS 保留计划在写入前计算，重复刷新不再重插裁剪旧文或虚报新增；订阅源与世界时钟数量上限在事务内串行检查
+- RSS 允许完整三次重定向，JSON 尾部超过体积上限正确返回 413
+- 冒烟脚本改用唯一临时账号并关闭 RSS 轮询，真实经 Nitro 验证反代；补充隔离数据库、反代及 SSR 回归测试
+- 对齐 Node/Go 运行要求、409 契约与发布 tag 对应提交的说明
 
 ## [0.2.0] - 2026-11-22
 
