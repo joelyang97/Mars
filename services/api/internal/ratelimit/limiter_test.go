@@ -5,6 +5,31 @@ import (
 	"time"
 )
 
+func TestReservationRefundIsIsolated(t *testing.T) {
+	limiter := New(2, time.Minute)
+	_, _, refund := limiter.Reserve("account")
+	limiter.Allow("account")
+	refund()
+	refund()
+	if ok, _ := limiter.Allow("account"); !ok {
+		t.Fatal("退还后应恢复一个名额")
+	}
+	if ok, _ := limiter.Allow("account"); ok {
+		t.Fatal("退还不能清除其他尝试，且只能执行一次")
+	}
+}
+
+func TestOldReservationCannotRefundNewWindow(t *testing.T) {
+	limiter := New(1, time.Minute)
+	_, _, refund := limiter.Reserve("account")
+	limiter.Reset("account")
+	limiter.Allow("account")
+	refund()
+	if ok, _ := limiter.Allow("account"); ok {
+		t.Fatal("旧预约不能退还重建后的窗口")
+	}
+}
+
 func TestLimiterBlocksAfterLimit(t *testing.T) {
 	l := New(2, time.Minute)
 	for i := 0; i < 2; i++ {

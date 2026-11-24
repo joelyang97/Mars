@@ -31,6 +31,28 @@ func New(limit int, window time.Duration) *Limiter {
 
 // Allow 返回是否放行；被拒时同时返回建议的重试等待时间。
 func (l *Limiter) Allow(key string) (bool, time.Duration) {
+	_, ok, wait := l.take(key)
+	return ok, wait
+}
+
+func (l *Limiter) Reserve(key string) (bool, time.Duration, func()) {
+	reserved, ok, wait := l.take(key)
+	if !ok {
+		return false, wait, nil
+	}
+	var once sync.Once
+	return true, 0, func() {
+		once.Do(func() {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			if l.buckets[key] == reserved && reserved.count > 0 {
+				reserved.count--
+			}
+		})
+	}
+}
+
+func (l *Limiter) take(key string) (*bucket, bool, time.Duration) {
 	now := time.Now()
 
 	l.mu.Lock()
@@ -43,14 +65,15 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 
 	b, ok := l.buckets[key]
 	if !ok || now.Sub(b.start) >= l.window {
-		l.buckets[key] = &bucket{start: now, count: 1}
-		return true, 0
+		b = &bucket{start: now, count: 1}
+		l.buckets[key] = b
+		return b, true, 0
 	}
 	if b.count >= l.limit {
-		return false, b.start.Add(l.window).Sub(now)
+		return nil, false, b.start.Add(l.window).Sub(now)
 	}
 	b.count++
-	return true, 0
+	return b, true, 0
 }
 
 // Reset 清除一个 key 的窗口计数。登录成功时只回退账号维度，

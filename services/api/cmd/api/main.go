@@ -269,7 +269,8 @@ func runUserPasswd(args []string) error {
 	if err != nil {
 		return fmt.Errorf("计算密码哈希: %w", err)
 	}
-	if err := repo.UpdatePasswordHash(ctx, user.ID, hash); err != nil {
+	revoked, err := repo.ChangePassword(ctx, user.ID, hash, *keepSessions)
+	if err != nil {
 		return err
 	}
 	log.Info("password updated", "user_id", user.ID)
@@ -279,10 +280,6 @@ func runUserPasswd(args []string) error {
 	if *keepSessions {
 		fmt.Println("密码已更新；按 --keep-sessions 保留了现有会话。")
 		return nil
-	}
-	revoked, err := repo.DeleteUserSessions(ctx, user.ID)
-	if err != nil {
-		return fmt.Errorf("密码已更新，但吊销会话失败: %w", err)
 	}
 	log.Info("sessions revoked after password change", "user_id", user.ID, "revoked", revoked)
 	fmt.Printf("密码已更新；已强制下线该账号的 %d 个会话。需要保留时用 --keep-sessions。\n", revoked)

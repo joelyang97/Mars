@@ -15,11 +15,18 @@ func TestSameOriginOnly(t *testing.T) {
 		origin     string
 		host       string
 		forwarded  string
+		proto      string
+		untrusted  bool
 		wantStatus int
 	}{
 		{name: "无 Origin（curl/服务端调用）", origin: "", host: "127.0.0.1:8080", wantStatus: http.StatusNoContent},
 		{name: "直连同源", origin: "http://127.0.0.1:8080", host: "127.0.0.1:8080", wantStatus: http.StatusNoContent},
-		{name: "反代改写 Host，靠 X-Forwarded-Host 认回", origin: "http://localhost:3000", host: "127.0.0.1:8080", forwarded: "localhost:3000", wantStatus: http.StatusNoContent},
+		{name: "可信反代的完整来源", origin: "https://proxy.example", host: "127.0.0.1:8080", forwarded: "proxy.example", proto: "https", wantStatus: http.StatusNoContent},
+		{name: "不可信对端的转发头被拒", origin: "https://proxy.example", host: "127.0.0.1:8080", forwarded: "proxy.example", proto: "https", untrusted: true, wantStatus: http.StatusForbidden},
+		{name: "同主机不同协议被拒", origin: "https://127.0.0.1:8080", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
+		{name: "白名单不同协议被拒", origin: "http://site.example", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
+		{name: "白名单默认端口等价", origin: "https://site.example:443", host: "127.0.0.1:8080", wantStatus: http.StatusNoContent},
+		{name: "转发协议不同被拒", origin: "http://proxy.example", host: "127.0.0.1:8080", forwarded: "proxy.example", proto: "https", wantStatus: http.StatusForbidden},
 		{name: "白名单命中", origin: "https://site.example", host: "127.0.0.1:8080", wantStatus: http.StatusNoContent},
 		{name: "跨站被拒", origin: "http://evil.example", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
 		{name: "Origin 为 null 被拒", origin: "null", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
@@ -28,12 +35,17 @@ func TestSameOriginOnly(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := SameOriginOnly(allowlist)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := SameOriginOnly(allowlist, []string{"127.0.0.1"})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 
 			req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 			req.Host = tc.host
+			req.RemoteAddr = "127.0.0.1:1234"
+			if tc.untrusted {
+				req.RemoteAddr = "192.0.2.1:1234"
+			}
+			req.Header.Set("X-Forwarded-Proto", tc.proto)
 			if tc.origin != "" {
 				req.Header.Set("Origin", tc.origin)
 			}
@@ -52,7 +64,7 @@ func TestSameOriginOnly(t *testing.T) {
 }
 
 func TestSameOriginOnlySkipsSafeMethods(t *testing.T) {
-	handler := SameOriginOnly(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := SameOriginOnly(nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)

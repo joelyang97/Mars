@@ -41,12 +41,39 @@ func (r *Repo) UserByEmail(ctx context.Context, email string) (User, error) {
 	return u, err
 }
 
-func (r *Repo) CreateSession(ctx context.Context, tokenHash []byte, userID string, idleExp, absExp time.Time, ip, userAgent string) error {
+func (r *Repo) CreateSession(ctx context.Context, tokenHash []byte, verified User, rehash string, idleExp, absExp time.Time, ip, userAgent string) (User, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var current User
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, email, password_hash, display_name, role, disabled_at IS NOT NULL
+		FROM users WHERE id = $1::uuid FOR UPDATE`, verified.ID).
+		Scan(&current.ID, &current.Email, &current.PasswordHash, &current.DisplayName, &current.Role, &current.Disabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	if current.Disabled || current.PasswordHash != verified.PasswordHash {
+		return User{}, ErrNotFound
+	}
+	if rehash != "" {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1::uuid`, current.ID, rehash); err != nil {
+			return User{}, err
+		}
+	}
 	const q = `
 		INSERT INTO sessions (token_hash, user_id, idle_expires_at, absolute_expires_at, ip, user_agent)
 		VALUES ($1, $2::uuid, $3, $4, nullif($5, '')::inet, nullif($6, '')::text)`
-	_, err := r.pool.Exec(ctx, q, tokenHash, userID, idleExp, absExp, ip, userAgent)
-	return err
+	if _, err := tx.Exec(ctx, q, tokenHash, current.ID, idleExp, absExp, ip, userAgent); err != nil {
+		return User{}, err
+	}
+	return current, tx.Commit(ctx)
 }
 
 func (r *Repo) SessionUser(ctx context.Context, tokenHash []byte) (*authn.Principal, time.Time, error) {
@@ -89,9 +116,28 @@ func (r *Repo) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
-func (r *Repo) UpdatePasswordHash(ctx context.Context, userID, hash string) error {
-	_, err := r.pool.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1::uuid`, userID, hash)
-	return err
+func (r *Repo) ChangePassword(ctx context.Context, userID, hash string, keepSessions bool) (int, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1::uuid`, userID, hash)
+	if err != nil {
+		return 0, err
+	}
+	if tag.RowsAffected() == 0 {
+		return 0, ErrNotFound
+	}
+	revoked := 0
+	if !keepSessions {
+		tag, err = tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1::uuid`, userID)
+		if err != nil {
+			return 0, err
+		}
+		revoked = int(tag.RowsAffected())
+	}
+	return revoked, tx.Commit(ctx)
 }
 
 func (r *Repo) CreateUser(ctx context.Context, id, email, hash, displayName, role string) error {
@@ -100,16 +146,6 @@ func (r *Repo) CreateUser(ctx context.Context, id, email, hash, displayName, rol
 		VALUES ($1::uuid, $2, $3, $4, $5)`
 	_, err := r.pool.Exec(ctx, q, id, email, hash, displayName, role)
 	return err
-}
-
-// DeleteUserSessions 吊销该账号的全部会话。改密后必须调用：
-// 密码重置通常意味着「怀疑账号已被接管」，留着旧会话等于没改。
-func (r *Repo) DeleteUserSessions(ctx context.Context, userID string) (int, error) {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1::uuid`, userID)
-	if err != nil {
-		return 0, err
-	}
-	return int(tag.RowsAffected()), nil
 }
 
 // DeleteUser 会级联删掉该账号的所有会话（sessions.user_id ON DELETE CASCADE）。

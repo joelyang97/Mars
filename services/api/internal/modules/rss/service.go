@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -70,19 +71,12 @@ func (s *Service) CreateFeed(ctx context.Context, rawURL string) (Feed, error) {
 		return Feed{}, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
 	}
 
-	// 源数量直接决定 RefreshAll 的 Goroutine 数与出站连接数，先在这里封顶。
-	// CreateFeed 是低频人工动作，多一次 count 可以接受。
-	existing, err := s.repo.Feeds(ctx)
-	if err != nil {
-		return Feed{}, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
-	}
-	if len(existing) >= maxFeeds {
-		return Feed{}, errs.New(errs.CodeConflict, http.StatusConflict,
-			fmt.Sprintf("订阅源数量已达上限 %d", maxFeeds))
-	}
-
 	feed := Feed{ID: uuid.NewString(), URL: normalized}
-	if err := s.repo.CreateFeed(ctx, feed); err != nil {
+	if err := s.repo.CreateFeed(ctx, feed, maxFeeds); err != nil {
+		if errors.Is(err, ErrLimit) {
+			return Feed{}, errs.New(errs.CodeConflict, http.StatusConflict,
+				fmt.Sprintf("订阅源数量已达上限 %d", maxFeeds))
+		}
 		if errors.Is(err, ErrDuplicate) {
 			return Feed{}, errs.New(errs.CodeConflict, http.StatusConflict, "该订阅源已存在")
 		}
@@ -190,45 +184,63 @@ func (s *Service) refresh(ctx context.Context, feed Feed) (RefreshResult, error)
 		})
 	}
 
-	added, err := s.repo.InsertItems(ctx, items)
+	feed.Title = title
+	added, remaining, err := s.repo.SaveFetch(ctx, feed, items, now, itemKeepLimit)
 	if err != nil {
-		return RefreshResult{}, errs.Internal(fmt.Errorf("写入条目: %w", err))
-	}
-	remaining, err := s.trim(ctx, feed.ID)
-	if err != nil {
-		return RefreshResult{}, err
-	}
-	if err := s.repo.UpdateFeedFetch(ctx, feed.ID, title, now, ""); err != nil {
-		return RefreshResult{}, errs.Internal(fmt.Errorf("更新订阅源: %w", err))
+		return RefreshResult{}, errs.Internal(fmt.Errorf("保存抓取结果: %w", err))
 	}
 	return RefreshResult{FeedID: feed.ID, Added: added, Total: remaining}, nil
 }
 
-// trim 把该源的条目裁到 itemKeepLimit 条，返回裁剪后剩下的条数。
-func (s *Service) trim(ctx context.Context, feedID string) (int, error) {
-	ids, err := s.repo.ItemIDsByFeed(ctx, feedID)
-	if err != nil {
-		return 0, errs.Internal(fmt.Errorf("读取条目列表: %w", err))
-	}
-	drop := trimPlan(ids, itemKeepLimit)
-	if len(drop) == 0 {
-		return len(ids), nil
-	}
-	if _, err := s.repo.DeleteItems(ctx, drop); err != nil {
-		return 0, errs.Internal(fmt.Errorf("裁剪条目: %w", err))
-	}
-	return len(ids) - len(drop), nil
-}
-
-// trimPlan 是纯函数：ids 按展示顺序（新到旧）给出，保留前 keep 条，其余返回待删。
-func trimPlan(ids []string, keep int) []string {
+func retentionPlan(existing, incoming []Item, keep int) ([]Item, []string, int) {
 	if keep < 0 {
 		keep = 0
 	}
-	if len(ids) <= keep {
-		return nil
+	candidates := make([]Item, 0, len(incoming))
+	seen := make(map[string]bool, len(incoming))
+	for _, item := range incoming {
+		if !seen[item.GUID] {
+			seen[item.GUID] = true
+			candidates = append(candidates, item)
+		}
 	}
-	return ids[keep:]
+	sort.SliceStable(candidates, func(left, right int) bool {
+		return candidates[left].PublishedAt.After(candidates[right].PublishedAt)
+	})
+	candidates = candidates[:min(len(candidates), keep)]
+	known := make(map[string]bool, len(existing)+len(incoming))
+	stored := make(map[string]bool, len(existing))
+	combined := make([]Item, 0, len(existing)+len(incoming))
+	for _, item := range existing {
+		known[item.GUID] = true
+		stored[item.ID] = true
+		combined = append(combined, item)
+	}
+	for _, item := range candidates {
+		if !known[item.GUID] {
+			known[item.GUID] = true
+			combined = append(combined, item)
+		}
+	}
+	sort.SliceStable(combined, func(left, right int) bool {
+		return combined[left].PublishedAt.After(combined[right].PublishedAt)
+	})
+	total := min(len(combined), keep)
+	var insert []Item
+	retained := make(map[string]bool, total)
+	for _, item := range combined[:total] {
+		retained[item.ID] = true
+		if !stored[item.ID] {
+			insert = append(insert, item)
+		}
+	}
+	var drop []string
+	for _, item := range existing {
+		if !retained[item.ID] {
+			drop = append(drop, item.ID)
+		}
+	}
+	return insert, drop, total
 }
 
 func (s *Service) Items(ctx context.Context, limit int, feedID string) ([]Item, int, error) {

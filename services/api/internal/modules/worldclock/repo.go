@@ -11,6 +11,7 @@ import (
 var (
 	ErrNotFound  = errors.New("worldclock: 未找到")
 	ErrDuplicate = errors.New("worldclock: 已存在")
+	ErrLimit     = errors.New("worldclock: 数量上限")
 )
 
 type Zone struct {
@@ -46,22 +47,34 @@ func (r *Repo) Zones(ctx context.Context, userID string) ([]Zone, error) {
 	return zones, rows.Err()
 }
 
-func (r *Repo) CountZones(ctx context.Context, userID string) (int, error) {
+func (r *Repo) CreateZone(ctx context.Context, zone Zone, userID string, limit int) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "mars:worldclock:"+userID); err != nil {
+		return err
+	}
 	var count int
-	err := r.pool.QueryRow(ctx,
-		`SELECT count(*) FROM world_clock_zones WHERE user_id = $1::uuid`, userID).Scan(&count)
-	return count, err
-}
-
-func (r *Repo) CreateZone(ctx context.Context, zone Zone, userID string) error {
+	if err := tx.QueryRow(ctx,
+		`SELECT count(*) FROM world_clock_zones WHERE user_id = $1::uuid`, userID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= limit {
+		return ErrLimit
+	}
 	const q = `
 		INSERT INTO world_clock_zones (id, user_id, timezone)
 		VALUES ($1::uuid, $2::uuid, $3)`
-	_, err := r.pool.Exec(ctx, q, zone.ID, userID, zone.Timezone)
+	_, err = tx.Exec(ctx, q, zone.ID, userID, zone.Timezone)
 	if isUniqueViolation(err) {
 		return ErrDuplicate
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *Repo) DeleteZone(ctx context.Context, userID, id string) error {

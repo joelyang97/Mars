@@ -103,6 +103,9 @@ func Load() (Config, error) {
 	if v := os.Getenv("COOKIE_NAME"); v != "" {
 		c.CookieName = v
 	}
+	if prod && !strings.HasPrefix(c.CookieName, "__Host-") {
+		return Config{}, fmt.Errorf("APP_ENV=prod 时 COOKIE_NAME 必须带 __Host- 前缀")
+	}
 	secureExplicit := false
 	if v, ok := os.LookupEnv("COOKIE_SECURE"); ok {
 		b, err := strconv.ParseBool(v)

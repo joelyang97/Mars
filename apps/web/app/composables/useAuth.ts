@@ -30,7 +30,7 @@ export function useAuth() {
   // 只有 401 才代表“这个人没登录”。5xx 与网络错误原样抛出，
   // 否则后端挂掉会被伪装成未登录，用户永远搞不清是密码错了还是服务没起来。
   async function fetchMe(): Promise<AuthUser | null> {
-    const requestFetch = useRequestFetch()
+    const requestFetch = useSessionFetch()
     try {
       const res = await requestFetch<{ user: AuthUser }>('/api/auth/me')
       user.value = res.user
@@ -75,7 +75,7 @@ export function useAuth() {
  *   其它错误（5xx、网络）原样抛出，由调用方决定怎么降级。
  */
 export function useAuthorizedFetch() {
-  const requestFetch = useRequestFetch()
+  const requestFetch = useSessionFetch()
   const { user } = useAuth()
   const route = useRoute()
 
@@ -92,5 +92,31 @@ export function useAuthorizedFetch() {
       }
       throw error
     }
+  }
+}
+
+function useSessionFetch() {
+  const requestFetch = useRequestFetch()
+  const event = useRequestEvent()
+  type FetchOptions = Parameters<typeof requestFetch>[1]
+
+  return async function sessionFetch<T>(path: string, options?: FetchOptions): Promise<T> {
+    const hooks = options?.onResponse
+      ? Array.isArray(options.onResponse) ? options.onResponse : [options.onResponse]
+      : []
+    return requestFetch<T>(path, {
+      ...options,
+      onResponse: [
+        async ({ response }) => {
+          if (import.meta.server && event) {
+            const { appendResponseHeader } = await import('h3')
+            for (const cookie of response.headers.getSetCookie()) {
+              appendResponseHeader(event, 'set-cookie', cookie)
+            }
+          }
+        },
+        ...hooks,
+      ],
+    })
   }
 }

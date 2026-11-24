@@ -3,7 +3,11 @@
   "version": "0.2.0",
   "private": true,
   "packageManager": "pnpm@11.28.9",
+  "engines": {
+    "node": "^22.22.3 || ^24.15.0 || >=26.0.0"
+  },
   "scripts": {
+    "test:web": "pnpm --filter @mars/web test",
     "dev:web": "pnpm --filter @mars/web dev",
     "build:web": "pnpm --filter @mars/web build"
   }
