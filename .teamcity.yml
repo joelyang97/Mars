@@ -7,3 +7,5 @@ jobs:
       - type: script
         script-content: |-
           powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-ci.ps1
+secrets:
+  env.MARS_TEST_POSTGRES_URL: credentialsJSON:ba076ad0-5e41-4dd8-a31a-dbcc4c19ba61
