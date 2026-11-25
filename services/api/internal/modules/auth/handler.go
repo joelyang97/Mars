@@ -53,6 +53,8 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 即便本次请求刚好触发中间件续期，登出响应也只能下发清除 Cookie，避免双 Set-Cookie。
+	w.Header().Del("Set-Cookie")
 	authn.ClearSessionCookie(w, h.cookie)
 	w.WriteHeader(http.StatusNoContent)
 }

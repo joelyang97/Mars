@@ -118,8 +118,8 @@ func runServe() error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	// 轮询挂在同一个 ctx 上：进程收到信号时后台 goroutine 跟着退出
-	appHandler.StartBackground(ctx)
+	// 轮询与清理任务挂在同一个 ctx 上；退出时等它们全部返回后再关闭连接池。
+	waitBackground := appHandler.StartBackground(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -127,20 +127,23 @@ func runServe() error {
 		errCh <- srv.ListenAndServe()
 	}()
 
+	var serveErr error
 	select {
 	case err := <-errCh:
+		stop()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
+			serveErr = err
 		}
 	case <-ctx.Done():
 		log.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return err
+			serveErr = err
 		}
 	}
-	return nil
+	waitBackground()
+	return serveErr
 }
 
 func runMigrate() error {
@@ -183,10 +186,11 @@ func runUserCreate(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *email == "" {
+	trimmedEmail := strings.TrimSpace(*email)
+	if trimmedEmail == "" {
 		return errors.New("--email 必填")
 	}
-	if err := validateUserFlags(*email, *role); err != nil {
+	if err := validateUserFlags(trimmedEmail, *role); err != nil {
 		return err
 	}
 
@@ -215,14 +219,14 @@ func runUserCreate(args []string) error {
 	}
 	repo := auth.NewRepo(pool)
 	id := uuid.NewString()
-	if err := repo.CreateUser(ctx, id, *email, hash, *name, *role); err != nil {
+	if err := repo.CreateUser(ctx, id, trimmedEmail, hash, strings.TrimSpace(*name), *role); err != nil {
 		if isUniqueViolation(err) {
-			return fmt.Errorf("邮箱 %s 已存在", *email)
+			return fmt.Errorf("邮箱 %s 已存在", trimmedEmail)
 		}
 		return err
 	}
-	log.Info("user created", "user_id", id, "email", *email, "role", *role)
-	fmt.Printf("已创建账号: %s (id=%s)\n", *email, id)
+	log.Info("user created", "user_id", id, "email", trimmedEmail, "role", *role)
+	fmt.Printf("已创建账号: %s (id=%s)\n", trimmedEmail, id)
 	return nil
 }
 
@@ -234,13 +238,9 @@ func runUserPasswd(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *email == "" {
+	trimmedEmail := strings.TrimSpace(*email)
+	if trimmedEmail == "" {
 		return errors.New("--email 必填")
-	}
-
-	password, err := readNewPassword(*passwordStdin)
-	if err != nil {
-		return err
 	}
 
 	cfg, err := config.Load()
@@ -248,20 +248,25 @@ func runUserPasswd(args []string) error {
 		return err
 	}
 	log := loggerFor(cfg)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer lookupCancel()
 
-	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	pool, err := db.Open(lookupCtx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
 	repo := auth.NewRepo(pool)
-	user, err := repo.UserByEmail(ctx, *email)
+	user, err := repo.UserByEmail(lookupCtx, trimmedEmail)
 	if errors.Is(err, auth.ErrNotFound) {
-		return fmt.Errorf("邮箱 %s 不存在", *email)
+		return fmt.Errorf("邮箱 %s 不存在", trimmedEmail)
 	}
+	if err != nil {
+		return err
+	}
+
+	password, err := readNewPassword(*passwordStdin)
 	if err != nil {
 		return err
 	}
@@ -269,7 +274,9 @@ func runUserPasswd(args []string) error {
 	if err != nil {
 		return fmt.Errorf("计算密码哈希: %w", err)
 	}
-	revoked, err := repo.ChangePassword(ctx, user.ID, hash, *keepSessions)
+	updateCtx, updateCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer updateCancel()
+	revoked, err := repo.ChangePassword(updateCtx, user.ID, hash, *keepSessions)
 	if err != nil {
 		return err
 	}
@@ -293,7 +300,8 @@ func runUserDelete(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *email == "" {
+	trimmedEmail := strings.TrimSpace(*email)
+	if trimmedEmail == "" {
 		return errors.New("--email 必填")
 	}
 	if !*confirm {
@@ -315,9 +323,9 @@ func runUserDelete(args []string) error {
 	defer pool.Close()
 
 	repo := auth.NewRepo(pool)
-	user, err := repo.UserByEmail(ctx, *email)
+	user, err := repo.UserByEmail(ctx, trimmedEmail)
 	if errors.Is(err, auth.ErrNotFound) {
-		return fmt.Errorf("邮箱 %s 不存在", *email)
+		return fmt.Errorf("邮箱 %s 不存在", trimmedEmail)
 	}
 	if err != nil {
 		return err
@@ -325,13 +333,13 @@ func runUserDelete(args []string) error {
 	if err := repo.DeleteUser(ctx, user.ID); err != nil {
 		return err
 	}
-	log.Info("user deleted", "user_id", user.ID, "email", *email)
-	fmt.Printf("已删除账号 %s 及其全部会话\n", *email)
+	log.Info("user deleted", "user_id", user.ID, "email", trimmedEmail)
+	fmt.Printf("已删除账号 %s 及其全部会话\n", trimmedEmail)
 	return nil
 }
 
 func validateUserFlags(email, role string) error {
-	if !strings.Contains(email, "@") || strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") {
+	if strings.ContainsAny(email, " \t\r\n") || !strings.Contains(email, "@") || strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") {
 		return fmt.Errorf("邮箱格式不合法: %q", email)
 	}
 	if role != "owner" && role != "editor" {

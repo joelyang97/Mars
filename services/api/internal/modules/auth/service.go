@@ -69,20 +69,18 @@ func (l Limits) normalized() Limits {
 type Service struct {
 	repo     *Repo
 	log      *slog.Logger
-	cookie   authn.CookieConfig
 	idle     time.Duration
 	absolute time.Duration
 	ipLimit  *ratelimit.Limiter
 	acctLim  *ratelimit.Limiter
 }
 
-func NewService(repo *Repo, log *slog.Logger, cookie authn.CookieConfig, idle, absolute time.Duration, limits Limits) *Service {
+func NewService(repo *Repo, log *slog.Logger, idle, absolute time.Duration, limits Limits) *Service {
 	authn.WarmPasswordHashing()
 	limits = limits.normalized()
 	return &Service{
 		repo:     repo,
 		log:      log,
-		cookie:   cookie,
 		idle:     idle,
 		absolute: absolute,
 		ipLimit:  ratelimit.New(limits.IPLimit, limits.IPWindow),
@@ -190,7 +188,7 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 }
 
 // Authenticate 供中间件使用。只有剩余寿命不足一半时才写库续期，
-// 否则每个请求都会多一次 UPDATE。
+// 否则每个请求都会多一次 UPDATE；仅在实际续期成功时返回新的过期时间供中间件续发 Cookie。
 func (s *Service) Authenticate(ctx context.Context, tokenHash []byte) (*authn.Principal, time.Time, error) {
 	p, idleExp, err := s.repo.SessionUser(ctx, tokenHash)
 	if errors.Is(err, ErrNotFound) {
@@ -205,10 +203,15 @@ func (s *Service) Authenticate(ctx context.Context, tokenHash []byte) (*authn.Pr
 		if err != nil {
 			s.log.Warn("session touch failed", "user_id", p.UserID, "err", err)
 		} else {
-			idleExp = renewed
+			return p, renewed, nil
 		}
 	}
-	return p, idleExp, nil
+	return p, time.Time{}, nil
+}
+
+// CleanupExpiredSessions 清理已过期或已吊销的会话行，避免 sessions 表长期膨胀。
+func (s *Service) CleanupExpiredSessions(ctx context.Context) (int64, error) {
+	return s.repo.DeleteExpiredSessions(ctx)
 }
 
 func tooMany(wait time.Duration) error {

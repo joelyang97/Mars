@@ -45,6 +45,9 @@ func TestRequireOwner(t *testing.T) {
 				}
 			}
 			if c.wantStatus == http.StatusForbidden {
+				if cookie := rec.Header().Get("Set-Cookie"); cookie != "" {
+					t.Fatalf("403 拒绝时不应下发 Set-Cookie，实际 %q", cookie)
+				}
 				var body struct {
 					Error struct {
 						Code string `json:"code"`
@@ -58,5 +61,28 @@ func TestRequireOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRequireUserSkipsCookieWhenNotRenewed(t *testing.T) {
+	middleware := &SessionMiddleware{
+		Cfg: CookieConfig{Name: "sid"},
+		Auth: func(context.Context, []byte) (*Principal, time.Time, error) {
+			return &Principal{UserID: "u1", Role: "owner"}, time.Time{}, nil
+		},
+	}
+	handler := middleware.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: "sid", Value: "token"})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("期望 204，实际 %d", rec.Code)
+	}
+	if cookie := rec.Header().Get("Set-Cookie"); cookie != "" {
+		t.Fatalf("未续期时不应下发 Set-Cookie，实际 %q", cookie)
 	}
 }

@@ -55,8 +55,10 @@ var holidays = sync.OnceValue(func() holidayTable {
 	}
 	for day, kind := range f.Days {
 		t.days[day] = kind
-		if y, err := strconv.Atoi(day[:4]); err == nil {
-			t.years[y] = true
+		if len(day) >= 4 {
+			if y, err := strconv.Atoi(day[:4]); err == nil {
+				t.years[y] = true
+			}
 		}
 	}
 	return t
@@ -195,12 +197,13 @@ func (s *Service) CreateEvent(ctx context.Context, userID string, in EventInput)
 	if n := utf8.RuneCountInString(title); n < 1 || n > maxTitleRune {
 		return Event{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "标题长度必须在 1–100 个字符之间")
 	}
-	if utf8.RuneCountInString(in.Note) > maxNoteRune {
+	note := strings.TrimSpace(in.Note)
+	if utf8.RuneCountInString(note) > maxNoteRune {
 		return Event{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "备注不能超过 500 个字符")
 	}
 
 	// 主键由 Go 生成，不依赖 PG 的 gen_random_uuid()
-	e := Event{ID: uuid.NewString(), Date: date, Title: title, Note: in.Note}
+	e := Event{ID: uuid.NewString(), Date: date, Title: title, Note: note}
 	if err := s.repo.CreateEvent(ctx, e, userID); err != nil {
 		return Event{}, errs.Internal(fmt.Errorf("写入日程: %w", err))
 	}

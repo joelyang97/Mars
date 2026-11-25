@@ -127,6 +127,9 @@ func NewFetcher(timeout time.Duration) *Fetcher {
 			if len(via) > maxRedirects {
 				return errBlockedAddr
 			}
+			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+				return errBlockedAddr
+			}
 			// 跳转目标可能是字面量 IP，建连前先挡一次，覆盖面比拨号闸更早。
 			if err := f.checkHostAllowed(req.URL.Hostname()); err != nil {
 				return err
@@ -223,6 +226,10 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string) (ParsedFeed, error)
 
 	resp, err := f.client.Do(req)
 	if err != nil {
+		// 仅当调用方主动取消 ctx 时透传 context.Canceled，避免被误记为源站连接失败。
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return ParsedFeed{}, context.Canceled
+		}
 		// 被地址校验挡下与「连不上」对外是同一个常错，不给探测者区分内外网的机会。
 		if errors.Is(err, errBlockedAddr) {
 			return ParsedFeed{}, ErrFetchConnect
@@ -240,6 +247,12 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string) (ParsedFeed, error)
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return ParsedFeed{}, context.Canceled
+		}
+		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) {
+			return ParsedFeed{}, ErrFetchTimeout
+		}
 		return ParsedFeed{}, ErrFetchConnect
 	}
 	if len(body) > maxBodyBytes {
@@ -380,7 +393,15 @@ func fromAtom(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 }
 
 func boundLink(raw string) string {
-	return truncateRunes(strings.TrimSpace(raw), maxLinkRunes)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return ""
+	}
+	return truncateRunes(trimmed, maxLinkRunes)
 }
 
 // GUID 参与唯一索引，不能简单截断：超长输入用稳定哈希代替，

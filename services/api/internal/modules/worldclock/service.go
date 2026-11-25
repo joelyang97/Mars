@@ -82,8 +82,9 @@ func normalizeTimezone(raw string) (string, error) {
 	if !timezonePattern.MatchString(timezone) {
 		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "timezone 必须是合法的 IANA 时区名")
 	}
-	// Local 会随进程所在机器漂移，不适合作为用户持久化配置。
-	if timezone == "Local" {
+	// 仅放行 UTC/GMT 或带斜杠的 Area/Location 标准 IANA 时区，
+	// 挡掉 Local（随宿主机漂移）和 Factory/EST 等浏览器 Intl 可能不支持的特殊条目。
+	if timezone != "UTC" && timezone != "GMT" && !strings.Contains(timezone, "/") {
 		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "timezone 必须是合法的 IANA 时区名")
 	}
 	location, err := time.LoadLocation(timezone)

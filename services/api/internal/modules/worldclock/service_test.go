@@ -57,6 +57,8 @@ func TestNormalizeTimezoneRejectsInvalid(t *testing.T) {
 		{"空字符串", ""},
 		{"只有空白", "   "},
 		{"Local 依赖运行机器", "Local"},
+		{"浏览器可能不支持的特殊条目", "Factory"},
+		{"无区域前缀的缩写", "EST"},
 		{"不存在", "Mars/Olympus_Mons"},
 		{"相对路径", "../../etc/passwd"},
 		{"缺少时区数据库", "Asia"},
