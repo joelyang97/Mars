@@ -42,6 +42,12 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 
 Nuxt 直接对外时使用 socket 客户端地址、实际协议和 Host，覆盖客户端提交的转发头。若前面部署 Caddy 等反代，通过进程环境变量 `NUXT_TRUSTED_PROXIES` 列出其精确 IP（逗号分隔，默认空）；只有这些直接连接方的转发头会被采信。外层代理必须覆盖原始 Host/协议头并向 `X-Forwarded-For` 追加实际对端地址；多层代理的可信 IP 应全部列出。Go 的 `TRUSTED_PROXIES` 则配置直接连接 Go 的 Nitro 地址。两者分别约束两段连接，详见 [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)。
 
+## 部署
+
+Windows 本地按已发布 tag 构建 Go Linux 二进制和 Nuxt，经 SSH 部署到已有 HTTPS 代理后的 Ubuntu/systemd：见 [部署说明](docs/deployment.md)。先复制 `.env.deploy.example` 为被忽略的 `.env.deploy.local`，填写连接与生产配置，再运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy.ps1 -Tag vX.Y.Z`。脚本只迁移已有数据库，不创建数据库或账号。
+
+[TeamCity CI/CD](docs/teamcity.md) 提供分支验证和正式 tag 的手动发布入口。
+
 ## 账号管理
 
 没有注册端点，账号只能通过 CLI 创建：
