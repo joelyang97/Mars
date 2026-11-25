@@ -2,16 +2,10 @@ version: 1
 jobs:
   Verify:
     name: Verify Mars
-    runs-on:
-      self-hosted:
-        - requirement: starts-with
-          name: Windows
-          parameter: teamcity.agent.jvm.os.name
-          value: Windows
-        - requirement: equals
-          name: Mars CI agent
-          parameter: system.mars.agent.role
-          value: ci
+    runs-on: Windows-Small
     steps:
       - type: script
-        script-content: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-ci.ps1
+        script-content: |-
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-ci.ps1
+    parameters:
+      env.MARS_TEST_POSTGRES_URL: REDACTED
