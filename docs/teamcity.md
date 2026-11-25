@@ -9,7 +9,9 @@
 
 ## Windows Agent
 
-两类自托管 Agent 都需要 Git、Windows PowerShell 5.1、Go 1.25.1 或兼容版本，以及仓库 `package.json` 要求的 Node 和固定版本的 pnpm。TeamCity Agent 服务账号须能从 `PATH` 调用 `go.exe`、`node.exe` 和 `pnpm.cmd`。在各 Agent 的 `conf/buildAgent.properties` 设置以下属性后重启 Agent。
+Mars CI 使用 JetBrains 托管的 `Windows-Small`。`Set up Go, Node.js, and pnpm` 步骤从 `go.mod` 读取 Go 版本，安装 Node.js 24.15.0 和 `package.json` 指定的 pnpm。工具安装在 TeamCity 的构建临时目录，供同一作业的验证步骤使用。
+
+Mars Production 的两类自托管 Agent 都需要 Git、Windows PowerShell 5.1、Go 1.25.1 或兼容版本，以及仓库 `package.json` 要求的 Node 和固定版本的 pnpm。TeamCity Agent 服务账号须能从 `PATH` 调用 `go.exe`、`node.exe` 和 `pnpm.cmd`。在各 Agent 的 `conf/buildAgent.properties` 设置以下属性后重启 Agent。
 
 | Agent | 属性 | 用途 |
 | --- | --- | --- |
