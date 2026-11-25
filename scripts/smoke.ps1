@@ -86,16 +86,24 @@ for ($i = 0; $i -lt 20; $i++) {
     if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 250
 }
+$webBusy = Get-NetTCPConnection -LocalPort $webPort -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty OwningProcess -Unique
+foreach ($procId in $webBusy) {
+    $existingWeb = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if ($existingWeb) {
+        throw "前端端口 $webPort 被其他进程占用: pid=$procId $($existingWeb.ProcessName)；可用 `$env:SMOKE_WEB_PORT 换端口"
+    }
+}
 
 $outLog = Join-Path $binDir 'api.out.log'
 $errLog = Join-Path $binDir 'api.err.log'
 Remove-Item $outLog, $errLog -ErrorAction SilentlyContinue
 
 Write-Host '== serve =='
-$proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -PassThru -WindowStyle Hidden `
+$proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -PassThru -NoNewWindow `
     -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 $webProc = Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList '.output/server/index.mjs' `
-    -WorkingDirectory (Join-Path $root 'apps\web') -PassThru -WindowStyle Hidden `
+    -WorkingDirectory (Join-Path $root 'apps\web') -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $binDir 'web.out.log') -RedirectStandardError (Join-Path $binDir 'web.err.log')
 
 $results = New-Object System.Collections.ArrayList
@@ -189,7 +197,7 @@ finally {
     if ($webProc -and -not $webProc.HasExited) { Stop-Process -Id $webProc.Id -Force }
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Milliseconds 600 }
     if ($created) { Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes') }
-    Remove-Item -LiteralPath $cookieJar, (Join-Path $binDir 'req.json'), $respFile -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ''

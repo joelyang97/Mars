@@ -11,8 +11,11 @@ if (-not $goDirective) {
     throw "go.mod must pin an exact Go version"
 }
 $goVersion = $goDirective.Matches[0].Groups[1].Value
-$nodeVersion = "24.15.0"
 $package = Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json
+if ($package.engines.node -notmatch '\^(24\.[0-9]+\.[0-9]+)') {
+    throw "package.json engines.node must declare a Node 24.x baseline version"
+}
+$nodeVersion = $Matches[1]
 if ($package.packageManager -notmatch '^pnpm@[0-9]+\.[0-9]+\.[0-9]+$') {
     throw "package.json must pin an exact pnpm version"
 }
