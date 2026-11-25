@@ -12,19 +12,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-25
+
 ### Added
 
 - worldclock 模块与时区管理接口（`GET/POST /api/world-clock/zones`、`DELETE /api/world-clock/zones/{id}`），每个用户最多保存 12 个 IANA 时区，配套迁移 `0004_world_clock.sql`
-- 世界时钟页面：可添加/移除时区，每个时区显示模拟表盘与 `YYYY-MM-DD HH-mm-ss` 日期时间，逐秒更新；主页增加入口
+- 主页新增世界时钟，可添加或移除时区，每个时区显示模拟表盘与 `YYYY-MM-DD HH-mm-ss` 日期时间，逐秒更新
+- 新增 Ubuntu SSH 部署脚本，从正式标签构建应用、运行数据库迁移并检查服务健康
 
 ### Changed
 
 - 全站切换为雾蓝主题：冷白底色、青蓝强调色、无衬线标题、无卡片阴影；`MARS` 字标保留衬线字体
 - 清理装饰性介绍文案、重复小标题和无内容占位模块；登录页改为单一登录卡片
-- 世界时钟移入主页，排在日历与 RSS 下方；旧 `/world-clock` 地址重定向到主页对应区块
+- `/world-clock` 重定向到主页世界时钟区块，位于日历与 RSS 下方
 
 ### Fixed
 
+- 登录页在客户端加载完成前禁用提交，避免浏览器把登录字段放进 URL
 - 改密与会话吊销原子提交，会话签发与 rehash 校验用户行中的当前哈希；IP 限流拒绝和内部错误退还本次账号预约
 - Nitro 按可信代理边界重建转发头、读取时限制 64 KiB 请求体，并使用 AbortSignal 执行上游截止时间；Go 同源校验比较完整来源
 - SSR 页面响应传递续期 Cookie，生产配置拒绝缺少 `__Host-` 前缀的会话名称

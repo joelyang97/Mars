@@ -137,9 +137,9 @@ go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/mo
 构建时注入版本，使其在运行时可见：
 
 ```bash
-go build -ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=v0.2.0" -o bin/api ./services/api/cmd/api
-./bin/api version             # v0.2.0
-curl localhost:8080/healthz   # {"status":"ok","version":"v0.2.0"}
+go build -ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=v0.3.0" -o bin/api ./services/api/cmd/api
+./bin/api version             # v0.3.0
+curl localhost:8080/healthz   # {"status":"ok","version":"v0.3.0"}
 ```
 
 未注入时显示 `dev`。前端版本在 `apps/web/package.json` 的 `version` 字段，发布时与 tag 一起改。
@@ -157,4 +157,4 @@ curl localhost:8080/healthz   # {"status":"ok","version":"v0.2.0"}
 1. 维护：前端在普通终端跑通 `/login` → 登录 → 首页 SSR，确认无闪烁。
 2. 自动化：把冒烟脚本里的断言迁到 Go 集成测试 + Playwright。
 3. 下一个能力仍照“复制一条切片”的方式加：迁移 + repo/service/handler/routes + 组装点注册 + 前端页面。
-4. 发版：`v0.2.0` 已发布；下一次从 `dev` 拉出 `release/x.y.z`，按既定流程合并并打 tag。
+4. 发版：从 `dev` 拉出 `release/x.y.z`，按既定流程合并并打 tag。

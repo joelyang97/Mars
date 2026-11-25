@@ -81,6 +81,11 @@ test('login and SSR preserve authentication and renewed cookies', async context 
     await setTimeout(100)
   }
   assert.equal(ready, true, output)
+  const loginPage = await fetch(origin + '/login')
+  const loginHTML = await loginPage.text()
+  assert.match(loginHTML, /<form\b[^>]*\bmethod="post"/)
+  assert.match(loginHTML, /<button\b[^>]*\btype="submit"[^>]*\bdisabled(?:\s|>)/)
+
   const login = await fetch(origin + '/api/auth/login', {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin },

@@ -8,6 +8,11 @@ const email = ref('')
 const password = ref('')
 const submitError = ref('')
 const submitting = ref(false)
+const canSubmit = ref(false)
+
+onMounted(() => {
+  canSubmit.value = true
+})
 
 // 回跳目标由 utils/safeRedirect.ts 的 safeRedirectTarget 统一清洗（Nuxt 自动导入）：
 // 只接受站内相对路径，挡掉 ?redirect=//evil.example 这类开放重定向。
@@ -63,7 +68,7 @@ async function submit() {
           <h2 id="login-title">欢迎回来。</h2>
         </header>
 
-        <form class="form" @submit.prevent="submit">
+        <form class="form" method="post" @submit.prevent="submit">
           <label class="field">
             <span class="field-label">
               <span>邮箱</span>
@@ -98,7 +103,7 @@ async function submit() {
 
           <p v-if="submitError" class="error" role="alert">{{ submitError }}</p>
 
-          <button class="submit" type="submit" :disabled="submitting">
+          <button class="submit" type="submit" :disabled="!canSubmit || submitting">
             <span>{{ submitting ? '正在验证…' : '进入 Mars' }}</span>
             <span class="submit-arrow" aria-hidden="true">↗</span>
           </button>
