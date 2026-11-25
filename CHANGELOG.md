@@ -12,16 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-25
+
 ### Added
 
 - worldclock 模块与时区管理接口（`GET/POST /api/world-clock/zones`、`DELETE /api/world-clock/zones/{id}`），每个用户最多保存 12 个 IANA 时区，配套迁移 `0004_world_clock.sql`
-- 世界时钟页面：可添加/移除时区，每个时区显示模拟表盘与 `YYYY-MM-DD HH-mm-ss` 日期时间，逐秒更新；主页增加入口
+- 主页新增世界时钟，可添加或移除时区，每个时区显示模拟表盘与 `YYYY-MM-DD HH-mm-ss` 日期时间，逐秒更新
+- 新增 Ubuntu SSH 部署脚本，从正式标签构建应用、运行数据库迁移并检查服务健康
 
 ### Changed
 
 - 全站切换为雾蓝主题：冷白底色、青蓝强调色、无衬线标题、无卡片阴影；`MARS` 字标保留衬线字体
 - 清理装饰性介绍文案、重复小标题和无内容占位模块；登录页改为单一登录卡片
-- 世界时钟移入主页，排在日历与 RSS 下方；旧 `/world-clock` 地址重定向到主页对应区块
+- `/world-clock` 重定向到主页世界时钟区块，位于日历与 RSS 下方
 
 ### Fixed
 

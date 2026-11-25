@@ -9,7 +9,9 @@
 
 ## Windows Agent
 
-两类自托管 Agent 都需要 Git、Windows PowerShell 5.1、Go 1.25.1 或兼容版本，以及仓库 `package.json` 要求的 Node 和固定版本的 pnpm。TeamCity Agent 服务账号须能从 `PATH` 调用 `go.exe`、`node.exe` 和 `pnpm.cmd`。在各 Agent 的 `conf/buildAgent.properties` 设置以下属性后重启 Agent。
+Mars CI 使用 JetBrains 托管的 `Windows-Small`。`Set up Go, Node.js, and pnpm` 步骤从 `go.mod` 读取 Go 版本，安装 Node.js 24.15.0 和 `package.json` 指定的 pnpm。工具安装在 TeamCity 的构建临时目录，供同一作业的验证步骤使用。
+
+Mars Production 的两类自托管 Agent 都需要 Git、Windows PowerShell 5.1、Go 1.25.1 或兼容版本，以及仓库 `package.json` 要求的 Node 和固定版本的 pnpm。TeamCity Agent 服务账号须能从 `PATH` 调用 `go.exe`、`node.exe` 和 `pnpm.cmd`。在各 Agent 的 `conf/buildAgent.properties` 设置以下属性后重启 Agent。
 
 | Agent | 属性 | 用途 |
 | --- | --- | --- |
@@ -31,7 +33,9 @@
 
 导入 `.teamcity.yml`。在 **Auto-Run Pipeline → On New Changes** 打开 Branches 并选择这些分支及默认分支 `dev`。仓库跟踪和自动触发开关由 TeamCity 界面管理。[TeamCity Pipeline 设置](https://www.jetbrains.com/help/teamcity/pipeline-settings.html)
 
-需要运行数据库集成测试时，在受信 CI 环境中以 Password 类型设置 `env.MARS_TEST_POSTGRES_URL`，使用专用测试库。日常 CI 的 SSR 测试使用本地模拟上游。真实数据库和 API 的端到端冒烟可用仓库 `scripts/smoke.ps1` 单独执行。
+需要运行数据库集成测试时，在 TeamCity 的 `Verify` 作业参数中添加名为 `env.MARS_TEST_POSTGRES_URL` 的 Password 参数，填入专用测试库的连接串。TeamCity 通过环境变量 `MARS_TEST_POSTGRES_URL` 将值传给测试进程。连接串明文只填到 TeamCity 的密码字段。未配置该参数时，Go 会跳过数据库集成测试，其余 CI 检查正常运行。[TeamCity 参数说明](https://www.jetbrains.com/help/teamcity/configuring-build-parameters.html)
+
+CI 的 SSR 测试使用本地模拟上游。真实数据库和 API 的端到端冒烟可用仓库 `scripts/smoke.ps1` 单独执行。
 
 ## 配置和运行生产发布
 

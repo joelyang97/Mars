@@ -2,16 +2,17 @@ version: 1
 jobs:
   Verify:
     name: Verify Mars
-    runs-on:
-      self-hosted:
-        - requirement: starts-with
-          name: Windows
-          parameter: teamcity.agent.jvm.os.name
-          value: Windows
-        - requirement: equals
-          name: Mars CI agent
-          parameter: system.mars.agent.role
-          value: ci
+    runs-on: Windows-Small
+    parameters:
+      env.MARS_CI_TOOLCHAIN_DIR: '%system.teamcity.build.tempDir%\mars-toolchain'
     steps:
       - type: script
-        script-content: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-ci.ps1
+        name: Set up Go, Node.js, and pnpm
+        script-content: |-
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-setup.ps1
+      - type: script
+        name: Build and test Mars
+        script-content: |-
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-ci.ps1
+secrets:
+  env.MARS_TEST_POSTGRES_URL: credentialsJSON:ba076ad0-5e41-4dd8-a31a-dbcc4c19ba61
