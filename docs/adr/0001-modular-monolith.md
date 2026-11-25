@@ -2,7 +2,7 @@
 
 - 状态：接受
 - 日期：2026-11-18
-- 最近修订：2026-11-21（补记 RSS 切片、平台包扁平布局与出站抓取限制）
+- 最近修订：2026-11-25（补记 `worldclock` 切片、平台包清单、自定义反代实现与过期会话清理）
 - 安全边界与并发细则由 [ADR 0002](0002-proxy-and-session-boundaries.md) 补充。
 
 ## 背景
@@ -15,7 +15,7 @@
 
 ### 1. 模块化单体，而不是分层架构
 
-按能力垂直切分：`internal/modules/<cap>/` 自带 handler / service / repo / routes，模块拥有自己的表。现有切片：`auth`、`calendar`、`rss`。
+按能力垂直切分：`internal/modules/<cap>/` 自带 handler / service / repo / routes，模块拥有自己的表。现有切片：`auth`、`calendar`、`rss`、`worldclock`。
 
 依赖方向单向：`app → modules → 平台包`。
 
@@ -23,7 +23,7 @@
 
 - 模块之间只通过 service 调用，禁止跨模块查询（跨模块 JOIN / 跨模块 SQL 一律禁止）。**跨模块外键允许**——外键是 schema 层的完整性约束，不是查询；SQL 边界 = 模块边界，但表之间的引用关系仍需数据库保证。
 - 默认同步调用，不引入事件总线（个人站几乎没有真异步需求）。
-- 平台能力（config/logger/db/httpx/errs/authn/ratelimit）**以 `services/api/internal/` 下的顶层平级包存在**，只定义接口，由模块实现。
+- 平台能力（`config` / `logger` / `db` / `httpx` / `errs` / `authn` / `ratelimit` / `buildinfo`，以及仅用于测试的 `testdb`）**以 `services/api/internal/` 下的顶层平级包存在**，只定义接口，由模块实现。
 - `migrations` 是嵌入式的数据层根包，视作平台能力的一部分，**不构成破坏依赖方向**：它不 import 任何业务包，`db` 与它之间也不是业务耦合，两者都由 `app` 组合。
 
 **为什么不建 `internal/platform/` 聚合目录**：曾考虑把上述平台包收进一个 `platform/` 目录，以获得“一眼看清能力面”的外观。否决理由——单向依赖已经由 import 路径本身保证（模块 import 顶层包、顶层包不 import `modules`），聚合目录并不能额外强制任何东西；反过来它会引入一次无收益的路径搬迁（所有 import 全改），且与“包放顶层”的 Go 惯例相悖。扁平包已满足全部约束，属于 YAGNI。
@@ -38,11 +38,11 @@ Nuxt 只负责渲染与交互；所有持久化经 Go。
 
 ### 4. 同源部署：Nitro 反代 `/api/**`
 
-浏览器只与 Nuxt 同域通信，`server/routes/api/[...path].js` 用 `proxyRequest` 转发到 Go。
+浏览器只与 Nuxt 同域通信，`apps/web/server/routes/api/[...path].js` 通过 `server/utils/apiProxy.js`（`proxyApiRequest` + `h3` `sendProxy`）转发到 Go。
 
 收益：无需 CORS、无需处理 Cookie Domain、CSRF 退化为 `SameSite=Lax` + `Origin` 校验。
 
-代价：多一跳反代（本机回环，可忽略）；SSR 取数必须用 `useRequestFetch()` 才能带上 Cookie；反代必须显式把浏览器原始 `Host` 写进 `X-Forwarded-Host`（否则 Go 的 `SameOriginOnly` 判 403）；同步型接口（如全量刷新）需要在反代侧给超时预算，当前为 300s，Go 侧对全量刷新单独放宽到 4 分钟。
+代价：多一跳反代（本机回环，可忽略）；SSR 取数必须用 `useRequestFetch()` 经 `useSessionFetch` 包装以携带并转发 Cookie；反代按直接对端信任边界重建转发头、限制 64 KiB 请求体并在客户端断连或超 300s 时取消上游请求（详见 [ADR 0002](0002-proxy-and-session-boundaries.md)）；Go 侧对全量刷新单独放宽写超时到 4 分钟。
 
 ### 5. 会话用数据库 token，而不是 JWT
 
@@ -62,7 +62,7 @@ RSS 抓取器接受用户提交的任意 URL，等价于把服务端当作 SSRF 
 
 - 新增功能的标准动作是“复制一条切片”，重复但可控；重复的成本由模板与评审消化。
 - 将来要拆服务时，模块边界就是服务边界，因为跨模块查询已被禁止（外键仍会跨表，拆库时需一并处理）。
-- **单实例假设**：限流（`ratelimit` 内存实现）与 RSS 轮询（进程内 goroutine）都假定只有一个后端进程在跑；横向扩展时需要先替换为共享存储（Redis），否则每个实例各算一份配额、各自轮询一遍。接口位置已隔离（`Allow(key) (bool, time.Duration)`）。
+- **单实例假设**：限流（`ratelimit` 内存实现）、RSS 轮询与过期会话定时清理（`internal/app/app.go` 内的进程级后台 goroutine）都假定只有一个后端进程在跑；横向扩展时需要先替换为共享存储（如 Redis）或分布式调度，否则每个实例各算一份配额、各自轮询。限流接口位置已隔离（`Allow(key) (bool, time.Duration)`）。
 - **RSS 的数据保留是定量的，不是定时的**：`rss_items` 每个源只保留最近 50 条，抓取时裁剪；没有任何按时间的保留期或归档。全量刷新的并发抓取上限 8，订阅源数量上限 200——这两个上限是“单轮最坏耗时 × 连接数”的可估算上界，改动时保持可估算。
 - **出站抓取需要地址拦截**：SSRF 防护是本项目的必要不变量，不是可选项。它同时意味着只在内网可达的订阅源无法使用，这是刻意的取舍。
 - 副作用：每个模块会有少量样板代码（routes/dto 注册），这是刻意接受的成本。
