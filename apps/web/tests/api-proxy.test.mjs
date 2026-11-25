@@ -57,11 +57,17 @@ test('trusted proxy chain selects the nearest untrusted client', async context =
 
 test('rejects a declared oversized body with the API error envelope', async context => {
   const origin = await fixture(context)
-  const response = await fetch(origin + '/echo', { method: 'POST', body: 'a'.repeat(65537) })
+  const response = await fetch(origin + '/echo', {
+    method: 'POST',
+    headers: { 'x-request-id': 'bad id with spaces' },
+    body: 'a'.repeat(65537),
+  })
   assert.equal(response.status, 413)
   const body = await response.json()
   assert.equal(body.error.code, 'validation_failed')
   assert.equal(body.requestId, response.headers.get('x-request-id'))
+  assert.notEqual(body.requestId, 'bad id with spaces')
+  assert.match(body.requestId, /^[A-Za-z0-9._-]{1,64}$/)
 })
 
 test('counts chunked bytes and accepts exactly 64 KiB', async context => {

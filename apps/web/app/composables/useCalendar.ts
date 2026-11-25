@@ -31,38 +31,14 @@ export interface CalendarEventInput {
   note: string
 }
 
-// code 取自 services/api/internal/errs/errs.go 的 8 个常量，是稳定契约；
-// message 只用于展示、不参与控制流，缺失时退回本地文案。
-const ERROR_MESSAGES: Record<string, string> = {
-  validation_failed: '参数不合法',
-  invalid_credentials: '邮箱或密码错误',
-  unauthorized: '登录已过期，请重新登录',
-  forbidden: '没有权限执行该操作',
-  not_found: '事件不存在，可能已被删除',
-  conflict: '操作冲突，请刷新后重试',
-  too_many_requests: '操作太频繁，请稍后再试',
-  internal: '服务异常，请稍后重试',
-}
-
-interface ApiError {
-  code: string
-  message: string
-}
-
-function apiError(error: unknown): ApiError {
-  const data = (error as { data?: { error?: { code?: unknown; message?: unknown } } }).data
-  return {
-    code: typeof data?.error?.code === 'string' ? data.error.code : '',
-    message: typeof data?.error?.message === 'string' ? data.error.message : '',
-  }
-}
+const MIN_YEAR = 2000
+const MAX_YEAR = 2100
 
 export function calendarErrorMessage(error: unknown, fallback: string): string {
-  const { code, message } = apiError(error)
-  if (!code) return fallback
-  // 参数类错误后端 message 已经写明哪一项不合法，直接展示给用户
-  if (code === 'validation_failed' && message) return message
-  return ERROR_MESSAGES[code] ?? fallback
+  return formatApiErrorMessage(error, fallback, {
+    passthroughCodes: ['validation_failed'],
+    overrides: { not_found: '事件不存在，可能已被删除' },
+  })
 }
 
 function monthKey(year: number, month: number): string {
@@ -76,7 +52,10 @@ function parseMonthKey(key: string): { year: number; month: number } {
 
 function shiftMonth(year: number, month: number, delta: number): { year: number; month: number } {
   const index = year * 12 + (month - 1) + delta
-  return { year: Math.floor(index / 12), month: (index % 12) + 1 }
+  const minIndex = MIN_YEAR * 12
+  const maxIndex = MAX_YEAR * 12 + 11
+  const clamped = Math.min(maxIndex, Math.max(minIndex, index))
+  return { year: Math.floor(clamped / 12), month: (clamped % 12) + 1 }
 }
 
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
@@ -139,16 +118,22 @@ export async function useCalendar() {
 
   async function navigate(delta: number): Promise<void> {
     const next = shiftMonth(view.value.year, view.value.month, delta)
-    anchor.value = monthKey(next.year, next.month)
-    await reload()
+    const nextKey = monthKey(next.year, next.month)
+    // 响应式 key 变更会自动触发 useAsyncData 重新拉取，避免重复请求。
+    if (nextKey === anchor.value) return
+    anchor.value = nextKey
   }
 
   async function goToday(): Promise<void> {
     const today = month.value?.today ?? ''
     // 服务端给的 today 形如 2026-11-21，前 7 位正好是月份锚点
     const fallback = shanghaiMonth()
-    anchor.value = today ? today.slice(0, 7) : monthKey(fallback.year, fallback.month)
-    await reload()
+    const targetKey = today ? today.slice(0, 7) : monthKey(fallback.year, fallback.month)
+    if (targetKey === anchor.value) {
+      await reload()
+      return
+    }
+    anchor.value = targetKey
   }
 
   // 写接口只由用户点击触发；统一走 authorizedFetch，会话过期时也会回到登录页。

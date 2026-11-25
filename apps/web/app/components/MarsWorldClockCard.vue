@@ -101,10 +101,7 @@ const ariaLabel = computed<string>(() => {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--paper-raised);
-  box-shadow: var(--shadow-soft);
-  transition:
-    border-color 160ms ease,
-    box-shadow 160ms ease;
+  transition: border-color 160ms ease;
 }
 
 .card-head {
