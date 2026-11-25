@@ -21,6 +21,6 @@ export default defineNuxtRouteMiddleware(async (to) => {
 
   if (await ensureUser()) return
 
-  // 401（确认未登录）与网络/5xx 都会落到这里，兜底提示交给登录页的错误条。
+  // 只有 401（确认未登录）会落到这里；5xx 与网络错误已在 fetchMe 向上抛出。
   return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
 })

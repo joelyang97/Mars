@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RssItem } from '~/composables/useRss'
-import { formatRelativeTime } from '~/composables/useRss'
+import { formatRelativeTime, useRelativeNow } from '~/composables/useRss'
 
 const props = defineProps<{
   items: RssItem[]
@@ -9,11 +9,7 @@ const props = defineProps<{
 }>()
 
 const hasItems = computed<boolean>(() => props.items.length > 0)
-
-// 外链只放行 http/https：feed 的 link 来自第三方内容，不能直接塞进 href
-function isSafeExternalLink(link: string): boolean {
-  return /^https?:\/\//i.test(link)
-}
+const now = useRelativeNow()
 </script>
 
 <template>
@@ -49,7 +45,7 @@ function isSafeExternalLink(link: string): boolean {
           <p class="meta">
             <span class="feed">{{ item.feedTitle }}</span>
             <span class="dot">·</span>
-            <span>{{ formatRelativeTime(item.publishedAt) }}</span>
+            <span>{{ formatRelativeTime(item.publishedAt, now) }}</span>
           </p>
         </div>
       </li>
@@ -66,7 +62,6 @@ function isSafeExternalLink(link: string): boolean {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--paper-raised);
-  box-shadow: var(--shadow-soft);
 }
 
 .head {

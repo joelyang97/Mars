@@ -1,10 +1,16 @@
 package httpx
 
 import (
+	"bytes"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/joelabx/mars/services/api/internal/errs"
 )
 
 func TestSameOriginOnly(t *testing.T) {
@@ -27,6 +33,7 @@ func TestSameOriginOnly(t *testing.T) {
 		{name: "白名单不同协议被拒", origin: "http://site.example", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
 		{name: "白名单默认端口等价", origin: "https://site.example:443", host: "127.0.0.1:8080", wantStatus: http.StatusNoContent},
 		{name: "转发协议不同被拒", origin: "http://proxy.example", host: "127.0.0.1:8080", forwarded: "proxy.example", proto: "https", wantStatus: http.StatusForbidden},
+		{name: "存在转发头时拒绝后端内部 Host 来源", origin: "http://127.0.0.1:8080", host: "127.0.0.1:8080", forwarded: "proxy.example", proto: "https", wantStatus: http.StatusForbidden},
 		{name: "白名单命中", origin: "https://site.example", host: "127.0.0.1:8080", wantStatus: http.StatusNoContent},
 		{name: "跨站被拒", origin: "http://evil.example", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
 		{name: "Origin 为 null 被拒", origin: "null", host: "127.0.0.1:8080", wantStatus: http.StatusForbidden},
@@ -107,5 +114,68 @@ func TestStatusRecorderSupportsWriteDeadline(t *testing.T) {
 	}
 	if !base.deadlineSet {
 		t.Fatal("statusRecorder 没有把 SetWriteDeadline 透到底层")
+	}
+}
+
+func TestRequestIDRejectsUnsafeHeader(t *testing.T) {
+	cases := []struct {
+		name     string
+		incoming string
+		wantKept bool
+	}{
+		{"合法值保留", "req-abc_123.4", true},
+		{"含换行丢弃", "bad\nid", false},
+		{"含空格丢弃", "bad id", false},
+		{"超长丢弃", strings.Repeat("a", maxRequestIDLen+1), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got string
+			handler := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got = RequestIDFrom(r.Context())
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			req.Header.Set("X-Request-Id", tc.incoming)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if tc.wantKept && got != tc.incoming {
+				t.Fatalf("期望保留 %q，实际 %q", tc.incoming, got)
+			}
+			if !tc.wantKept && (got == tc.incoming || !isValidRequestID(got)) {
+				t.Fatalf("非法 requestId 应重新生成，实际 %q", got)
+			}
+		})
+	}
+}
+
+func TestWriteErrorLogsInternalCauseAndRecoverLogsStack(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+
+	h := RequestID(AccessLog(log)(Recover(log)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/panic" {
+			panic("boom")
+		}
+		WriteError(w, r, errs.Internal(errors.New("db connection dropped")))
+	}))))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/err", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("期望 500，实际 %d", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "db connection dropped") {
+		t.Fatalf("500 错误应记录底层原因，日志为: %s", buf.String())
+	}
+
+	buf.Reset()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("期望 500，实际 %d", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "stack=") || !strings.Contains(buf.String(), "boom") {
+		t.Fatalf("panic 恢复日志应包含调用栈，日志为: %s", buf.String())
 	}
 }

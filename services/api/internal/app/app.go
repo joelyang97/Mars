@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,10 +21,12 @@ import (
 	"github.com/joelabx/mars/services/api/internal/modules/worldclock"
 )
 
+const sessionCleanupInterval = time.Hour
+
 // App 把 HTTP 处理器与后台任务一起交出去，组装点仍然只有这一个文件。
 type App struct {
 	Handler         http.Handler
-	StartBackground func(ctx context.Context)
+	StartBackground func(ctx context.Context) func()
 }
 
 // New 是唯一的组装点：中间件顺序、模块注册、依赖注入都在这一个文件里。
@@ -41,7 +45,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	if cfg.LoginAccountLimit > 0 {
 		limits.AccountLimit = cfg.LoginAccountLimit
 	}
-	authSvc := auth.NewService(authRepo, log, cookie, cfg.SessionIdle, cfg.SessionAbsolute, limits)
+	authSvc := auth.NewService(authRepo, log, cfg.SessionIdle, cfg.SessionAbsolute, limits)
 	authHandler := auth.NewHandler(authSvc, cookie)
 	session := &authn.SessionMiddleware{Cfg: cookie, Auth: authSvc.Authenticate}
 
@@ -90,8 +94,44 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	poller := rss.NewPoller(rssSvc, log, cfg.RSSPollInterval)
 	return &App{
 		Handler: h,
-		StartBackground: func(ctx context.Context) {
-			go poller.Run(ctx)
+		StartBackground: func(ctx context.Context) func() {
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				poller.Run(ctx)
+			}()
+			go func() {
+				defer wg.Done()
+				runSessionCleanup(ctx, authSvc, log, sessionCleanupInterval)
+			}()
+			return wg.Wait
 		},
+	}
+}
+
+func runSessionCleanup(ctx context.Context, authSvc *auth.Service, log *slog.Logger, interval time.Duration) {
+	cleanup := func() {
+		deleted, err := authSvc.CleanupExpiredSessions(ctx)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				log.Warn("session cleanup failed", "err", err)
+			}
+			return
+		}
+		if deleted > 0 {
+			log.Info("expired sessions cleaned", "deleted", deleted)
+		}
+	}
+	cleanup()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			cleanup()
+		}
 	}
 }

@@ -86,3 +86,32 @@ func TestLimiterReset(t *testing.T) {
 		t.Fatal("Reset 后应重新放行")
 	}
 }
+
+func TestReservationRefundDeletesEmptyBucket(t *testing.T) {
+	l := New(5, time.Minute)
+	ok, _, refund := l.Reserve("random-email@example.com")
+	if !ok {
+		t.Fatal("首次预约应放行")
+	}
+	refund()
+	if got := len(l.buckets); got != 0 {
+		t.Fatalf("退还归零后应清理空桶，实际残留 %d 个", got)
+	}
+}
+
+func TestLimiterCapsBucketCount(t *testing.T) {
+	l := New(5, time.Minute)
+	l.maxBuckets = 2
+	if ok, _ := l.Allow("k1"); !ok {
+		t.Fatal("k1 应放行")
+	}
+	if ok, _ := l.Allow("k2"); !ok {
+		t.Fatal("k2 应放行")
+	}
+	if ok, wait := l.Allow("k3"); ok || wait <= 0 {
+		t.Fatalf("桶满时应拒绝新 key 并返回等待时间，实际 ok=%v wait=%v", ok, wait)
+	}
+	if ok, _ := l.Allow("k1"); !ok {
+		t.Fatal("已有 key 在配额内仍应正常工作")
+	}
+}

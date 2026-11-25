@@ -20,7 +20,6 @@
   --font-mono: "SFMono-Regular", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --radius-sm: 9px;
   --radius-md: 16px;
-  --shadow-soft: none;
   --max-width: 1240px;
 }
 
@@ -97,61 +96,6 @@ a {
   letter-spacing: 0.16em;
   line-height: 1.4;
   text-transform: uppercase;
-}
-
-.mars-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper-raised);
-  box-shadow: var(--shadow-soft);
-}
-
-.mars-button,
-.mars-button-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55rem;
-  min-height: 38px;
-  padding: 0.55rem 0.95rem;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink);
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-decoration: none;
-  cursor: pointer;
-  transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    color 160ms ease,
-    transform 160ms ease;
-}
-
-.mars-button:hover:not(:disabled) {
-  border-color: var(--ink);
-  transform: translateY(-1px);
-}
-
-.mars-button-primary {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--paper-raised);
-}
-
-.mars-button-primary:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--accent);
-  transform: translateY(-1px);
-}
-
-.mars-button:disabled,
-.mars-button-primary:disabled {
-  opacity: 0.5;
-  cursor: default;
-  transform: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
