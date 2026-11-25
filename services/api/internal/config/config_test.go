@@ -51,6 +51,7 @@ func TestLoadRejectsInvalidDurations(t *testing.T) {
 		{"负数 RSS 轮询间隔", "RSS_POLL_INTERVAL", "-30m"},
 		{"非法 RSS 超时", "RSS_FETCH_TIMEOUT", "8seconds"},
 		{"零 RSS 超时", "RSS_FETCH_TIMEOUT", "0"},
+		{"超大 RSS 超时", "RSS_FETCH_TIMEOUT", "5m"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

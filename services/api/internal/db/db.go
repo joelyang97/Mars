@@ -42,6 +42,7 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 }
 
 // Migrate 用内嵌的 SQL 文件做迁移，二进制自带 schema，不需要额外交付文件。
+// 使用独立的 goose.Provider 避免修改包级全局状态，支持并发隔离测试。
 func Migrate(ctx context.Context, databaseURL string, log *slog.Logger) error {
 	sqlDB, err := sql.Open("pgx", databaseURL)
 	if err != nil {
@@ -49,12 +50,16 @@ func Migrate(ctx context.Context, databaseURL string, log *slog.Logger) error {
 	}
 	defer sqlDB.Close()
 
-	goose.SetBaseFS(migrations.FS)
-	goose.SetLogger(gooseLogger{log: log})
-	if err := goose.SetDialect("postgres"); err != nil {
-		return err
+	provider, err := goose.NewProvider(
+		goose.DialectPostgres,
+		sqlDB,
+		migrations.FS,
+		goose.WithLogger(gooseLogger{log: log}),
+	)
+	if err != nil {
+		return fmt.Errorf("初始化迁移器: %w", err)
 	}
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("执行迁移: %w", err)
 	}
 	return nil
