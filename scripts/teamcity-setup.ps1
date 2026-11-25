@@ -17,12 +17,14 @@ if ($package.packageManager -notmatch '^pnpm@[0-9]+\.[0-9]+\.[0-9]+$') {
     throw "package.json must pin an exact pnpm version"
 }
 
+$windowsTar = Join-Path $env:SystemRoot "System32\tar.exe"
+
 function Install-Archive([string]$Name, [string]$Uri) {
     $destination = Join-Path $toolchain $Name
     $archive = Join-Path $toolchain "$Name.zip"
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
     Invoke-WebRequest -Uri $Uri -UseBasicParsing -OutFile $archive
-    & tar.exe -xf $archive -C $destination --strip-components 1
+    & $windowsTar -xf $archive -C $destination --strip-components 1
     if ($LASTEXITCODE -ne 0) {
         throw "Could not extract $archive"
     }
