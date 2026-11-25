@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 登录页在客户端加载完成前禁用提交，避免浏览器把登录字段放进 URL
 - 改密与会话吊销原子提交，会话签发与 rehash 校验用户行中的当前哈希；IP 限流拒绝和内部错误退还本次账号预约
 - Nitro 按可信代理边界重建转发头、读取时限制 64 KiB 请求体，并使用 AbortSignal 执行上游截止时间；Go 同源校验比较完整来源
 - SSR 页面响应传递续期 Cookie，生产配置拒绝缺少 `__Host-` 前缀的会话名称
