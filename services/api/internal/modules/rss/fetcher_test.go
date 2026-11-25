@@ -349,6 +349,25 @@ func TestFetcherRefusesTooManyRedirects(t *testing.T) {
 	}
 }
 
+func TestFetcherAllowsExactlyThreeRedirects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/":
+			http.Redirect(w, request, "/one", http.StatusFound)
+		case "/one":
+			http.Redirect(w, request, "/two", http.StatusFound)
+		case "/two":
+			http.Redirect(w, request, "/feed", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte(rssSample))
+		}
+	}))
+	defer srv.Close()
+	if _, err := NewFetcherForTest(2*time.Second, true).Fetch(t.Context(), srv.URL); err != nil {
+		t.Fatalf("三次跳转应成功: %v", err)
+	}
+}
+
 func TestParseFeedBoundsItemsAndFields(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title>`)

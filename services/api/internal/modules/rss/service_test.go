@@ -3,6 +3,7 @@ package rss
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -59,35 +60,46 @@ func TestNormalizeFeedURLTooLong(t *testing.T) {
 	}
 }
 
-func TestTrimPlan(t *testing.T) {
-	makeIDs := func(n int) []string {
-		ids := make([]string, n)
-		for i := range ids {
-			ids[i] = "id-" + string(rune('a'+i%26)) + "-" + time.Duration(i).String()
+func TestRetentionPlan(t *testing.T) {
+	incoming := make([]Item, 60)
+	for index := range incoming {
+		incoming[index] = Item{
+			ID: fmt.Sprintf("new-%d", index), GUID: fmt.Sprintf("guid-%d", index),
+			PublishedAt: time.Unix(int64(100-index), 0),
 		}
-		return ids
 	}
-
+	existing := append([]Item(nil), incoming[:50]...)
+	for index := range existing {
+		existing[index].ID = fmt.Sprintf("stored-%d", index)
+	}
+	newer := Item{ID: "newest", GUID: "newest", PublishedAt: time.Unix(101, 0)}
+	undated := append([]Item(nil), incoming...)
+	for index := range undated {
+		undated[index].PublishedAt = time.Unix(102, 0)
+	}
 	cases := []struct {
-		name     string
-		ids      []string
-		keep     int
-		wantDrop int
+		name       string
+		existing   []Item
+		incoming   []Item
+		keep       int
+		wantInsert int
+		wantDrop   int
+		wantTotal  int
 	}{
-		{"不足上限不删", makeIDs(itemKeepLimit - 1), itemKeepLimit, 0},
-		{"正好上限不删", makeIDs(itemKeepLimit), itemKeepLimit, 0},
-		{"超出上限删多余", makeIDs(itemKeepLimit + 7), itemKeepLimit, 7},
-		{"保留 0 全删", makeIDs(3), 0, 3},
+		{"首次仅写入保留范围", nil, incoming, 50, 50, 0, 50},
+		{"重复刷新不重插旧条目", existing, incoming, 50, 0, 0, 50},
+		{"缺少日期的源保持原有条目", existing, undated, 50, 0, 0, 50},
+		{"仅返回旧文章也不重插", existing, incoming[50:], 50, 0, 0, 50},
+		{"新文章替换最旧文章", existing, append([]Item{newer}, incoming...), 50, 1, 1, 50},
+		{"源内重复 GUID 只写一次", nil, []Item{newer, newer}, 50, 1, 0, 1},
+		{"保留零条", existing, incoming, 0, 0, 50, 0},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := trimPlan(c.ids, c.keep)
-			if len(got) != c.wantDrop {
-				t.Fatalf("期望删 %d 条，实际 %d", c.wantDrop, len(got))
-			}
-			// 被删的一定是最旧的那几条（ids 已按新到旧排序）
-			if len(got) > 0 && got[0] != c.ids[len(c.ids)-len(got)] {
-				t.Fatalf("删除的不是最旧的一条: %q", got[0])
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			insert, drop, total := retentionPlan(test.existing, test.incoming, test.keep)
+			if len(insert) != test.wantInsert || len(drop) != test.wantDrop || total != test.wantTotal {
+				t.Fatalf("insert/drop/total = %d/%d/%d，期望 %d/%d/%d",
+					len(insert), len(drop), total, test.wantInsert, test.wantDrop, test.wantTotal)
 			}
 		})
 	}

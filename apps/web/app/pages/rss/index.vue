@@ -42,7 +42,6 @@ function isSafeExternalLink(link: string): boolean {
         <div class="identity">
           <span class="brand">MARS</span>
           <span class="topbar-rule" aria-hidden="true"></span>
-          <span class="mars-kicker">Reading index</span>
         </div>
         <nav class="actions" aria-label="页面导航">
           <NuxtLink class="btn" to="/">主页 ↗</NuxtLink>
@@ -51,11 +50,7 @@ function isSafeExternalLink(link: string): boolean {
       </header>
 
       <section class="hero">
-        <p class="mars-kicker">02 / Reading</p>
-        <div class="hero-row">
-          <h1>订阅</h1>
-          <p class="lede">最近 50 条，按发布时间倒序。<br>把值得留下的阅读，摊在一张桌面上。</p>
-        </div>
+        <h1>订阅</h1>
       </section>
 
       <section class="content">
@@ -133,7 +128,7 @@ function isSafeExternalLink(link: string): boolean {
 }
 
 .brand {
-  font-family: var(--font-display);
+  font-family: var(--font-brand);
   font-size: 1.52rem;
   letter-spacing: 0.2em;
   line-height: 1;
@@ -171,14 +166,6 @@ function isSafeExternalLink(link: string): boolean {
   padding: clamp(3.5rem, 8vh, 6.5rem) 0 clamp(2.5rem, 5vh, 4rem);
 }
 
-.hero-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 30rem);
-  gap: clamp(2rem, 5vw, 5rem);
-  align-items: end;
-  margin-top: 1rem;
-}
-
 .hero h1 {
   margin: 0;
   font-family: var(--font-display);
@@ -186,13 +173,6 @@ function isSafeExternalLink(link: string): boolean {
   font-weight: 400;
   letter-spacing: -0.065em;
   line-height: 0.9;
-}
-
-.lede {
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 0.9rem;
-  line-height: 1.8;
 }
 
 .content {
@@ -277,7 +257,7 @@ select:focus {
 
 .row:hover {
   padding-inline: 0.6rem;
-  background: rgba(250, 247, 240, 0.58);
+  background: rgba(255, 255, 255, 0.66);
 }
 
 .row-index {
@@ -409,11 +389,6 @@ a.title:hover {
 }
 
 @media (max-width: 760px) {
-  .hero-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1.5rem;
-  }
-
   .row {
     grid-template-columns: 1.8rem minmax(0, 1fr);
   }

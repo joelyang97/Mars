@@ -12,6 +12,13 @@ $env:GOMODCACHE = Join-Path $root '.cache\go-mod'
 $env:GOTOOLCHAIN = 'local'
 # 冒烟要发多次登录请求，放宽 IP 维度；账号维度保持默认，用来验证 429
 $env:LOGIN_IP_LIMIT = '100'
+$env:APP_ENV = 'dev'
+$env:COOKIE_NAME = 'mars_sid'
+$env:COOKIE_SECURE = 'false'
+$env:RSS_POLL_INTERVAL = '0'
+$env:ALLOWED_ORIGINS = 'http://smoke-allowlist.invalid'
+$env:TRUSTED_PROXIES = '127.0.0.1,::1'
+$env:NUXT_TRUSTED_PROXIES = ''
 if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn,direct' }
 
 # Windows PowerShell 5.1 会把原生命令写到 stderr 的内容包成 ErrorRecord；只要发生重定向
@@ -24,30 +31,41 @@ function Invoke-NativeQuiet {
     try { & $FilePath @Arguments 2>&1 | Out-Null } finally { $ErrorActionPreference = $previous }
 }
 
-$binDir = Join-Path $root '.cache\bin'
+$runID = [guid]::NewGuid().ToString('N')
+$binDir = Join-Path $root ".cache\smoke-$runID"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $exe = Join-Path $binDir 'api.exe'
 # 默认 8080；已被其他程序占用时可用 $env:SMOKE_PORT 换一个
 $port = if ($env:SMOKE_PORT) { [int]$env:SMOKE_PORT } else { 8080 }
 $env:APP_ADDR = ":$port"
 $base = "http://127.0.0.1:$port"
-$respFile = Join-Path $root '.cache\resp.json'
-$cookieJar = Join-Path $root '.cache\cookies.txt'
+$respFile = Join-Path $binDir 'resp.json'
+$cookieJar = Join-Path $binDir 'cookies.txt'
 Remove-Item $respFile, $cookieJar -ErrorAction SilentlyContinue
 
 Write-Host '== build =='
 go build -o $exe ./services/api/cmd/api
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+& pnpm.cmd build:web
+if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
 
 $alphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 $password = -join (1..24 | ForEach-Object { $alphabet[(Get-Random -Maximum $alphabet.Length)] })
-$email = 'dev@mars.local'
+$email = "smoke-$runID@mars.local"
+$created = $false
+$proc = $null
+$webProc = $null
+$webPort = if ($env:SMOKE_WEB_PORT) { [int]$env:SMOKE_WEB_PORT } else { 3001 }
+$webBase = "http://127.0.0.1:$webPort"
+$env:NUXT_API_ORIGIN = $base
+$env:NITRO_HOST = '127.0.0.1'
+$env:NITRO_PORT = "$webPort"
 
+try {
 Write-Host '== user-create =='
-# 上一次异常退出可能留下同名账号，先清掉，保证脚本可重复执行
-Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes')
 $password | & $exe user-create --email $email --name 'Dev Test' --password-stdin
 if ($LASTEXITCODE -ne 0) { throw 'user-create failed' }
+$created = $true
 
 Write-Host '== 清理旧实例 =='
 # 端口被上一轮遗留的实例占用时，新进程会绑定失败，请求会打到旧二进制上，
@@ -69,25 +87,28 @@ for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Milliseconds 250
 }
 
-$outLog = Join-Path $root '.cache\api.out.log'
-$errLog = Join-Path $root '.cache\api.err.log'
+$outLog = Join-Path $binDir 'api.out.log'
+$errLog = Join-Path $binDir 'api.err.log'
 Remove-Item $outLog, $errLog -ErrorAction SilentlyContinue
 
 Write-Host '== serve =='
-$proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -PassThru `
+$proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+$webProc = Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList '.output/server/index.mjs' `
+    -WorkingDirectory (Join-Path $root 'apps\web') -PassThru -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $binDir 'web.out.log') -RedirectStandardError (Join-Path $binDir 'web.err.log')
 
 $results = New-Object System.Collections.ArrayList
 function Check([string]$name, $ok, $detail = '') {
     if ($ok) { [void]$results.Add("PASS  $name") } else { [void]$results.Add("FAIL  $name  ($detail)") }
 }
 function Invoke-Curl {
-    param([string]$Method, [string]$Path, [string]$Body, [string[]]$Headers, [switch]$Jar)
+    param([string]$Method, [string]$Path, [string]$Body, [string[]]$Headers, [switch]$Jar, [string]$BaseURL = $base)
     Remove-Item $respFile -ErrorAction SilentlyContinue
-    $a = @('-s', '-o', $respFile, '-w', '%{http_code}', '-X', $Method, "$base$Path")
+    $a = @('-s', '--max-time', '10', '-o', $respFile, '-w', '%{http_code}', '-X', $Method, "$BaseURL$Path")
     if ($Body) {
         # PS 5.1 传参会吞掉内嵌双引号，所以 body 一律走文件
-        $reqFile = Join-Path $root '.cache\req.json'
+        $reqFile = Join-Path $binDir 'req.json'
         [System.IO.File]::WriteAllText($reqFile, $Body, (New-Object System.Text.UTF8Encoding($false)))
         $a += @('-H', 'Content-Type: application/json', '--data-binary', "@$reqFile")
     }
@@ -100,7 +121,6 @@ function Invoke-Curl {
 }
 function Json-Body([string]$e, [string]$p) { "{`"email`":`"$e`",`"password`":`"$p`"}" }
 
-try {
     $ready = $false
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Milliseconds 250
@@ -108,6 +128,13 @@ try {
         if ($h.Status -eq 200) { $ready = $true; break }
     }
     if (-not $ready) { throw "server not ready; stderr: $(Get-Content $errLog -Raw -ErrorAction SilentlyContinue)" }
+    $webReady = $false
+    for ($index = 0; $index -lt 60; $index++) {
+        $response = Invoke-Curl -Method GET -Path '/api/auth/me' -BaseURL $webBase
+        if ($response.Status -eq 401) { $webReady = $true; break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $webReady) { throw 'frontend proxy not ready' }
 
     $r = Invoke-Curl -Method GET -Path '/api/auth/me'
     Check '未登录 /me 返回 401' ($r.Status -eq 401) $r.Status
@@ -133,11 +160,9 @@ try {
     Check '/me 返回正确邮箱' ($r.Body -match [regex]::Escape($email)) $r.Body
     Check '/me 不泄露 password_hash' (-not ($r.Body -match 'password')) $r.Body
 
-    # 反代会把 Host 改写成 127.0.0.1:8080，而浏览器 Origin 仍是用户地址栏的源；
-    # Go 靠 X-Forwarded-Host 认回同源，否则登录会被 403。
     $r = Invoke-Curl -Method POST -Path '/api/auth/login' -Body (Json-Body $email $password) `
-        -Headers @('Origin: http://localhost:3000', 'X-Forwarded-Host: localhost:3000')
-    Check '反代改写 Host 后同源写请求仍放行' ($r.Status -eq 200) "$($r.Status) $($r.Body)"
+        -BaseURL $webBase -Headers @("Origin: $webBase")
+    Check '经 Nitro 反代的同源写请求放行' ($r.Status -eq 200) "$($r.Status) $($r.Body)"
 
     $r = Invoke-Curl -Method POST -Path '/api/auth/login' -Body (Json-Body $email $password) -Headers @('Origin: http://evil.example')
     Check '跨站 Origin 被拒 403' ($r.Status -eq 403) $r.Status
@@ -161,8 +186,10 @@ try {
     Check '服务日志不含会话明文' ($sid -and (-not $logs.Contains($sid)))
 }
 finally {
+    if ($webProc -and -not $webProc.HasExited) { Stop-Process -Id $webProc.Id -Force }
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Milliseconds 600 }
-    Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes')
+    if ($created) { Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes') }
+    Remove-Item -LiteralPath $cookieJar, (Join-Path $binDir 'req.json'), $respFile -ErrorAction SilentlyContinue
 }
 
 Write-Host ''

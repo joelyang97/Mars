@@ -76,6 +76,9 @@ hotfix 不改版本号规划：PATCH 直接 +1。
 - 冲突在**源分支**上解决，不要在 `main` 上解冲突——`main` 上出现冲突解决提交，说明流程走错了。
 - 要撤销一次发布：`git revert -m 1 <merge-commit>`，不要 `reset` 已发布的 `main`。
 
+## 删除策略
+- **feature 分支清理**：`feature/*` 合并进 `dev` 后，必须立即删除对应的 feature 分支；若已推送远端，同时删除远端同名分支。
+
 ## 版本号
 
 遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)，但需要先定义“对外接口”是什么——对一个站点而言不是代码 API，而是：
@@ -104,7 +107,7 @@ curl localhost:8080/healthz # {"status":"ok","version":"v0.1.0"}
 
 - 文件是仓库根目录的 [CHANGELOG.md](../CHANGELOG.md)，格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 - 日常开发把条目写进 `## [Unreleased]`，按 `Added` / `Changed` / `Fixed` / `Removed` 分类。
-- **发布时**在 `release/*` 分支上把 `[Unreleased]` 改名为 `## [X.Y.Z] - YYYY-MM-DD`，与 tag 放在同一个提交里。
+- **发布时**在 `release/*` 分支上把 `[Unreleased]` 改名为 `## [X.Y.Z] - YYYY-MM-DD` 并提交；随后在包含该条目的 `main` 发布合并提交上打 tag。
 - 分类来源是提交类型：`feat → Added`、`fix → Fixed`、`refactor → Changed`、`perf → Changed`；`chore` / `test` / `docs` / `build` 一般不进 CHANGELOG。
 
 ## 首次落地说明

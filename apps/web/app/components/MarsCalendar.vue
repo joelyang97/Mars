@@ -149,11 +149,7 @@ async function toToday(): Promise<void> {
   <section class="card">
     <header class="head">
       <div class="title-block">
-        <p class="mars-kicker">01 / Calendar</p>
-        <div class="title-line">
-          <h2>日历</h2>
-          <p class="sub">农历 · 节气 · 节假日</p>
-        </div>
+        <h2>日历</h2>
       </div>
       <div class="nav">
         <button type="button" class="icon" aria-label="上一月" @click="shift(-1)">‹</button>
@@ -285,17 +281,6 @@ async function toToday(): Promise<void> {
   flex-wrap: wrap;
 }
 
-.mars-kicker {
-  margin-bottom: 0.35rem;
-}
-
-.title-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.8rem;
-  flex-wrap: wrap;
-}
-
 h2 {
   margin: 0;
   font-family: var(--font-display);
@@ -303,12 +288,6 @@ h2 {
   font-weight: 400;
   letter-spacing: -0.035em;
   line-height: 1;
-}
-
-.sub {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.66rem;
 }
 
 .nav {
@@ -432,7 +411,7 @@ h2 {
 }
 
 .day:hover {
-  background: #f6eee5;
+  background: #f8fbfc;
 }
 
 .day.is-out {
@@ -441,7 +420,7 @@ h2 {
 }
 
 .day.is-weekend .num {
-  color: #b05a47;
+  color: #6a8793;
 }
 
 .day.is-today {
@@ -494,14 +473,14 @@ h2 {
 }
 
 .mark.holiday {
-  border: 1px solid #e2b3a7;
+  border: 1px solid #b9d6de;
   background: var(--accent-soft);
   color: var(--accent-deep);
 }
 
 .mark.workday {
-  border: 1px solid #b9d5c5;
-  background: #e2efe7;
+  border: 1px solid #bddacb;
+  background: #e7f3ec;
   color: var(--success);
 }
 
@@ -615,7 +594,7 @@ h2 {
 }
 
 .badge.workday {
-  background: #e2efe7;
+  background: #e7f3ec;
   color: var(--success);
 }
 
@@ -704,7 +683,7 @@ h2 {
 }
 
 .form input::placeholder {
-  color: #a69b8d;
+  color: #8a99a1;
 }
 
 .form input:focus {

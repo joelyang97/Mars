@@ -16,6 +16,7 @@ import (
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
 	"github.com/joelabx/mars/services/api/internal/modules/calendar"
 	"github.com/joelabx/mars/services/api/internal/modules/rss"
+	"github.com/joelabx/mars/services/api/internal/modules/worldclock"
 )
 
 // App 把 HTTP 处理器与后台任务一起交出去，组装点仍然只有这一个文件。
@@ -53,6 +54,10 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	rssSvc := rss.NewService(rssRepo, rssFetcher, log)
 	rssHandler := rss.NewHandler(rssSvc)
 
+	worldClockRepo := worldclock.NewRepo(pool)
+	worldClockSvc := worldclock.NewService(worldClockRepo)
+	worldClockHandler := worldclock.NewHandler(worldClockSvc)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": buildinfo.Version})
@@ -70,12 +75,13 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	authHandler.Register(mux, session.RequireUser)
 	calendarHandler.Register(mux, session.RequireUser)
 	rssHandler.Register(mux, session.RequireUser, session.RequireOwner)
+	worldClockHandler.Register(mux, session.RequireUser)
 
 	// 包裹顺序与执行顺序相反：最后包的 RequestID 最先执行。
 	// 执行顺序 = RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux，
 	// 这样 panic 被 Recover 兜住后仍会落在 AccessLog 之内，访问日志不会漏掉 500。
 	var h http.Handler = mux
-	h = httpx.SameOriginOnly(cfg.AllowedOrigins)(h)
+	h = httpx.SameOriginOnly(cfg.AllowedOrigins, cfg.TrustedProxies)(h)
 	h = httpx.Recover(log)(h)
 	h = httpx.AccessLog(log)(h)
 	h = httpx.RealIP(cfg.TrustedProxies)(h)

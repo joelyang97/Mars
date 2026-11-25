@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-个人站点，功能未知、按“切片”逐个长出来。当前有三条切片：**登录（不含注册）**、**日历**、**RSS 订阅**。
+个人站点，功能未知、按“切片”逐个长出来。当前有四条切片：**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**。
 
 - 前端：Nuxt 4 + TypeScript（`apps/web`）
 - 后端：Go（`services/api`），唯一数据入口
@@ -34,7 +34,7 @@ pnpm install
 pnpm dev:web          # :3000，/api/** 反代到 :8080
 pnpm build:web
 
-# 端到端（会自建临时账号、跑完自动清理）
+# 端到端（构建前后端，自建唯一临时账号，关闭 RSS 轮询，跑完自动清理）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1
 ```
 
@@ -56,7 +56,7 @@ $env:GOTOOLCHAIN = 'local'
 5. **单实现不写 interface**。Go 接口是隐式的，等真要替换时再加。
 6. **不引入**事件总线、消息队列、微服务、k8s、通用 CRUD 引擎。个人站没有这些收益。
 7. **前端不碰数据库**，一切走 `/api`；浏览器只与 Nuxt 同源通信，反代在 `apps/web/server/routes/api/[...path].js`（单次反代超时 300s）。
-8. **公开读接口可缓存，写接口必须过鉴权**。两类接口的安全模型不同，不要混。**现状：auth / calendar / rss 三个模块的全部端点都要求登录；RSS 写端点额外要求 `owner`，`editor` 只读。只有登录本身与 `/healthz`、`/readyz` 是公开的——目前没有公开读接口。**
+8. **公开读接口可缓存，写接口必须过鉴权**。两类接口的安全模型不同，不要混。**现状：auth / calendar / rss / worldclock 四个模块的全部端点都要求登录；RSS 写端点额外要求 `owner`，`editor` 只读。只有登录本身与 `/healthz`、`/readyz` 是公开的——目前没有公开读接口。**
 
 ## 新增一个能力的标准动作
 
@@ -105,21 +105,22 @@ $env:GOTOOLCHAIN = 'local'
 
 - `requestId` 字段**恒在**：缺失时输出空串，前端不必区分「字段不存在」与「字段为空」。
 - **`code` 是稳定契约，前端只依赖它**；`message` 可以随时改文案。
-- 状态码语义：`400` 参数问题、`401` 未认证/凭据错误、`403` 跨站或无权、`409` 业务冲突（目前仅 RSS：订阅源重复、订阅源数量达上限）、`413` 请求体超过 64 KB、`415` `Content-Type` 不是 `application/json`、`429` 限流、`500` 其他。`204` 不带 body。
-- `413` 与 `415` 由 `DecodeJSON` 产生，`code` 均为 `validation_failed`。
+- 状态码语义：`400` 参数问题、`401` 未认证/凭据错误、`403` 跨站或无权、`409` 业务冲突（RSS 订阅源重复、数量上限、刷新忙；世界时钟重复时区、数量上限）、`413` 请求体超过 64 KiB、`415` `Content-Type` 不是 `application/json`、`429` 限流、`500` 其他。`204` 不带 body。
+- `413` 由 Nitro 入口或 `DecodeJSON` 产生，`415` 由 `DecodeJSON` 产生，`code` 均为 `validation_failed`。
 - 不要用 GET 做写操作。
 - 目前没有 OpenAPI 生成链路，接口契约以 handler + 前端类型为准。要引入 codegen 先写 ADR。
 
 ## 安全约定
 
 - 会话：数据库里只存 token 的 SHA-256（`sessions.token_hash` 主键），原文只出现在 Cookie。
-- Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀（`APP_ENV=prod` 时自动切换）。`config.Load()` 会拒绝两种自毁配置：`COOKIE_NAME` 带 `__Host-` 前缀却 `COOKIE_SECURE=false`；`APP_ENV=prod` 时显式 `COOKIE_SECURE=false`。
-- 跨站校验：`httpx.SameOriginOnly` 依次比对 `Origin` 与 `r.Host`、`X-Forwarded-Host`、`ALLOWED_ORIGINS`。**反代会改写 Host**（Nitro 到 Go 看到的是 `127.0.0.1:8080`），所以反代必须转发原始 Host，否则所有登录请求都被判成跨站 403；同时反代必须保证 `X-Forwarded-For` 有客户端地址（缺失时补 socket 地址），否则 IP 限流会全部落在 `127.0.0.1` 上。改这一层时先看 `middleware_test.go` 的用例表。
+- Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境 `Secure` + `__Host-` 前缀。`config.Load()` 校验最终配置：`__Host-` 必须 Secure，生产环境必须 Secure 且名称以 `__Host-` 开头。SSR 响应钩子将内部 API 的续期 Cookie 附加到页面响应。
+- 跨站校验：`httpx.SameOriginOnly` 按协议、主机、有效端口比较完整来源，只有 Go 的 `TRUSTED_PROXIES` 中的直接对端可提供转发来源。Nuxt 默认从 socket/Host/实际协议生成转发头；仅当其直接对端在 `NUXT_TRUSTED_PROXIES` 中时采信外层代理头。代理链配置与大小、超时边界见 [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)，修改时核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
 - 密码：argon2id，参数随 PHC 字符串存储。**改参数时必须保留 `VerifyPassword` 的 rehash 路径**，否则老用户永远停在旧参数。
-- 改密：`user-passwd` **默认吊销该账号的全部会话**（`auth.Repo.DeleteUserSessions`）；只有显式 `--keep-sessions` 才保留旧会话。
+- 改密：`user-passwd` 通过 `auth.Repo.ChangePassword` 在同一事务中改密并默认吊销全部会话，只有显式 `--keep-sessions` 才保留。会话签发与 rehash 锁定同一用户行并核对已验证哈希。
 - 登录失败：无论账号是否存在都返回同一文案；账号不存在时也要跑 `authn.VerifyDummy`，否则响应时间就是账号枚举接口。
 - 限流：IP 与账号双维度，内存实现。换多实例时替换实现、保持 `Allow(key) (bool, time.Duration)` 签名。阈值可用 `LOGIN_IP_LIMIT` / `LOGIN_ACCOUNT_LIMIT` 覆盖，冒烟脚本会把 IP 维度放宽。
 - 限流判定顺序是**账号维度在前、IP 维度在后**（`auth/service.go` 的 `Login`）：账号维度只惩罚失败尝试，成功登录会回退账号配额；IP 维度仍对全部尝试计数，用来挡住并发 Argon2 消耗。被账号维度挡下的请求不再消耗 IP 配额，这样反复打同一个已超限账号不会拖垮同一 NAT 出口下的其他访客；横扫多个邮箱时每个邮箱各消耗一次 IP 配额，仍然会被挡住。**调整这个顺序前先想清楚这两种攻击面。**
+- 账号预约使用 `ratelimit.Reserve`：IP 拒绝或内部错误仅退还本次预约；退还幂等且不能修改重建后的窗口，成功签发会话后才清空账号计数。
 - 出站抓取：RSS 抓取器只允许公网地址，回环 / 内网 / 链路本地 / 组播 / 未指定地址一律拦截，重定向上限 3 跳且每跳重新校验。不要在业务代码里绕过这道闸。
 - 日志：可以记 user_id / ip / 失败原因，**绝不记密码、token、Cookie 值**。`scripts/smoke.ps1` 会断言这一点。
 
@@ -141,6 +142,7 @@ $env:GOTOOLCHAIN = 'local'
 
 - `typescript.strict` 已开，不要用 `any` 绕过。
 - SSR 期间取数**必须** `useRequestFetch()`，普通 `$fetch` 不会带 Cookie，会导致服务端渲染成未登录、客户端再闪一下。
+- 鉴权取数统一经过 `useSessionFetch` 的响应钩子转发续期 Cookie；`useRequestFetch` 在当前 Nitro 下没有 `.raw` 方法，响应头从 `onResponse` 获取。
 - 跨页面共享状态用 `useState`；**不要引 Pinia**，直到出现真正复杂的客户端状态。
 - 页面用 `<script setup lang="ts">`；`definePageMeta` 必须在顶层。
 - 回跳类参数只接受站内相对路径：`p.startsWith('/') && !p.startsWith('//')`。
@@ -152,10 +154,13 @@ $env:GOTOOLCHAIN = 'local'
 
 1. `go build ./...`、`go test ./...`、`go vet ./...` 全过。
 2. 动了鉴权/会话/中间件 → `scripts/smoke.ps1` 18/18 通过。
+   冒烟使用唯一随机邮箱，仅清理本轮账号，显式关闭 RSS 轮询；真实启动 Nitro 验证反代，默认 Go/Nitro 端口为 8080/3001，可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖。
 3. 动了前端 → 在**普通终端**跑通 `pnpm dev:web`，确认 `/login` → 登录 → 首页 SSR 无闪烁。
 4. 没有把 `.env*`、`.cache/`、`node_modules/` 提交进去（`git status` 自己看一眼）。
 5. 改动落在 `dev` 或 `feature/*` 上；`main` 只由 `release/*`、`hotfix/*` 合并更新，不接受直接提交。
 6. 发布时：`CHANGELOG.md` 有对应版本条目、`git tag vX.Y.Z` 与 `release/X.Y.Z` 一致、`api version` 输出与 tag 一致。
+
+数据库回归测试使用 `MARS_TEST_POSTGRES_URL` 显式启用，在随机 `mars_test_*` schema 执行现有迁移并自动清理。涉及改密原子性、RSS 幂等或数量上限时运行相关模块测试；反代回归跑 `pnpm test:web`，SSR Cookie 回归跑 `pnpm --filter @mars/web test:ssr`。
 
 ## 已知环境限制（别浪费时间重试）
 

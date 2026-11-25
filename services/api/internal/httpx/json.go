@@ -63,6 +63,10 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		return errs.New(errs.CodeValidation, http.StatusBadRequest, "请求体不是合法 JSON")
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return errs.New(errs.CodeValidation, http.StatusRequestEntityTooLarge, "请求体过大")
+		}
 		return errs.New(errs.CodeValidation, http.StatusBadRequest, "请求体只能包含一个 JSON 对象")
 	}
 	return nil
