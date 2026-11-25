@@ -31,7 +31,9 @@
 
 导入 `.teamcity.yml`。在 **Auto-Run Pipeline → On New Changes** 打开 Branches 并选择这些分支及默认分支 `dev`。仓库跟踪和自动触发开关由 TeamCity 界面管理。[TeamCity Pipeline 设置](https://www.jetbrains.com/help/teamcity/pipeline-settings.html)
 
-需要运行数据库集成测试时，在受信 CI 环境中以 Password 类型设置 `env.MARS_TEST_POSTGRES_URL`，使用专用测试库。日常 CI 的 SSR 测试使用本地模拟上游。真实数据库和 API 的端到端冒烟可用仓库 `scripts/smoke.ps1` 单独执行。
+需要运行数据库集成测试时，在 TeamCity 的 `Verify` 作业参数中添加名为 `env.MARS_TEST_POSTGRES_URL` 的 Password 参数，填入专用测试库的连接串。TeamCity 通过环境变量 `MARS_TEST_POSTGRES_URL` 将值传给测试进程。连接串明文只填到 TeamCity 的密码字段。未配置该参数时，Go 会跳过数据库集成测试，其余 CI 检查正常运行。[TeamCity 参数说明](https://www.jetbrains.com/help/teamcity/configuring-build-parameters.html)
+
+CI 的 SSR 测试使用本地模拟上游。真实数据库和 API 的端到端冒烟可用仓库 `scripts/smoke.ps1` 单独执行。
 
 ## 配置和运行生产发布
 

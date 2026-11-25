@@ -7,5 +7,3 @@ jobs:
       - type: script
         script-content: |-
           powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/teamcity-ci.ps1
-    parameters:
-      env.MARS_TEST_POSTGRES_URL: REDACTED
