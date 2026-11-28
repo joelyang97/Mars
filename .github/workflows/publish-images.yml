@@ -1,0 +1,152 @@
+name: Publish images
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: publish-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+      api_image: ${{ steps.release.outputs.api_image }}
+      web_image: ${{ steps.release.outputs.web_image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the release tag
+        id: release
+        run: |
+          version=$GITHUB_REF_NAME
+          number='(0|[1-9][0-9]*)'
+          if [[ ! $version =~ ^v${number}\.${number}\.${number}$ ]]; then
+            echo 'Release tags must be in the form vX.Y.Z.' >&2
+            exit 1
+          fi
+          commit=$(git rev-parse "${GITHUB_REF}^{commit}")
+          if [[ $commit != "$(git rev-parse HEAD)" ]] ||
+            ! git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$commit" >/dev/null; then
+            echo 'The tag must point to a commit on the first-parent history of main.' >&2
+            exit 1
+          fi
+          image_prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            printf 'version=%s\n' "$version"
+            printf 'commit=%s\n' "$commit"
+            printf 'api_image=%s-api:%s\n' "$image_prefix" "$version"
+            printf 'web_image=%s-web:%s\n' "$image_prefix" "$version"
+          } >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build and smoke-test images
+    needs: [validate, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact_id: ${{ steps.archive.outputs.artifact-id }}
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      COMMIT: ${{ needs.validate.outputs.commit }}
+      API_IMAGE: ${{ needs.validate.outputs.api_image }}
+      WEB_IMAGE: ${{ needs.validate.outputs.web_image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - name: Build both Linux images
+        run: |
+          options=(
+            --platform linux/amd64 --load --provenance=false
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            --label "org.opencontainers.image.version=$VERSION"
+            --label "org.opencontainers.image.revision=$COMMIT"
+          )
+          docker buildx build "${options[@]}" --file services/api/Dockerfile --build-arg "VERSION=$VERSION" --tag "$API_IMAGE" .
+          docker buildx build "${options[@]}" --file apps/web/Dockerfile --tag "$WEB_IMAGE" .
+      - name: Smoke-test the images
+        run: bash scripts/container-smoke.sh "$VERSION"
+      - name: Save the tested images
+        run: docker image save "$API_IMAGE" "$WEB_IMAGE" | gzip -1 > "$RUNNER_TEMP/mars-images.tar.gz"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: archive
+        with:
+          name: tested-images-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mars-images.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Publish to GHCR
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      manifest_id: ${{ steps.manifest.outputs.artifact-id }}
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      COMMIT: ${{ needs.validate.outputs.commit }}
+      API_IMAGE: ${{ needs.validate.outputs.api_image }}
+      WEB_IMAGE: ${{ needs.validate.outputs.web_image }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.validate.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}
+          merge-multiple: true
+      - name: Load the tested images
+        run: docker image load --input "$RUNNER_TEMP/mars-images.tar.gz"
+      - name: Publish and verify both digests
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          bash scripts/publish-images.sh "$RUNNER_TEMP/mars-images.json"
+          {
+            printf '### Mars %s\n\n' "$VERSION"
+            printf '```json\n'
+            cat "$RUNNER_TEMP/mars-images.json"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        id: manifest
+        with:
+          name: mars-images-${{ needs.validate.outputs.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mars-images.json
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy verified images
+    needs: publish
+    uses: ./.github/workflows/deploy-production.yml
+    with:
+      manifest-id: ${{ needs.publish.outputs.manifest_id }}
