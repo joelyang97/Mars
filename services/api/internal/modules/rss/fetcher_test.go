@@ -371,7 +371,7 @@ func TestFetcherAllowsExactlyThreeRedirects(t *testing.T) {
 func TestParseFeedBoundsItemsAndFields(t *testing.T) {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title>`)
-	huge := strings.Repeat("a", maxLinkRunes+100)
+	huge := "https://example.com/" + strings.Repeat("a", maxLinkRunes+100)
 	for i := 0; i < maxItemsPerFeed+5; i++ {
 		fmt.Fprintf(&b, `<item><guid>%s-%d</guid><title>t%d</title><link>%s</link></item>`,
 			strings.Repeat("g", maxGUIDRunes+50), i, i, huge)
@@ -409,5 +409,34 @@ func TestParseFeedGBK(t *testing.T) {
 	}
 	if feed.Title != "中文源" || len(feed.Items) != 1 || feed.Items[0].Title != "中文标题" {
 		t.Fatalf("GBK 内容解析错误: %+v", feed)
+	}
+}
+
+func TestBoundLinkRejectsUnsafeSchemes(t *testing.T) {
+	for _, raw := range []string{"javascript:alert(1)", "data:text/html,hi", "ftp://example.com/a", "  javascript:void(0)  "} {
+		if got := boundLink(raw); got != "" {
+			t.Fatalf("危险链接 %q 应被清空，实际 %q", raw, got)
+		}
+	}
+	if got := boundLink("https://example.com/post"); got != "https://example.com/post" {
+		t.Fatalf("合法 https 链接应保留，实际 %q", got)
+	}
+}
+
+func TestFetchBodyReadTimeoutReturnsErrFetchTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<rss>"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-release
+	}))
+	defer func() { close(release); srv.Close() }()
+
+	_, err := NewFetcherForTest(60*time.Millisecond, true).Fetch(context.Background(), srv.URL)
+	if !errors.Is(err, ErrFetchTimeout) {
+		t.Fatalf("读取响应体超时应返回 ErrFetchTimeout，实际 %v", err)
 	}
 }

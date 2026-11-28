@@ -96,6 +96,13 @@ func (r *Repo) CreateFeed(ctx context.Context, f Feed, limit int) error {
 	if _, err := tx.Exec(ctx, `LOCK TABLE rss_feeds IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return err
 	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM rss_feeds WHERE url = $1)`, f.URL).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return ErrDuplicate
+	}
 	var count int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM rss_feeds`).Scan(&count); err != nil {
 		return err

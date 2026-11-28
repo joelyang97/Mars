@@ -130,8 +130,37 @@ for ((attempt=0; attempt<30; attempt++)); do
 done
 [[ $healthy == true ]] || fail "Local health checks failed; inspect services and choose a schema-compatible rollback"
 if [[ $verify_public == true ]]; then
-    curl --noproxy '*' -fsS --max-time 20 "$public_origin/login" >/dev/null 2>&1 || fail "Public HTTPS login check failed"
-    [[ $(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 20 "$public_origin/api/auth/me" 2>/dev/null) == 401 ]] || fail "Public HTTPS API proxy check failed"
+    public_ok=false
+    for ((attempt=0; attempt<5; attempt++)); do
+        if curl --noproxy '*' -fsS --max-time 20 "$public_origin/login" >/dev/null 2>&1 && \
+            [[ $(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 20 "$public_origin/api/auth/me" 2>/dev/null) == 401 ]]; then
+            public_ok=true; break
+        fi
+        sleep 2
+    done
+    [[ $public_ok == true ]] || fail "Public HTTPS verification failed"
+fi
+
+# Retain the newest 5 releases (plus current and previous) to avoid unbounded disk and old env growth.
+keep_releases=5
+current_real=$(readlink -f "$root/current" 2>/dev/null || true)
+previous_real=""
+if [[ -n $previous ]]; then previous_real=$(readlink -f "$previous" 2>/dev/null || true); fi
+kept=0
+while IFS= read -r entry; do
+    [[ -n $entry && -d $entry && ! -L $entry ]] || continue
+    entry_real=$(readlink -f "$entry" 2>/dev/null || true)
+    if [[ $entry_real == "$current_real" || ( -n $previous_real && $entry_real == "$previous_real" ) ]]; then
+        kept=$((kept + 1))
+        continue
+    fi
+    kept=$((kept + 1))
+    if (( kept > keep_releases )); then
+        rm -rf -- "$entry"
+    fi
+done < <(find "$root/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+
+if [[ $verify_public == true ]]; then
     printf "Healthy release %s (%s): local services and public HTTPS verified\n" "$tag" "$commit"
 else
     printf "Healthy release %s (%s): local services only; public HTTPS verification skipped\n" "$tag" "$commit"

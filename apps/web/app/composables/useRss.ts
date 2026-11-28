@@ -31,44 +31,21 @@ export interface RssItemList {
   total: number
 }
 
-// code 取自后端 errs.Code，是稳定契约；message 只用于展示，不参与控制流
-const RSS_ERROR_MESSAGES: Record<string, string> = {
-  validation_failed: '参数不合法',
-  invalid_credentials: '邮箱或密码错误',
-  unauthorized: '登录已过期，请重新登录',
-  forbidden: '没有权限执行该操作',
-  not_found: '订阅源不存在，可能已被删除',
-  conflict: '操作冲突，请稍后重试',
-  too_many_requests: '操作太频繁，请稍后再试',
-  internal: '服务异常，请稍后重试',
-}
-
-interface ApiError {
-  code: string
-  message: string
-}
-
-function apiError(error: unknown): ApiError {
-  const data = (error as { data?: { error?: { code?: unknown; message?: unknown } } }).data
-  return {
-    code: typeof data?.error?.code === 'string' ? data.error.code : '',
-    message: typeof data?.error?.message === 'string' ? data.error.message : '',
-  }
-}
-
 export function rssErrorMessage(error: unknown, fallback: string): string {
-  const { code, message } = apiError(error)
-  if (!code) return fallback
   // validation/conflict 的具体原因由后端 message 给出（重复源、数量上限、刷新忙等），
   // 直接展示比在前端猜测更准确。
-  if ((code === 'validation_failed' || code === 'conflict') && message) return message
-  return RSS_ERROR_MESSAGES[code] ?? fallback
+  return formatApiErrorMessage(error, fallback, {
+    passthroughCodes: ['validation_failed', 'conflict'],
+    overrides: { not_found: '订阅源不存在，可能已被删除' },
+  })
 }
 
-// 相对时间：订阅列表要的是「多久以前」，跨 30 天后退成日期
-export function formatRelativeTime(iso: string, now: Date = new Date()): string {
+// 相对时间：SSR 与首次水合时 now 为 null，稳定退回日期以杜绝水合不一致；
+// 客户端挂载后按分钟更新为「多久以前」，跨 30 天后退成日期。
+export function formatRelativeTime(iso: string, now: Date | null = null): string {
   const at = Date.parse(iso)
   if (Number.isNaN(at)) return ''
+  if (!now) return iso.slice(0, 10)
   const diff = now.getTime() - at
   if (diff <= 0) return '刚刚'
   const minutes = Math.floor(diff / 60000)
@@ -79,6 +56,21 @@ export function formatRelativeTime(iso: string, now: Date = new Date()): string 
   const days = Math.floor(hours / 24)
   if (days < 30) return days + ' 天前'
   return iso.slice(0, 10)
+}
+
+export function useRelativeNow(): Ref<Date | null> {
+  const now = ref<Date | null>(null)
+  let timer: ReturnType<typeof setInterval> | undefined
+  onMounted(() => {
+    now.value = new Date()
+    timer = setInterval(() => {
+      now.value = new Date()
+    }, 60_000)
+  })
+  onBeforeUnmount(() => {
+    if (timer) clearInterval(timer)
+  })
+  return now
 }
 
 export function feedLabel(feed: RssFeed): string {

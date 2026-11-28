@@ -2,6 +2,7 @@
 
 - 状态：接受
 - 日期：2026-11-24
+- 最近修订：2026-11-25（补充反代断连取消、Cookie 启动校验、仅续期下发与登录限流判定顺序）
 - 补充：[ADR 0001](0001-modular-monolith.md)
 
 ## 背景
@@ -20,21 +21,23 @@ Go 按协议、主机、有效端口比较 Origin。白名单同样保存完整�
 
 ### 在入口执行资源边界
 
-Nitro 读取写请求时按字节计数，最多保留 64 KiB，超限返回 API 统一的 `413 / validation_failed` 错误及 requestId；对 Content-Length 和分块传输均生效。Go 的 `DecodeJSON` 独立执行相同限制，包括对象后的尾部数据。
+Nitro 读取写请求时按字节计数，最多保留 64 KiB，超限返回 API 统一的 `413 / validation_failed` 错误及经过格式校验的 `requestId`；对 Content-Length 和分块传输均生效。Go 的 `DecodeJSON` 独立执行相同限制，包括对象后的尾部数据。
 
-读取完有限请求体后再向 Go 发起请求，使用 `AbortSignal.timeout(300_000)` 约束上游调用；Go 的全量 RSS 刷新仍使用四分钟写超时。
+读取完有限请求体后再向 Go 发起请求，使用 `AbortSignal.any([AbortSignal.timeout(300_000), clientAbort.signal])` 同时约束 300s 上游超时与客户端断连取消；Go 的全量 RSS 刷新仍使用四分钟写超时。
 
-### SSR 显式转发续期 Cookie
+### 会话 Cookie 校验与 SSR 转发
 
-`useSessionFetch` 使用 `useRequestFetch` 保留入站 Cookie，在 `onResponse` 中把 API 的 Set-Cookie 附加到当前 SSR 页面响应。浏览器直接访问 `/api` 时由 Nitro 透传响应 Cookie。会话仍是数据库随机 token，过期模型不变。
+`config.Load()` 在启动期校验最终 Cookie 配置：禁止 `__Host-` 前缀关闭 `Secure`，禁止 `APP_ENV=prod` 关闭 `Secure` 或覆盖为非 `__Host-` 名称。后端仅在会话实际滑动续期时才下发 `Set-Cookie`，避免无续期请求或错误响应重复写头。
 
-### 改密与登录在用户行上协调
+`useSessionFetch` 使用 `useRequestFetch` 保留入站 Cookie，在 `onResponse` 中将 API 返回的 `Set-Cookie` 去重后附加到当前 SSR 页面响应。浏览器直接访问 `/api` 时由 Nitro 透传响应 Cookie。会话仍是数据库随机 token，过期模型不变。
+
+### 改密、登录协调与限流顺序
 
 `ChangePassword` 在同一事务更新用户哈希，并根据 `--keep-sessions` 决定是否删除现有会话。任何步骤失败均回滚。
 
 登录先在事务外校验密码和计算所需 rehash；签发会话的事务锁定用户行，确认哈希仍等于刚验证的值且用户未禁用，再执行 rehash 与会话插入。改密也会锁定该行，因此重置前的验证结果无法在重置提交后使用；若登录先提交，后续默认重置会吊销它。
 
-账号限流先预约一个窗口内配额，只有凭据失败才保留扣减；IP 拒绝、内部错误退还该次预约，成功签发会话后清空账号计数。退还绑定具体窗口且只能执行一次。
+登录限流判定顺序固定为**账号维度在前、IP 维度在后**（`auth/service.go` 的 `Login`）：账号维度只惩罚失败尝试，成功登录后清空账号计数；IP 维度对全部尝试计数，用于抵御并发 Argon2 消耗。被账号维度拦下的请求不再消耗 IP 配额，避免反复撞击同一已超限账号拖垮同 NAT 出口下的其他访客；横扫多个邮箱时每个邮箱仍各自消耗 IP 配额。账号维度使用 `ratelimit.Reserve` 先预约窗口内配额，仅在凭据失败时保留扣减，IP 拒绝或内部错误退还本次预约；退还绑定具体窗口且幂等，归零时清理空桶，限流器同时约束桶容量上限以防内存无界增长。
 
 ### 数量与保留策略在模块事务内执行
 

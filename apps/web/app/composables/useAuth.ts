@@ -87,8 +87,10 @@ export function useAuthorizedFetch() {
     } catch (error: unknown) {
       if (httpStatus(error) === 401) {
         user.value = null
-        const current = route.fullPath || '/'
-        await navigateTo({ path: '/login', query: { redirect: current } })
+        if (route.path !== '/login') {
+          const current = route.fullPath || '/'
+          await navigateTo({ path: '/login', query: { redirect: current } })
+        }
       }
       throw error
     }
@@ -109,9 +111,16 @@ function useSessionFetch() {
       onResponse: [
         async ({ response }) => {
           if (import.meta.server && event) {
-            const { appendResponseHeader } = await import('h3')
+            const { appendResponseHeader, getResponseHeader } = await import('h3')
+            const existing = getResponseHeader(event, 'set-cookie')
+            const seen = new Set<string>(
+              Array.isArray(existing) ? existing.map(String) : existing ? [String(existing)] : [],
+            )
             for (const cookie of response.headers.getSetCookie()) {
-              appendResponseHeader(event, 'set-cookie', cookie)
+              if (!seen.has(cookie)) {
+                seen.add(cookie)
+                appendResponseHeader(event, 'set-cookie', cookie)
+              }
             }
           }
         },

@@ -5,14 +5,17 @@ import (
 	"time"
 )
 
+const defaultMaxBuckets = 10_000
+
 // Limiter 是固定窗口计数器：单实例、无外部依赖，够用且可预测。
 // 多实例部署时换成 Redis 实现，接口保持不变。
 type Limiter struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	buckets map[string]*bucket
-	nextGC  time.Time
+	mu         sync.Mutex
+	limit      int
+	window     time.Duration
+	maxBuckets int
+	buckets    map[string]*bucket
+	nextGC     time.Time
 }
 
 type bucket struct {
@@ -22,10 +25,11 @@ type bucket struct {
 
 func New(limit int, window time.Duration) *Limiter {
 	return &Limiter{
-		limit:   limit,
-		window:  window,
-		buckets: make(map[string]*bucket),
-		nextGC:  time.Now().Add(window),
+		limit:      limit,
+		window:     window,
+		maxBuckets: defaultMaxBuckets,
+		buckets:    make(map[string]*bucket),
+		nextGC:     time.Now().Add(window),
 	}
 }
 
@@ -47,6 +51,10 @@ func (l *Limiter) Reserve(key string) (bool, time.Duration, func()) {
 			defer l.mu.Unlock()
 			if l.buckets[key] == reserved && reserved.count > 0 {
 				reserved.count--
+				// 退还后归零立即删除，防止被其他维度拒绝的随机 key 滞留导致内存膨胀。
+				if reserved.count == 0 {
+					delete(l.buckets, key)
+				}
 			}
 		})
 	}
@@ -65,6 +73,13 @@ func (l *Limiter) take(key string) (*bucket, bool, time.Duration) {
 
 	b, ok := l.buckets[key]
 	if !ok || now.Sub(b.start) >= l.window {
+		if !ok && l.maxBuckets > 0 && len(l.buckets) >= l.maxBuckets {
+			l.gc(now)
+			l.nextGC = now.Add(l.window)
+			if len(l.buckets) >= l.maxBuckets {
+				return nil, false, l.window
+			}
+		}
 		b = &bucket{start: now, count: 1}
 		l.buckets[key] = b
 		return b, true, 0

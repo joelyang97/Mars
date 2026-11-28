@@ -79,6 +79,12 @@ hotfix 不改版本号规划：PATCH 直接 +1。
 ## 删除策略
 - **feature 分支清理**：`feature/*` 合并进 `dev` 后，必须立即删除对应的 feature 分支；若已推送远端，同时删除远端同名分支。
 
+## 提交规范
+
+- 信息格式：`type: 中文简述`，允许的 `type` 为 `feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`。
+- 合并分支必须使用 `merge: 中文简述`，**不得用 `feat:` 标记纯合并**——合并本身不新增产品行为，混用 `feat:` 会导致 CHANGELOG 的 `feat → Added` 映射产生虚条目。
+- 一次提交只做一件事；数据库迁移与使用它的代码放在同一个提交里。
+
 ## 版本号
 
 遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)，但需要先定义“对外接口”是什么——对一个站点而言不是代码 API，而是：
@@ -101,7 +107,7 @@ go build -ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Ve
 curl localhost:8080/healthz # {"status":"ok","version":"v0.1.0"}
 ```
 
-未注入时显示 `dev`，这是本地开发的正常状态。前端版本写在 `apps/web/package.json` 的 `version` 字段。
+未注入时显示 `dev`，这是本地开发的正常状态。前端与工作区版本写在根目录 `package.json` 及 `apps/web/package.json` 的 `version` 字段，发布时与 tag 同步更新。
 
 ## CHANGELOG
 

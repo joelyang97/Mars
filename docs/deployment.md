@@ -59,9 +59,9 @@ Nuxt 在 Windows 上构建 `node-server` 产物。当前依赖应提供可移植
 
 产物只有 `api`、`web/` 和 tag/SHA 清单。运行配置通过 SSH stdin 分别传输，不写入本地产物包或命令参数；远端 staging 为 0700，配置文件为 0600。进入安装目录后配置归 root 所有、0600；systemd 在降权启动服务前读取，不用 shell source/eval。部署进程捕获并隐藏外部命令输出，失败返回非零，只报告失败命令和退出码，避免凭据随工具输出进入终端。
 
-远端持有安装目录锁，校验 SHA-256、清单、`api version`、Node 与 CPU；将每次部署放入独立的 `releases/<tag>-<sha>-<id>/`，使用该 release 的环境执行迁移。成功后安装两个 unit、原子替换 `current` 链接、enable 并 restart。unit 启用 `NoNewPrivileges`、`PrivateTmp`、只读文件系统和受限 home。旧版本和其配置保留，不自动清理。
+远端持有安装目录锁，校验 SHA-256、清单、`api version`、Node 与 CPU；将每次部署放入独立的 `releases/<tag>-<sha>-<id>/`，使用该 release 的环境执行迁移。成功后安装两个 unit、原子替换 `current` 链接、enable 并 restart。unit 启用 `NoNewPrivileges`、`PrivateTmp`、只读文件系统和受限 home。健康检查通过后，脚本自动保留最近 5 个 release（以及 `current` 与 `previous`），清理更早的旧版本目录以避免磁盘与旧配置堆积。
 
-验证包含：两个 unit active、Go `/healthz` 的 tag 版本、Go `/readyz`、Nuxt `/login`、Nuxt `/api/auth/me` 未登录时的 401，以及默认启用的 HTTPS 域名对应登录页和 API 401。健康探针有单次超时和有限重试。公开探针只验证现有代理路径可用，不证明 CDN 后端版本；Go 本地探针负责核对部署版本。成功退出码为 0，任一步失败为 1。
+验证包含：两个 unit active、Go `/healthz` 的 tag 版本、Go `/readyz`、Nuxt `/login`、Nuxt `/api/auth/me` 未登录时的 401，以及默认启用的 HTTPS 域名对应登录页和 API 401。本地与公开健康探针均有单次超时和有限重试（公开 HTTPS 探针最多重试 5 次、单次超时 20 秒）。公开探针只验证现有代理路径可用，不证明 CDN 后端版本；Go 本地探针负责核对部署版本。成功退出码为 0，任一步失败为 1。
 
 若已明确选择先完成应用部署、稍后自行配置 DNS/HTTPS，可在忽略的本地部署配置中设置 `DEPLOY_VERIFY_PUBLIC=false`。它只跳过最后两项公开 HTTPS 探针，服务状态、版本、数据库 readiness、Nuxt 页面和内部 API 反代仍必须全部通过。成功消息会明确标注 `local services only; public HTTPS verification skipped`，不代表公网或 HTTPS 已可用；生产安全 Cookie、loopback 绑定和 HTTPS origin 配置仍保持强制。DNS/HTTPS 就绪后恢复 `true` 并重新部署验证。该值只接受小写字面值 `true` / `false`。
 

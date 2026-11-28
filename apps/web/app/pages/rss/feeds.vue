@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RssRefreshResult } from '~/composables/useRss'
-import { feedLabel, formatRelativeTime, rssErrorMessage } from '~/composables/useRss'
+import { feedLabel, formatRelativeTime, rssErrorMessage, useRelativeNow } from '~/composables/useRss'
 
 definePageMeta({ middleware: 'auth' })
 
@@ -18,6 +18,7 @@ const busyFeedId = ref('')
 const pendingDeleteId = ref('')
 const refreshingAll = ref(false)
 const lastResults = ref<RssRefreshResult[]>([])
+const now = useRelativeNow()
 
 const addedTotal = computed<number>(() => lastResults.value.reduce((sum, r) => sum + r.added, 0))
 const failedResults = computed<RssRefreshResult[]>(() => lastResults.value.filter((r) => r.error !== ''))
@@ -28,7 +29,7 @@ function feedName(id: string): string {
 }
 
 function fetchedLabel(iso: string | null): string {
-  return iso ? formatRelativeTime(iso) : '从未抓取'
+  return iso ? formatRelativeTime(iso, now.value) : '从未抓取'
 }
 
 async function submit(): Promise<void> {
@@ -189,7 +190,7 @@ async function refreshAllNow(): Promise<void> {
               <button
                 type="button"
                 class="op"
-                :disabled="busyFeedId === feed.id || refreshingAll"
+                :disabled="Boolean(busyFeedId) || refreshingAll"
                 @click="refreshOne(feed.id)"
               >
                 {{ busyFeedId === feed.id ? '刷新中…' : '刷新' }}
@@ -199,16 +200,16 @@ async function refreshAllNow(): Promise<void> {
                 <button
                   type="button"
                   class="op danger"
-                  :disabled="busyFeedId === feed.id"
+                  :disabled="Boolean(busyFeedId)"
                   @click="confirmDelete(feed.id)"
                 >确认删除</button>
-                <button type="button" class="op" @click="cancelDelete">取消</button>
+                <button type="button" class="op" :disabled="Boolean(busyFeedId)" @click="cancelDelete">取消</button>
               </template>
               <button
                 v-else
                 type="button"
                 class="op"
-                :disabled="busyFeedId === feed.id"
+                :disabled="Boolean(busyFeedId)"
                 @click="askDelete(feed.id)"
               >删除</button>
             </div>
@@ -295,7 +296,6 @@ async function refreshAllNow(): Promise<void> {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--paper-raised);
-  box-shadow: var(--shadow-soft);
 }
 
 .add {

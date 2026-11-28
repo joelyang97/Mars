@@ -88,8 +88,8 @@ func Load() (Config, error) {
 	if c.RSSPollInterval < 0 {
 		return Config{}, fmt.Errorf("RSS_POLL_INTERVAL 不能为负数")
 	}
-	if c.RSSFetchTimeout <= 0 {
-		return Config{}, fmt.Errorf("RSS_FETCH_TIMEOUT 必须为正时长")
+	if c.RSSFetchTimeout <= 0 || c.RSSFetchTimeout > 2*time.Minute {
+		return Config{}, fmt.Errorf("RSS_FETCH_TIMEOUT 必须大于 0 且不超过 2m")
 	}
 
 	prod := env == "prod"

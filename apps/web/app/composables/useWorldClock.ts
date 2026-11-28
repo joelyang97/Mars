@@ -67,35 +67,11 @@ const CITY_NAMES: Record<string, string> = {
   UTC: '协调世界时',
 }
 
-const ERROR_MESSAGES: Record<string, string> = {
-  validation_failed: '参数不合法',
-  invalid_credentials: '邮箱或密码错误',
-  unauthorized: '登录已过期，请重新登录',
-  forbidden: '没有权限执行该操作',
-  not_found: '时区不存在，可能已被移除',
-  conflict: '操作冲突，请刷新后重试',
-  too_many_requests: '操作太频繁，请稍后再试',
-  internal: '服务异常，请稍后重试',
-}
-
-interface ApiError {
-  code: string
-  message: string
-}
-
-function apiError(error: unknown): ApiError {
-  const data = (error as { data?: { error?: { code?: unknown; message?: unknown } } }).data
-  return {
-    code: typeof data?.error?.code === 'string' ? data.error.code : '',
-    message: typeof data?.error?.message === 'string' ? data.error.message : '',
-  }
-}
-
 export function worldClockErrorMessage(error: unknown, fallback: string): string {
-  const { code, message } = apiError(error)
-  if (!code) return fallback
-  if ((code === 'validation_failed' || code === 'conflict') && message) return message
-  return ERROR_MESSAGES[code] ?? fallback
+  return formatApiErrorMessage(error, fallback, {
+    passthroughCodes: ['validation_failed', 'conflict'],
+    overrides: { not_found: '时区不存在，可能已被移除' },
+  })
 }
 
 export function timeZoneCity(timezone: string): string {
@@ -175,13 +151,22 @@ export function readClock(at: Date, timezone: string): ClockReading | null {
   }
 }
 
+const offsetFormatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function offsetFormatter(timezone: string): Intl.DateTimeFormat {
+  const cached = offsetFormatterCache.get(timezone)
+  if (cached) return cached
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    timeZoneName: 'shortOffset',
+  })
+  offsetFormatterCache.set(timezone, formatter)
+  return formatter
+}
+
 export function timeZoneOffsetLabel(timezone: string, at: Date): string {
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      timeZoneName: 'shortOffset',
-    })
-    const name = formatter.formatToParts(at).find(part => part.type === 'timeZoneName')?.value ?? ''
+    const name = offsetFormatter(timezone).formatToParts(at).find(part => part.type === 'timeZoneName')?.value ?? ''
     return name.replace(/^GMT/, 'UTC')
   } catch {
     return ''

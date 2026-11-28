@@ -23,6 +23,7 @@ func TestNormalizeFeedURL(t *testing.T) {
 		wantErr bool
 	}{
 		{"https", "https://sspai.com/feed.xml", "https://sspai.com/feed.xml", false},
+		{"主机名转小写", "HTTPS://Example.ORG/Feed.xml", "https://example.org/Feed.xml", false},
 		{"http", "http://example.org/rss", "http://example.org/rss", false},
 		{"首尾空白", "  https://example.org/rss  ", "https://example.org/rss", false},
 		{"空字符串", "", "", true},

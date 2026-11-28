@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -20,12 +21,28 @@ type ctxKey int
 const (
 	requestIDKey ctxKey = iota
 	clientIPKey
+	loggerKey
 )
+
+const maxRequestIDLen = 64
+
+func isValidRequestID(id string) bool {
+	if len(id) == 0 || len(id) > maxRequestIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
 
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-Id")
-		if id == "" {
+		if !isValidRequestID(id) {
 			var b [8]byte
 			_, _ = rand.Read(b[:])
 			id = hex.EncodeToString(b[:])
@@ -38,6 +55,11 @@ func RequestID(next http.Handler) http.Handler {
 func RequestIDFrom(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey).(string)
 	return id
+}
+
+func loggerFrom(ctx context.Context) *slog.Logger {
+	log, _ := ctx.Value(loggerKey).(*slog.Logger)
+	return log
 }
 
 // RealIP 仅在对端是可信代理时才采信 X-Forwarded-For 的最后一跳。
@@ -123,19 +145,18 @@ func originAllowed(origin string, r *http.Request, allowed, trusted map[string]s
 	if _, ok := allowed[canonical]; ok {
 		return true
 	}
+	if peerIsTrusted(r.RemoteAddr, trusted) {
+		forwardedHost := firstValue(r.Header.Get("X-Forwarded-Host"))
+		forwardedScheme := firstValue(r.Header.Get("X-Forwarded-Proto"))
+		if forwardedHost != "" || forwardedScheme != "" {
+			return canonical == canonicalOrigin(forwardedScheme+"://"+forwardedHost)
+		}
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if canonical == canonicalOrigin(scheme+"://"+r.Host) {
-		return true
-	}
-	if !peerIsTrusted(r.RemoteAddr, trusted) {
-		return false
-	}
-	forwardedHost := firstValue(r.Header.Get("X-Forwarded-Host"))
-	forwardedScheme := firstValue(r.Header.Get("X-Forwarded-Proto"))
-	return canonical == canonicalOrigin(forwardedScheme+"://"+forwardedHost)
+	return canonical == canonicalOrigin(scheme+"://"+r.Host)
 }
 
 func canonicalOrigin(raw string) string {
@@ -170,7 +191,11 @@ func Recover(log *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
-					log.Error("panic recovered", "panic", fmt.Sprint(rec), "request_id", RequestIDFrom(r.Context()))
+					log.Error("panic recovered",
+						"panic", fmt.Sprint(rec),
+						"stack", string(debug.Stack()),
+						"request_id", RequestIDFrom(r.Context()),
+					)
 					WriteError(w, r, errs.Internal(fmt.Errorf("panic: %v", rec)))
 				}
 			}()
@@ -212,6 +237,7 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w}
+			r = r.WithContext(context.WithValue(r.Context(), loggerKey, log))
 			next.ServeHTTP(rec, r)
 			if rec.status == 0 {
 				rec.status = http.StatusOK

@@ -25,8 +25,20 @@ function Quote-Shell([string]$Value) {
     return "'" + $Value.Replace("'", "'" + '"' + "'" + '"' + "'") + "'"
 }
 
+function Format-SafeErrorSummary([string]$Text) {
+    if (-not $Text) { return "" }
+    $lines = @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+    if ($lines.Count -eq 0) { return "" }
+    $last = $lines[-1]
+    if ($last -match "(?i)(postgres(ql)?://|password|secret|token|key=|cookie|BEGIN [A-Z ]*PRIVATE KEY)") {
+        return "output suppressed to protect secrets"
+    }
+    if ($last.Length -gt 200) { $last = $last.Substring(0, 200) + "..." }
+    return $last
+}
+
 function Invoke-Native {
-    param([string]$File, [string[]]$Arguments, [string]$Directory, [hashtable]$ExtraEnv = @{}, [string]$InputText = "")
+    param([string]$File, [string[]]$Arguments, [string]$Directory, [hashtable]$ExtraEnv = @{}, [string]$InputText = "", [switch]$ShowSafeError)
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $File
     if ([IO.Path]::GetExtension($File) -eq ".cmd") {
@@ -62,8 +74,15 @@ function Invoke-Native {
         $process.StandardInput.Close()
         $process.WaitForExit()
         $text = $out.GetAwaiter().GetResult()
-        [void]$err.GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw "Native command failed: $([IO.Path]::GetFileName($File)) (exit $($process.ExitCode)); output suppressed to protect secrets" }
+        $errText = $err.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            $detail = "output suppressed to protect secrets"
+            if ($ShowSafeError) {
+                $summary = Format-SafeErrorSummary $errText
+                if ($summary) { $detail = $summary }
+            }
+            throw "Native command failed: $([IO.Path]::GetFileName($File)) (exit $($process.ExitCode)); $detail"
+        }
         return $text.Trim()
     } finally { $process.Dispose() }
 }
@@ -160,9 +179,9 @@ function Invoke-Deployment {
         $expectedPnpm = $Matches[1]
         $actualPnpm = Invoke-Native $pnpm @("--version") $source
         if ($actualPnpm -ne $expectedPnpm) { throw "Install the tag-pinned pnpm $expectedPnpm first" }
-        [void](Invoke-Native $go @("build", "-trimpath", "-buildvcs=false", "-ldflags", "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=$Tag", "-o", "$bundle/api", "./services/api/cmd/api") $source @{ GOOS="linux"; GOARCH=$config.TARGET_ARCH; CGO_ENABLED="0" })
-        [void](Invoke-Native $pnpm @("install", "--frozen-lockfile") $source)
-        [void](Invoke-Native $pnpm @("build:web") $source @{ NITRO_PRESET="node-server"; NODE_ENV="production" })
+        [void](Invoke-Native $go @("build", "-trimpath", "-buildvcs=false", "-ldflags", "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=$Tag", "-o", "$bundle/api", "./services/api/cmd/api") $source @{ GOOS="linux"; GOARCH=$config.TARGET_ARCH; CGO_ENABLED="0" } -ShowSafeError)
+        [void](Invoke-Native $pnpm @("install", "--frozen-lockfile") $source -ShowSafeError)
+        [void](Invoke-Native $pnpm @("build:web") $source @{ NITRO_PRESET="node-server"; NODE_ENV="production" } -ShowSafeError)
         Copy-Item -LiteralPath (Join-Path $source "apps/web/.output") -Destination (Join-Path $bundle "web") -Recurse
         if (-not (Test-Path -LiteralPath "$bundle/web/server/index.mjs")) { throw "Missing Nitro node-server output" }
         if (@(Get-ChildItem -LiteralPath "$bundle/web" -Recurse -File -Filter "*.node").Count -gt 0) { throw "Nitro output contains native modules; use a Linux build workflow instead" }
@@ -180,8 +199,8 @@ function Invoke-Deployment {
         }
         $args = @($remote, $config.INSTALL_DIR, $config.SERVICE_USER, $config.NODE_PATH, $Tag, $commit, $hash, $config.TARGET_ARCH, $config.APP_ADDR, $config.NITRO_PORT, $config.PUBLIC_ORIGIN, $config.DEPLOY_VERIFY_PUBLIC)
         $command = "sudo -n /bin/bash " + (Quote-Shell "$remote/deploy-remote.sh") + " " + (($args | ForEach-Object { Quote-Shell $_ }) -join " ")
-        Write-Host "Uploading and activating release; remote command output is suppressed"
-        [void](Invoke-Native $ssh ($sshArgs + @($command)) $root)
+        Write-Host "Uploading and activating release; sensitive output is redacted"
+        [void](Invoke-Native $ssh ($sshArgs + @($command)) $root -ShowSafeError)
         if ($config.DEPLOY_VERIFY_PUBLIC -eq "true") {
             Write-Host "Deployment healthy (local services and public HTTPS verified): $Tag ($commit)"
         } else {

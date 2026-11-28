@@ -26,6 +26,8 @@ const viewLabel = computed<string>(() => {
   const m = props.month
   return m ? `${m.year} 年 ${m.month} 月` : '加载中'
 })
+const atMinMonth = computed<boolean>(() => props.month !== null && props.month.year <= 2000 && props.month.month <= 1)
+const atMaxMonth = computed<boolean>(() => props.month !== null && props.month.year >= 2100 && props.month.month >= 12)
 
 // 星期一律用 UTC 算，避免服务端与客户端时区不同渲染出不同结果
 function weekdayIndex(iso: string): number {
@@ -46,8 +48,12 @@ function dayNumber(iso: string): string {
 // 所以每个格子单独给一个完整可读名。
 function dayAriaLabel(day: CalendarDay): string {
   const parts = [`${day.date} ${weekdayLabel(day.date)}`]
-  if (day.lunarLabel) parts.push(`农历${day.lunarLabel}`)
-  if (day.jieQi) parts.push(day.jieQi)
+  if (day.jieQi) {
+    parts.push(day.jieQi)
+    if (day.lunarLabel && day.lunarLabel !== day.jieQi) parts.push(`农历${day.lunarLabel}`)
+  } else if (day.lunarLabel) {
+    parts.push(`农历${day.lunarLabel}`)
+  }
   if (day.holiday) parts.push(day.holiday === 'holiday' ? '休息日' : '调休上班')
   parts.push(`${day.events.length} 个事件`)
   return parts.join('，')
@@ -152,9 +158,9 @@ async function toToday(): Promise<void> {
         <h2>日历</h2>
       </div>
       <div class="nav">
-        <button type="button" class="icon" aria-label="上一月" @click="shift(-1)">‹</button>
+        <button type="button" class="icon" aria-label="上一月" :disabled="atMinMonth" @click="shift(-1)">‹</button>
         <span class="view">{{ viewLabel }}</span>
-        <button type="button" class="icon" aria-label="下一月" @click="shift(1)">›</button>
+        <button type="button" class="icon" aria-label="下一月" :disabled="atMaxMonth" @click="shift(1)">›</button>
         <button type="button" class="today" @click="toToday">今天</button>
       </div>
     </header>
@@ -186,8 +192,8 @@ async function toToday(): Promise<void> {
                 {{ day.holiday === 'holiday' ? '休' : '班' }}
               </span>
             </span>
-            <span :class="lunarClass(day)">{{ day.lunarLabel }}</span>
             <span v-if="day.jieQi" class="jieqi">{{ day.jieQi }}</span>
+            <span v-else :class="lunarClass(day)">{{ day.lunarLabel }}</span>
             <span v-if="day.events.length" class="day-events">
               <span v-for="item in day.events.slice(0, 2)" :key="item.id" class="day-event">{{ item.title }}</span>
               <span v-if="day.events.length > 2" class="day-event more">+{{ day.events.length - 2 }}</span>
@@ -205,7 +211,7 @@ async function toToday(): Promise<void> {
             <div class="selected-copy">
               <h3>{{ selectedDay.date }}</h3>
               <p class="detail-sub">
-                {{ weekdayLabel(selectedDay.date) }} · {{ selectedDay.lunarLabel }}<template v-if="selectedDay.jieQi"> · {{ selectedDay.jieQi }}</template>
+                {{ weekdayLabel(selectedDay.date) }} · {{ selectedDay.lunarLabel }}<template v-if="selectedDay.jieQi && selectedDay.jieQi !== selectedDay.lunarLabel"> · {{ selectedDay.jieQi }}</template>
               </p>
             </div>
           </div>
@@ -268,7 +274,6 @@ async function toToday(): Promise<void> {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--paper-raised);
-  box-shadow: var(--shadow-soft);
 }
 
 .head {
@@ -313,10 +318,15 @@ h2 {
     background-color 160ms ease;
 }
 
-.icon:hover {
+.icon:hover:not(:disabled) {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-deep);
+}
+
+.icon:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .view {

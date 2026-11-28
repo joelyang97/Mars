@@ -1,0 +1,32 @@
+services:
+  api:
+    image: ${MARS_API_IMAGE:?Set the API image from the release manifest}
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - path: ./api.env
+        format: raw
+    environment:
+      APP_ENV: prod
+      APP_ADDR: 127.0.0.1:8080
+      TRUSTED_PROXIES: 127.0.0.1
+      COOKIE_SECURE: "true"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  web:
+    image: ${MARS_WEB_IMAGE:?Set the Web image from the release manifest}
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      NODE_ENV: production
+      NITRO_HOST: 127.0.0.1
+      NITRO_PORT: "3000"
+      NUXT_API_ORIGIN: http://127.0.0.1:8080
+      NUXT_TRUSTED_PROXIES: 127.0.0.1
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]

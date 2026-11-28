@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RssFeed } from '~/composables/useRss'
-import { feedLabel, formatRelativeTime } from '~/composables/useRss'
+import { feedLabel, formatRelativeTime, useRelativeNow } from '~/composables/useRss'
 
 definePageMeta({ middleware: 'auth' })
 
@@ -14,6 +14,7 @@ const { items, total, loading, loadError } = await useRssItems({
   limit: 50,
   filter: filterFeedId,
 })
+const now = useRelativeNow()
 
 function optionLabel(feed: RssFeed): string {
   const name = feedLabel(feed)
@@ -28,11 +29,6 @@ watch(feeds, (list) => {
     filterFeedId.value = ''
   }
 })
-
-// 外链只放行 http/https：feed 的 link 来自第三方内容，不能直接塞进 href
-function isSafeExternalLink(link: string): boolean {
-  return /^https?:\/\//i.test(link)
-}
 </script>
 
 <template>
@@ -93,7 +89,7 @@ function isSafeExternalLink(link: string): boolean {
               <p class="meta">
                 <span class="feed">{{ item.feedTitle }}</span>
                 <span class="dot">·</span>
-                <span>{{ formatRelativeTime(item.publishedAt) }}</span>
+                <span>{{ formatRelativeTime(item.publishedAt, now) }}</span>
               </p>
             </div>
             <span class="row-arrow" aria-hidden="true">↗</span>

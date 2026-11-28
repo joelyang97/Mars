@@ -37,9 +37,20 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 // WriteError 是 handler 的唯一错误出口：所有错误都在这里变成稳定契约。
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	e := errs.From(err)
+	reqID := RequestIDFrom(r.Context())
+	if e.Status >= http.StatusInternalServerError {
+		if log := loggerFrom(r.Context()); log != nil {
+			cause := e.Unwrap()
+			if cause != nil {
+				log.Error("http internal error", "method", r.Method, "path", r.URL.Path, "err", cause, "request_id", reqID)
+			} else {
+				log.Error("http internal error", "method", r.Method, "path", r.URL.Path, "err", e.Message, "request_id", reqID)
+			}
+		}
+	}
 	WriteJSON(w, e.Status, errorBody{
 		Error:     errorPayload{Code: string(e.Code), Message: e.Message},
-		RequestID: RequestIDFrom(r.Context()),
+		RequestID: reqID,
 	})
 }
 

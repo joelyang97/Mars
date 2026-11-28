@@ -1,0 +1,58 @@
+name: Deploy production
+
+on:
+  workflow_call:
+    inputs:
+      manifest-id:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  production:
+    name: Roll out on Linux
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production
+    concurrency:
+      group: mars-production
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ inputs.manifest-id }}
+          path: ${{ runner.temp }}/mars-release
+          merge-multiple: true
+      - name: Deploy over SSH
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          port=${DEPLOY_PORT:-22}
+          if [[ ! $DEPLOY_HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
+                ! $DEPLOY_USER =~ ^[a-z_][a-z0-9_-]*$ ||
+                ! $port =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
+            echo 'Set valid DEPLOY_HOST, DEPLOY_USER and optional DEPLOY_PORT in the production environment.' >&2
+            exit 1
+          fi
+          : "${SSH_KEY:?Set DEPLOY_SSH_KEY}" "${SSH_KNOWN_HOSTS:?Set DEPLOY_SSH_KNOWN_HOSTS}"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -f "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          unset SSH_KEY SSH_KNOWN_HOSTS
+          ssh -F /dev/null -T -i "$ssh_dir/key" -p "$port" -l "$DEPLOY_USER" \
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            -- "$DEPLOY_HOST" deploy < "$RUNNER_TEMP/mars-release/mars-images.json"

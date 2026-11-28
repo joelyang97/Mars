@@ -2,6 +2,7 @@ package rss
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -20,6 +21,9 @@ func NewPoller(svc *Service, log *slog.Logger, interval time.Duration) *Poller {
 		refresh: func(ctx context.Context) {
 			results, err := svc.RefreshAll(ctx)
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return
+				}
 				log.Warn("rss poll failed", "reason", err.Error())
 				return
 			}

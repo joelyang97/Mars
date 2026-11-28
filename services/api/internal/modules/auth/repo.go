@@ -154,8 +154,16 @@ func (r *Repo) DeleteUser(ctx context.Context, userID string) error {
 	return err
 }
 
-func (r *Repo) CountUsers(ctx context.Context) (int, error) {
-	var n int
-	err := r.pool.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n)
-	return n, err
+// DeleteExpiredSessions 删除已过期或已吊销的历史会话。
+func (r *Repo) DeleteExpiredSessions(ctx context.Context) (int64, error) {
+	const q = `
+		DELETE FROM sessions
+		WHERE idle_expires_at <= now()
+		   OR absolute_expires_at <= now()
+		   OR revoked_at IS NOT NULL`
+	tag, err := r.pool.Exec(ctx, q)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }

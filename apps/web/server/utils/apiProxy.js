@@ -3,6 +3,12 @@ import { isIP } from 'node:net'
 import { getProxyRequestHeaders, getRequestProtocol, sendProxy, setResponseHeader, setResponseStatus } from 'h3'
 
 const MAX_BODY_BYTES = 64 << 10
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
+
+function safeRequestId(raw) {
+  const value = typeof raw === 'string' ? raw : ''
+  return REQUEST_ID_PATTERN.test(value) ? value : randomBytes(8).toString('hex')
+}
 
 function normalizeIP(address = '') {
   return address.startsWith('::ffff:') ? address.slice(7) : address
@@ -78,19 +84,28 @@ async function limitedBody(event) {
 export async function proxyApiRequest(event, { apiOrigin, trustedProxies = '', timeout = 300_000 }) {
   const body = await limitedBody(event)
   if (body === null) {
-    const requestId = String(event.node.req.headers['x-request-id'] || randomBytes(8).toString('hex'))
+    const requestId = safeRequestId(event.node.req.headers['x-request-id'])
     setResponseStatus(event, 413)
     setResponseHeader(event, 'connection', 'close')
     setResponseHeader(event, 'x-request-id', requestId)
     setResponseHeader(event, 'x-content-type-options', 'nosniff')
     return { error: { code: 'validation_failed', message: '请求体过大' }, requestId }
   }
-  return sendProxy(event, `${apiOrigin}${event.path}`, {
-    fetchOptions: {
-      method: event.method,
-      headers: { ...getProxyRequestHeaders(event), ...forwardingHeaders(event, trustedProxies) },
-      body,
-      signal: AbortSignal.timeout(timeout),
-    },
-  })
+  const clientAbort = new AbortController()
+  const onClose = () => {
+    if (!event.node.res.writableEnded) clientAbort.abort()
+  }
+  event.node.req.once('close', onClose)
+  try {
+    return await sendProxy(event, `${apiOrigin}${event.path}`, {
+      fetchOptions: {
+        method: event.method,
+        headers: { ...getProxyRequestHeaders(event), ...forwardingHeaders(event, trustedProxies) },
+        body,
+        signal: AbortSignal.any([AbortSignal.timeout(timeout), clientAbort.signal]),
+      },
+    })
+  } finally {
+    event.node.req.off('close', onClose)
+  }
 }

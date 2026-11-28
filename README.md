@@ -46,7 +46,7 @@ Nuxt 直接对外时使用 socket 客户端地址、实际协议和 Host，覆�
 
 Windows 本地按已发布 tag 构建 Go Linux 二进制和 Nuxt，经 SSH 部署到已有 HTTPS 代理后的 Ubuntu/systemd：见 [部署说明](docs/deployment.md)。先复制 `.env.deploy.example` 为被忽略的 `.env.deploy.local`，填写连接与生产配置，再运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy.ps1 -Tag vX.Y.Z`。脚本只迁移已有数据库，不创建数据库或账号。
 
-[TeamCity CI/CD](docs/teamcity.md) 提供分支验证和正式 tag 的手动发布入口。
+GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发布到 GHCR，再按 digest 部署到已配置的 Linux Docker 主机。镜像地址、生产环境配置与验收步骤见[容器镜像发布与部署](docs/container-publishing.md)。
 
 ## 账号管理
 

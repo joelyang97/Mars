@@ -52,6 +52,10 @@ try {
     $ps = Join-Path $PSHOME "powershell.exe"
     if (-not (Test-Path -LiteralPath $ps)) { $ps = Join-Path $PSHOME "pwsh.exe" }
     Assert-Throws { Invoke-Native $ps @("-NoProfile", "-NonInteractive", "-Command", "exit 23") $root } "native nonzero exit propagated"
+    $safeSummary = Format-SafeErrorSummary "line1`nLocal health checks failed"
+    Assert ($safeSummary -eq "Local health checks failed") "safe diagnostic stderr preserved"
+    $redactedSummary = Format-SafeErrorSummary "failed: postgres://user:pass@host/db"
+    Assert ($redactedSummary -eq "output suppressed to protect secrets") "secret-like stderr redacted"
     $expectedDrive = [IO.Path]::GetPathRoot($env:SystemRoot).TrimEnd("\")
     $childDrive = Invoke-Native $ps @("-NoProfile", "-NonInteractive", "-Command", '[Console]::Write($env:SystemDrive)') $root
     Assert ($childDrive -eq $expectedDrive) "Windows SystemDrive survives native environment isolation"
@@ -84,7 +88,7 @@ try {
     $script:mockWorkPaths = New-Object Collections.Generic.List[string]
     function Get-Command { param([string]$Name, [string]$ErrorAction); return @{ Source=("C:\mock\" + $Name) } }
     function Invoke-Native {
-        param([string]$File, [string[]]$Arguments, [string]$Directory, [hashtable]$ExtraEnv=@{}, [string]$InputText="")
+        param([string]$File, [string[]]$Arguments, [string]$Directory, [hashtable]$ExtraEnv=@{}, [string]$InputText="", [switch]$ShowSafeError)
         $name = [IO.Path]::GetFileName($File)
         $script:calls.Add(@{ Name=$name; Args=$Arguments; Env=$ExtraEnv; Input=$InputText })
         if ($name -eq "git.exe" -and $Arguments[0] -eq "rev-parse") { return ("a" * 40) }

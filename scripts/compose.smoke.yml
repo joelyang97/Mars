@@ -1,0 +1,32 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: mars
+      POSTGRES_DB: mars_test
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, mars, -d, mars_test]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  api:
+    image: ${API_IMAGE:?Set API_IMAGE to the locally built API image}
+    pull_policy: never
+    environment:
+      APP_ENV: dev
+      APP_ADDR: :8080
+      POSTGRES_URL: postgres://mars@db:5432/mars_test?sslmode=disable
+      RSS_POLL_INTERVAL: "0"
+      TRUSTED_PROXIES: ${SMOKE_WEB_IP:-127.0.0.1}
+    ports:
+      - "127.0.0.1::8080"
+  web:
+    image: ${WEB_IMAGE:?Set WEB_IMAGE to the locally built Web image}
+    pull_policy: never
+    environment:
+      NUXT_API_ORIGIN: http://api:8080
+    ports:
+      - "127.0.0.1::3000"

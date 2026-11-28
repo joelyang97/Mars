@@ -65,11 +65,6 @@ func (s *Service) CreateFeed(ctx context.Context, rawURL string) (Feed, error) {
 	if err != nil {
 		return Feed{}, err
 	}
-	if _, err := s.repo.FeedByURL(ctx, normalized); err == nil {
-		return Feed{}, errs.New(errs.CodeConflict, http.StatusConflict, "该订阅源已存在")
-	} else if !errors.Is(err, ErrNotFound) {
-		return Feed{}, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
-	}
 
 	feed := Feed{ID: uuid.NewString(), URL: normalized}
 	if err := s.repo.CreateFeed(ctx, feed, maxFeeds); err != nil {
@@ -99,14 +94,14 @@ func (s *Service) DeleteFeed(ctx context.Context, id string) error {
 }
 
 func (s *Service) RefreshFeed(ctx context.Context, id string) (RefreshResult, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return RefreshResult{}, errs.New(errs.CodeNotFound, http.StatusNotFound, "订阅源不存在")
+	}
 	if !s.refreshMu.TryLock() {
 		return RefreshResult{}, errs.New(errs.CodeConflict, http.StatusConflict, "刷新正在进行，请稍后再试")
 	}
 	defer s.refreshMu.Unlock()
 
-	if _, err := uuid.Parse(id); err != nil {
-		return RefreshResult{}, errs.New(errs.CodeNotFound, http.StatusNotFound, "订阅源不存在")
-	}
 	feed, err := s.repo.FeedByID(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return RefreshResult{}, errs.New(errs.CodeNotFound, http.StatusNotFound, "订阅源不存在")
@@ -127,6 +122,9 @@ func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
 
 	feeds, err := s.repo.Feeds(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, context.Canceled
+		}
 		return nil, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
 	}
 
@@ -134,14 +132,26 @@ func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
 	var wg sync.WaitGroup
 	// 用带缓冲的 channel 当信号量，不引入 x/sync。
 	sem := make(chan struct{}, refreshConcurrency)
+loop:
 	for i, feed := range feeds {
+		select {
+		case <-ctx.Done():
+			break loop
+		case sem <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			<-sem
+			break loop
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(idx int, f Feed) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			res, err := s.refresh(ctx, f)
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return
+				}
 				s.log.Warn("rss refresh failed", "feed_id", f.ID, "reason", err.Error())
 				results[idx] = RefreshResult{FeedID: f.ID, Error: "内部错误，本次抓取未完成"}
 				return
@@ -150,6 +160,9 @@ func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
 		}(i, feed)
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return results, nil
 }
 
@@ -158,8 +171,14 @@ func (s *Service) refresh(ctx context.Context, feed Feed) (RefreshResult, error)
 	now := s.now()
 	parsed, fetchErr := s.fetcher.Fetch(ctx, feed.URL)
 	if fetchErr != nil {
+		if errors.Is(fetchErr, context.Canceled) && ctx.Err() != nil {
+			return RefreshResult{}, context.Canceled
+		}
 		reason := fetchErr.Error()
 		if err := s.repo.UpdateFeedFetch(ctx, feed.ID, feed.Title, now, reason); err != nil {
+			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+				return RefreshResult{}, context.Canceled
+			}
 			return RefreshResult{}, errs.Internal(fmt.Errorf("记录抓取失败: %w", err))
 		}
 		s.log.Warn("rss fetch failed", "feed_id", feed.ID, "reason", reason)
@@ -186,7 +205,13 @@ func (s *Service) refresh(ctx context.Context, feed Feed) (RefreshResult, error)
 
 	feed.Title = title
 	added, remaining, err := s.repo.SaveFetch(ctx, feed, items, now, itemKeepLimit)
+	if errors.Is(err, ErrNotFound) {
+		return RefreshResult{FeedID: feed.ID, Error: "订阅源不存在"}, nil
+	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			return RefreshResult{}, context.Canceled
+		}
 		return RefreshResult{}, errs.Internal(fmt.Errorf("保存抓取结果: %w", err))
 	}
 	return RefreshResult{FeedID: feed.ID, Added: added, Total: remaining}, nil
@@ -284,5 +309,6 @@ func normalizeFeedURL(raw string) (string, error) {
 	if parsed.Host == "" {
 		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "url 缺少主机名")
 	}
+	parsed.Host = strings.ToLower(parsed.Host)
 	return parsed.String(), nil
 }
