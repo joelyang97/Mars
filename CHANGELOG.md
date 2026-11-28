@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-11-28
+
+### Fixed
+
+- 修复镜像发布工作流漏传两项 SSH 密钥的问题，使生产部署任务在审批后可以读取 `production` 环境中的部署凭据
+
 ## [0.3.1] - 2026-11-28
 
 ### Changed

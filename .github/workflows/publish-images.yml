@@ -150,3 +150,6 @@ jobs:
     uses: ./.github/workflows/deploy-production.yml
     with:
       manifest-id: ${{ needs.publish.outputs.manifest_id }}
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}

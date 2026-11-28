@@ -6,6 +6,11 @@ on:
       manifest-id:
         required: true
         type: string
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: true
+      DEPLOY_SSH_KNOWN_HOSTS:
+        required: true
 
 permissions:
   contents: read
