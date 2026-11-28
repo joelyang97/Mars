@@ -89,7 +89,6 @@
 | 改动代理头、64 KiB/300s 边界、SSR Cookie、改密锁行、限流或并发上限 | [docs/adr/0002-proxy-and-session-boundaries.md](docs/adr/0002-proxy-and-session-boundaries.md) |
 | 分支操作、提交格式、版本递增、写 CHANGELOG | [docs/git工作流说明.md](docs/git工作流说明.md) |
 | 改动 Ubuntu SSH 部署脚本、Nginx 示例、回滚流程 | [docs/deployment.md](docs/deployment.md) |
-| 改动 TeamCity CI 或生产发布流水线 | [docs/teamcity.md](docs/teamcity.md) |
 
 ## 7. 完成定义与提交规范
 
