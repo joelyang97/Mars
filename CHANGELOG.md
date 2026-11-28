@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-28
+
+### Changed
+
+- 切换到 GitHub Actions 执行 CI，正式标签构建并验证 API 与 Web 容器镜像，发布至 GHCR 后触发 Ubuntu 生产部署
+
 ### Fixed
 
 - 修复登录限流预约退还归零未删除空桶导致的内存增长风险，并为限流桶增加容量上限
