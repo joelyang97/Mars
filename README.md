@@ -2,7 +2,9 @@
 
 个人站点。前端 Nuxt 4 + TypeScript，后端 Go，数据库 PostgreSQL。
 
-功能按“纵向切片”逐条添加；当前有四条：**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**。
+功能按“纵向切片”逐条添加，现有**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**和**记账**。
+
+记账入口为 `/ledger`，支持账户和收支分类管理、录入与补记、转账、信用账户还款和关联退款。信用欠款账户提供信用卡、支付宝花呗和京东白条预设，结清后可归档。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。详见[记账模块接口契约](docs/记账模块接口契约.md)。
 
 ## 目录
 
@@ -11,7 +13,7 @@ apps/web/                 Nuxt 4 前端（SSR + 同源反代）
 services/api/             Go 后端
   cmd/api/                唯一入口：serve / migrate / db-create / user-create / user-passwd / user-delete / version
   internal/app/           唯一组装点
-  internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes（现有 auth、calendar、rss、worldclock）
+  internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes
   internal/               平台能力以顶层平级包存在：config / logger / db / httpx / errs / authn / ratelimit / buildinfo
   migrations/             内嵌进二进制的 SQL 迁移
 docs/adr/                 架构决策记录
@@ -77,10 +79,17 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | worldclock | GET | `/api/world-clock/zones` | requireUser | 列出当前用户选择的时区 |
 | worldclock | POST | `/api/world-clock/zones` | requireUser | 添加 IANA 时区；重复或超过 12 个返回 409 |
 | worldclock | DELETE | `/api/world-clock/zones/{id}` | requireUser | 移除当前用户的一个时区 |
+| ledger | GET / POST / PATCH | `/api/ledger/accounts`、`/api/ledger/categories` | requireUser | 查询、新建、编辑、归档或恢复账户及分类，编辑使用 `/{id}` |
+| ledger | GET / POST / PATCH / DELETE | `/api/ledger/transactions` | requireUser | 查询与维护收支、转账、还款和退款，详情、编辑和删除使用 `/{id}` |
+| ledger | POST | `/api/ledger/transactions/preview` | requireUser | 预览支出对分类预算的影响，以及信用账户还款后的待还欠款与可抵扣额 |
+| ledger | GET | `/api/ledger/budget` | requireUser | 查询月度预算、待分配资金和分类可用额 |
+| ledger | POST | `/api/ledger/budget/movements` | requireUser | 拨款、挪款、退回或覆盖当前月超支 |
+| ledger | GET | `/api/ledger/budget/categories/{id}/activity` | requireUser | 分页查询分类预算扣减及退款明细 |
+| ledger | GET | `/api/ledger/reports` | requireUser | 查询月度收支、六个月趋势和净支出分类排行 |
 | 运维 | GET | `/healthz` | 公开 | 进程存活，返回 `{status, version}` |
 | 运维 | GET | `/readyz` | 公开 | 包含数据库连通性 |
 
-**auth / calendar / rss / worldclock 四个模块的端点全部要求登录，唯一例外是登录本身**；RSS 的写端点额外要求 `owner`，`editor` 只能读取。`/healthz`、`/readyz` 是运维探针。
+业务端点要求登录，登录入口和 `/healthz`、`/readyz` 运维探针可公开访问。RSS 写端点需要 `owner` 权限。记账端点按当前登录用户隔离数据。
 
 错误统一为 `{"error":{"code","message"},"requestId"}`（`requestId` 字段恒在，缺失时为空串），前端只应依赖 `code`。
 

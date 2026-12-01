@@ -33,6 +33,7 @@ async function signOut(): Promise<void> {
         </div>
 
         <nav class="topnav" aria-label="主要功能">
+          <NuxtLink class="topnav-link" to="/ledger">记账</NuxtLink>
           <NuxtLink class="topnav-link" to="/rss">订阅</NuxtLink>
           <a class="topnav-link" href="#world-clock">世界时钟</a>
         </nav>

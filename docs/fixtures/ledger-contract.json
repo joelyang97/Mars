@@ -1,0 +1,501 @@
+{
+  "scenarios": [
+    {
+      "id": "empty-book",
+      "today": "2026-12-03",
+      "seed": {},
+      "steps": [
+        {
+          "id": "list-empty",
+          "request": { "method": "GET", "path": "/api/ledger/transactions" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "book": { "initialized": false, "currency": "CNY", "timeZone": "Asia/Shanghai", "today": "2026-12-03", "currentMonth": "2026-12" },
+              "month": "2026-12",
+              "summary": { "incomeMinor": 0, "netExpenseMinor": 0, "netIncomeMinor": 0 },
+              "transactions": [],
+              "nextCursor": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "manual-entry-and-retry",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "银行卡", "preset": "bank_card", "openingDate": "2026-11-01", "openingAmountMinor": 100000 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "餐饮", "kind": "expense" },
+          { "id": "00000000-0000-4000-8000-000000000012", "name": "交通", "kind": "expense" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "record-lunch",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "expense", "date": "2026-12-03", "amountMinor": 2800, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000011", "note": "午餐" }
+          },
+          "expect": {
+            "status": 201,
+            "bodyContains": { "transaction": { "kind": "expense", "date": "2026-12-03", "amountMinor": 2800, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000011", "note": "午餐", "version": 1 } }
+          }
+        },
+        {
+          "id": "retry-lunch",
+          "replays": "record-lunch",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "expense", "date": "2026-12-03", "amountMinor": 2800, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000011", "note": "午餐" }
+          },
+          "expect": { "status": 201 }
+        },
+        {
+          "id": "reject-operation-id-reuse",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "expense", "date": "2026-12-03", "amountMinor": 2900, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000011", "note": "午餐" }
+          },
+          "expect": { "status": 409, "bodyContains": { "error": { "code": "ledger_operation_conflict" } } }
+        },
+        {
+          "id": "backdate-transport",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000102", "kind": "expense", "date": "2026-12-01", "amountMinor": 1250, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000012" }
+          },
+          "expect": { "status": 201, "bodyContains": { "transaction": { "date": "2026-12-01", "amountMinor": 1250, "note": "", "version": 1 } } }
+        },
+        {
+          "id": "first-page-with-whole-month-summary",
+          "request": { "method": "GET", "path": "/api/ledger/transactions?limit=1" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "month": "2026-12",
+              "summary": { "incomeMinor": 0, "netExpenseMinor": 4050, "netIncomeMinor": -4050 },
+              "transactions": [{ "kind": "expense", "date": "2026-12-03", "amountMinor": 2800 }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "huabei-opening-and-purchase",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "支付宝余额", "preset": "alipay_balance", "openingDate": "2026-12-01", "openingAmountMinor": 100000 },
+          { "id": "00000000-0000-4000-8000-000000000002", "name": "支付宝花呗", "preset": "huabei", "openingDate": "2026-12-01", "openingAmountMinor": 30000 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "购物", "kind": "expense" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "purchase-with-huabei",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "expense", "date": "2026-12-03", "amountMinor": 12000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 201, "bodyContains": { "transaction": { "amountMinor": 12000 } } }
+        },
+        {
+          "id": "separate-wallet-and-credit-balances",
+          "request": { "method": "GET", "path": "/api/ledger/accounts" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "book": { "initialized": true, "currency": "CNY", "timeZone": "Asia/Shanghai", "today": "2026-12-03", "currentMonth": "2026-12" },
+              "totals": { "assetTotalMinor": 100000, "creditDebtMinor": 42000 },
+              "accounts": [
+                { "id": "00000000-0000-4000-8000-000000000001", "name": "支付宝余额", "kind": "wallet", "preset": "alipay_balance", "openingDate": "2026-12-01", "openingAmountMinor": 100000, "balanceMinor": 100000, "archived": false },
+                { "id": "00000000-0000-4000-8000-000000000002", "name": "支付宝花呗", "kind": "credit", "preset": "huabei", "openingDate": "2026-12-01", "openingAmountMinor": 30000, "balanceMinor": -42000, "archived": false }
+              ]
+            }
+          }
+        },
+        {
+          "id": "opening-debt-excluded-from-expenses",
+          "request": { "method": "GET", "path": "/api/ledger/transactions" },
+          "expect": { "status": 200, "bodyContains": { "summary": { "incomeMinor": 0, "netExpenseMinor": 12000, "netIncomeMinor": -12000 } } }
+        },
+        {
+          "id": "total-debt-deducted-from-budget-funds",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "book": { "initialized": true, "currency": "CNY", "timeZone": "Asia/Shanghai", "today": "2026-12-03", "currentMonth": "2026-12" },
+              "month": "2026-12", "asOfDate": "2026-12-03", "canEdit": true, "budgetFundsMinor": 58000, "unassignedMinor": 58000,
+              "categories": [
+                { "categoryId": "00000000-0000-4000-8000-000000000011", "name": "购物", "archived": false, "carryoverMinor": 0, "netAssignedMinor": 0, "netUsedMinor": 12000, "availableMinor": -12000 }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "baitiao-principal-and-fee",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "银行卡", "preset": "bank_card", "openingDate": "2026-12-01", "openingAmountMinor": 50000 },
+          { "id": "00000000-0000-4000-8000-000000000002", "name": "京东白条", "preset": "jd_baitiao", "openingDate": "2026-12-01", "openingAmountMinor": 20000 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "手续费与利息", "kind": "expense" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "preview-overpayment",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions/preview",
+            "body": { "kind": "transfer", "date": "2026-12-03", "amountMinor": 25000, "fromAccountId": "00000000-0000-4000-8000-000000000001", "toAccountId": "00000000-0000-4000-8000-000000000002" }
+          },
+          "expect": { "status": 200, "bodyContains": { "kind": "transfer", "debtBeforeMinor": 20000, "debtAfterMinor": 0, "offsetBeforeMinor": 0, "offsetAfterMinor": 5000 } }
+        },
+        {
+          "id": "repay-principal",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "transfer", "date": "2026-12-03", "amountMinor": 10000, "fromAccountId": "00000000-0000-4000-8000-000000000001", "toAccountId": "00000000-0000-4000-8000-000000000002" }
+          },
+          "expect": { "status": 201, "bodyContains": { "transaction": { "kind": "transfer", "amountMinor": 10000 } } }
+        },
+        {
+          "id": "pay-fee",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000102", "kind": "expense", "date": "2026-12-03", "amountMinor": 500, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 201, "bodyContains": { "transaction": { "kind": "expense", "amountMinor": 500 } } }
+        },
+        {
+          "id": "check-bank-and-debt",
+          "request": { "method": "GET", "path": "/api/ledger/accounts" },
+          "expect": { "status": 200, "bodyContains": { "totals": { "assetTotalMinor": 39500, "creditDebtMinor": 10000 } } }
+        },
+        {
+          "id": "only-fee-is-expense",
+          "request": { "method": "GET", "path": "/api/ledger/reports?month=2026-12" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "book": { "initialized": true, "currency": "CNY", "timeZone": "Asia/Shanghai", "today": "2026-12-03", "currentMonth": "2026-12" },
+              "month": "2026-12", "summary": { "incomeMinor": 0, "netExpenseMinor": 500, "netIncomeMinor": -500 },
+              "trend": [
+                { "month": "2026-07", "incomeMinor": 0, "netExpenseMinor": 0, "netIncomeMinor": 0 },
+                { "month": "2026-08", "incomeMinor": 0, "netExpenseMinor": 0, "netIncomeMinor": 0 },
+                { "month": "2026-09", "incomeMinor": 0, "netExpenseMinor": 0, "netIncomeMinor": 0 },
+                { "month": "2026-10", "incomeMinor": 0, "netExpenseMinor": 0, "netIncomeMinor": 0 },
+                { "month": "2026-11", "incomeMinor": 0, "netExpenseMinor": 0, "netIncomeMinor": 0 },
+                { "month": "2026-12", "incomeMinor": 0, "netExpenseMinor": 500, "netIncomeMinor": -500 }
+              ],
+              "expenseCategories": [{ "categoryId": "00000000-0000-4000-8000-000000000011", "name": "手续费与利息", "netExpenseMinor": 500 }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "cross-month-refund",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "银行卡", "preset": "bank_card", "openingDate": "2026-11-01", "openingAmountMinor": 100000 },
+          { "id": "00000000-0000-4000-8000-000000000002", "name": "信用卡", "preset": "credit_card", "openingDate": "2026-11-01", "openingAmountMinor": 0 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "餐饮", "kind": "expense" }
+        ],
+        "transactions": [
+          { "id": "00000000-0000-4000-8000-000000000021", "kind": "expense", "date": "2026-11-29", "amountMinor": 35000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011", "createdAt": "2026-11-29T05:00:00Z" },
+          { "id": "00000000-0000-4000-8000-000000000022", "kind": "transfer", "date": "2026-11-30", "amountMinor": 35000, "fromAccountId": "00000000-0000-4000-8000-000000000001", "toAccountId": "00000000-0000-4000-8000-000000000002", "createdAt": "2026-11-30T05:00:00Z" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "refund-to-bank-in-december",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "refund", "date": "2026-12-01", "amountMinor": 3000, "accountId": "00000000-0000-4000-8000-000000000001", "originalExpenseId": "00000000-0000-4000-8000-000000000021" }
+          },
+          "expect": {
+            "status": 201,
+            "bodyContains": { "transaction": { "kind": "refund", "date": "2026-12-01", "amountMinor": 3000, "originalExpenseId": "00000000-0000-4000-8000-000000000021", "categoryId": "00000000-0000-4000-8000-000000000011" } }
+          }
+        },
+        {
+          "id": "reject-cumulative-refund-over-limit",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000102", "kind": "refund", "date": "2026-12-03", "amountMinor": 32001, "accountId": "00000000-0000-4000-8000-000000000001", "originalExpenseId": "00000000-0000-4000-8000-000000000021" }
+          },
+          "expect": { "status": 409, "bodyContains": { "error": { "code": "ledger_refund_conflict" } } }
+        },
+        {
+          "id": "cannot-delete-expense-with-refund",
+          "request": { "method": "DELETE", "path": "/api/ledger/transactions/00000000-0000-4000-8000-000000000021", "body": { "expectedVersion": 1 } },
+          "expect": { "status": 409, "bodyContains": { "error": { "code": "ledger_refund_conflict" } } }
+        },
+        {
+          "id": "november-retains-original-expense",
+          "request": { "method": "GET", "path": "/api/ledger/transactions?month=2026-11" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "book": { "initialized": true, "currency": "CNY", "timeZone": "Asia/Shanghai", "today": "2026-12-03", "currentMonth": "2026-12" },
+              "month": "2026-11",
+              "summary": { "incomeMinor": 0, "netExpenseMinor": 35000, "netIncomeMinor": -35000 },
+              "transactions": [
+                { "id": "00000000-0000-4000-8000-000000000022", "kind": "transfer", "date": "2026-11-30", "amountMinor": 35000, "note": "", "version": 1, "createdAt": "2026-11-30T05:00:00Z", "fromAccountId": "00000000-0000-4000-8000-000000000001", "toAccountId": "00000000-0000-4000-8000-000000000002" },
+                { "id": "00000000-0000-4000-8000-000000000021", "kind": "expense", "date": "2026-11-29", "amountMinor": 35000, "note": "", "version": 1, "createdAt": "2026-11-29T05:00:00Z", "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" }
+              ],
+              "nextCursor": null
+            }
+          }
+        },
+        {
+          "id": "december-shows-negative-net-expense",
+          "request": { "method": "GET", "path": "/api/ledger/transactions?month=2026-12&categoryId=00000000-0000-4000-8000-000000000011" },
+          "expect": { "status": 200, "bodyContains": { "month": "2026-12", "summary": { "incomeMinor": 0, "netExpenseMinor": -3000, "netIncomeMinor": 3000 } } }
+        },
+        {
+          "id": "refund-restores-category-funds",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": {
+            "status": 200,
+            "bodyContains": { "budgetFundsMinor": 68000, "unassignedMinor": 65000, "categories": [{ "carryoverMinor": 0, "netAssignedMinor": 0, "netUsedMinor": -3000, "availableMinor": 3000 }] }
+          }
+        },
+        {
+          "id": "drill-down-to-refund",
+          "request": { "method": "GET", "path": "/api/ledger/budget/categories/00000000-0000-4000-8000-000000000011/activity" },
+          "expect": { "status": 200, "bodyContains": { "month": "2026-12", "netUsedMinor": -3000, "entries": [{ "kind": "refund", "date": "2026-12-01", "amountMinor": 3000, "budgetUsedMinor": -3000 }], "nextCursor": null } }
+        }
+      ]
+    },
+    {
+      "id": "budget-overspending-and-movement",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "银行卡", "preset": "bank_card", "openingDate": "2026-12-01", "openingAmountMinor": 0 },
+          { "id": "00000000-0000-4000-8000-000000000002", "name": "信用卡", "preset": "credit_card", "openingDate": "2026-12-01", "openingAmountMinor": 0 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "餐饮", "kind": "expense" },
+          { "id": "00000000-0000-4000-8000-000000000012", "name": "交通", "kind": "expense" },
+          { "id": "00000000-0000-4000-8000-000000000013", "name": "工资", "kind": "income" }
+        ],
+        "transactions": [
+          { "id": "00000000-0000-4000-8000-000000000021", "kind": "income", "date": "2026-12-01", "amountMinor": 100000, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000013" }
+        ],
+        "budgetMovements": [
+          { "id": "00000000-0000-4000-8000-000000000031", "month": "2026-12", "kind": "allocate", "amountMinor": 30000, "fromCategoryId": null, "toCategoryId": "00000000-0000-4000-8000-000000000011" },
+          { "id": "00000000-0000-4000-8000-000000000032", "month": "2026-12", "kind": "allocate", "amountMinor": 20000, "fromCategoryId": null, "toCategoryId": "00000000-0000-4000-8000-000000000012" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "cannot-allocate-more-than-available",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/budget/movements",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "month": "2026-12", "kind": "allocate", "amountMinor": 50100, "fromCategoryId": null, "toCategoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 409, "bodyContains": { "error": { "code": "ledger_budget_conflict" } } }
+        },
+        {
+          "id": "preview-overspending",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions/preview",
+            "body": { "kind": "expense", "date": "2026-12-03", "amountMinor": 35000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 200, "bodyContains": { "kind": "expense", "month": "2026-12", "availableBeforeMinor": 30000, "availableAfterMinor": -5000, "budgetUsedMinor": 35000 } }
+        },
+        {
+          "id": "record-overspending",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000102", "kind": "expense", "date": "2026-12-03", "amountMinor": 35000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 201 }
+        },
+        {
+          "id": "show-overspent-category",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "budgetFundsMinor": 65000, "unassignedMinor": 45000,
+              "categories": [
+                { "categoryId": "00000000-0000-4000-8000-000000000011", "availableMinor": -5000 },
+                { "categoryId": "00000000-0000-4000-8000-000000000012", "availableMinor": 20000 }
+              ]
+            }
+          }
+        },
+        {
+          "id": "move-transport-funds-to-food",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/budget/movements",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000103", "month": "2026-12", "kind": "move", "amountMinor": 5000, "fromCategoryId": "00000000-0000-4000-8000-000000000012", "toCategoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 201, "bodyContains": { "movement": { "month": "2026-12", "kind": "move", "amountMinor": 5000 } } }
+        },
+        {
+          "id": "repay-card-without-changing-budget-funds",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000104", "kind": "transfer", "date": "2026-12-03", "amountMinor": 35000, "fromAccountId": "00000000-0000-4000-8000-000000000001", "toAccountId": "00000000-0000-4000-8000-000000000002" }
+          },
+          "expect": { "status": 201 }
+        },
+        {
+          "id": "check-adjusted-budget",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": {
+            "status": 200,
+            "bodyContains": {
+              "budgetFundsMinor": 65000, "unassignedMinor": 50000,
+              "categories": [
+                { "categoryId": "00000000-0000-4000-8000-000000000011", "netAssignedMinor": 35000, "netUsedMinor": 35000, "availableMinor": 0 },
+                { "categoryId": "00000000-0000-4000-8000-000000000012", "netAssignedMinor": 15000, "netUsedMinor": 0, "availableMinor": 15000 }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "rollover-and-historical-edit",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "银行卡", "preset": "bank_card", "openingDate": "2026-11-01", "openingAmountMinor": 100000 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "餐饮", "kind": "expense" },
+          { "id": "00000000-0000-4000-8000-000000000012", "name": "交通", "kind": "expense" }
+        ],
+        "transactions": [
+          { "id": "00000000-0000-4000-8000-000000000021", "kind": "expense", "date": "2026-11-30", "amountMinor": 6000, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000012" }
+        ],
+        "budgetMovements": [
+          { "id": "00000000-0000-4000-8000-000000000031", "month": "2026-11", "kind": "allocate", "amountMinor": 20000, "fromCategoryId": null, "toCategoryId": "00000000-0000-4000-8000-000000000011" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "view-previous-month",
+          "request": { "method": "GET", "path": "/api/ledger/budget?month=2026-11" },
+          "expect": {
+            "status": 200,
+            "bodyContains": { "month": "2026-11", "asOfDate": "2026-11-30", "canEdit": false, "budgetFundsMinor": 94000, "unassignedMinor": 74000, "categories": [{ "availableMinor": 20000 }, { "availableMinor": -6000 }] }
+          }
+        },
+        {
+          "id": "roll-over-positive-only",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": {
+            "status": 200,
+            "bodyContains": { "month": "2026-12", "asOfDate": "2026-12-03", "canEdit": true, "budgetFundsMinor": 94000, "unassignedMinor": 74000, "categories": [{ "carryoverMinor": 20000, "availableMinor": 20000 }, { "carryoverMinor": 0, "availableMinor": 0 }] }
+          }
+        },
+        {
+          "id": "edit-previous-month-with-current-version",
+          "request": {
+            "method": "PATCH",
+            "path": "/api/ledger/transactions/00000000-0000-4000-8000-000000000021",
+            "body": { "expectedVersion": 1, "kind": "expense", "date": "2026-11-30", "amountMinor": 8000, "accountId": "00000000-0000-4000-8000-000000000001", "categoryId": "00000000-0000-4000-8000-000000000012" }
+          },
+          "expect": { "status": 200, "bodyContains": { "transaction": { "amountMinor": 8000, "version": 2 } } }
+        },
+        {
+          "id": "reject-stale-delete",
+          "request": { "method": "DELETE", "path": "/api/ledger/transactions/00000000-0000-4000-8000-000000000021", "body": { "expectedVersion": 1 } },
+          "expect": { "status": 409, "bodyContains": { "error": { "code": "ledger_version_conflict" } } }
+        },
+        {
+          "id": "recompute-current-month",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": {
+            "status": 200,
+            "bodyContains": { "budgetFundsMinor": 92000, "unassignedMinor": 72000, "categories": [{ "carryoverMinor": 20000, "availableMinor": 20000 }, { "carryoverMinor": 0, "availableMinor": 0 }] }
+          }
+        }
+      ]
+    },
+    {
+      "id": "credit-offset-is-not-spendable-cash",
+      "today": "2026-12-03",
+      "seed": {
+        "accounts": [
+          { "id": "00000000-0000-4000-8000-000000000001", "name": "银行卡", "preset": "bank_card", "openingDate": "2026-11-01", "openingAmountMinor": 100000 },
+          { "id": "00000000-0000-4000-8000-000000000002", "name": "信用卡", "preset": "credit_card", "openingDate": "2026-11-01", "openingAmountMinor": 0 }
+        ],
+        "categories": [
+          { "id": "00000000-0000-4000-8000-000000000011", "name": "餐饮", "kind": "expense" }
+        ],
+        "transactions": [
+          { "id": "00000000-0000-4000-8000-000000000021", "kind": "expense", "date": "2026-11-29", "amountMinor": 35000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" },
+          { "id": "00000000-0000-4000-8000-000000000022", "kind": "transfer", "date": "2026-11-30", "amountMinor": 35000, "fromAccountId": "00000000-0000-4000-8000-000000000001", "toAccountId": "00000000-0000-4000-8000-000000000002" },
+          { "id": "00000000-0000-4000-8000-000000000023", "kind": "refund", "date": "2026-12-01", "amountMinor": 3000, "accountId": "00000000-0000-4000-8000-000000000002", "originalExpenseId": "00000000-0000-4000-8000-000000000021" }
+        ]
+      },
+      "steps": [
+        {
+          "id": "refund-does-not-create-unassigned-cash",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": { "status": 200, "bodyContains": { "budgetFundsMinor": 65000, "unassignedMinor": 65000, "categories": [{ "netUsedMinor": 0, "availableMinor": 0 }] } }
+        },
+        {
+          "id": "preview-partially-offset-card-purchase",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions/preview",
+            "body": { "kind": "expense", "date": "2026-12-03", "amountMinor": 4000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 200, "bodyContains": { "kind": "expense", "month": "2026-12", "availableBeforeMinor": 0, "availableAfterMinor": -1000, "budgetUsedMinor": 1000 } }
+        },
+        {
+          "id": "record-full-purchase",
+          "request": {
+            "method": "POST",
+            "path": "/api/ledger/transactions",
+            "body": { "operationId": "00000000-0000-4000-8000-000000000101", "kind": "expense", "date": "2026-12-03", "amountMinor": 4000, "accountId": "00000000-0000-4000-8000-000000000002", "categoryId": "00000000-0000-4000-8000-000000000011" }
+          },
+          "expect": { "status": 201, "bodyContains": { "transaction": { "kind": "expense", "amountMinor": 4000 } } }
+        },
+        {
+          "id": "verify-only-new-debt-reduces-budget-funds",
+          "request": { "method": "GET", "path": "/api/ledger/budget" },
+          "expect": { "status": 200, "bodyContains": { "budgetFundsMinor": 64000, "unassignedMinor": 64000, "categories": [{ "netUsedMinor": 1000, "availableMinor": -1000 }] } }
+        }
+      ]
+    }
+  ]
+}
