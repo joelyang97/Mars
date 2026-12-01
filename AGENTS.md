@@ -19,7 +19,8 @@
 | --- | --- | --- |
 | 后端编译/单测/检查 | `go build ./... && go test ./... && go vet ./...` | 改 Go 后必跑 |
 | 启动后端 / 迁移 | `go run ./services/api/cmd/api migrate` / `serve` | 监听 `:8080` |
-| 数据库回归测试 | `go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock` | 需先设置 `MARS_TEST_POSTGRES_URL`；自动建随机 `mars_test_*` schema 并清理 |
+| 本地联动启动前后端 | `pnpm dev`（或 `scripts/dev.ps1`） | 同时启动 Go API（`:8080`）与 Nuxt Web（`:3000`），支持 `-ApiPort` / `-WebPort` / `-Migrate` / `-DisableRssPoll` |
+| 数据库回归测试 | `go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger` | 需先设置 `MARS_TEST_POSTGRES_URL`；自动建随机 `mars_test_*` schema 并清理 |
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
 | 反代 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理头、64 KiB 限制、超时与 SSR Cookie 续期 |
 | 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关 RSS 轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
@@ -99,19 +100,19 @@
 3. 反代 / 前端改动：`pnpm test:web`、`pnpm --filter @mars/web test:ssr` 通过，并在**普通终端**跑通 `pnpm dev:web` 确认 `/login` → 登录 → 首页 SSR 无闪烁。
 4. 部署脚本改动：`scripts/deploy.Tests.ps1` 通过且 `bash -n scripts/deploy-remote.sh` 无报错。
 5. 仓库卫生：`git status` 确认无 `.env*`、`.cache/`、`node_modules/` 等不应提交的文件。
-6. 分支与发布：改动落在 `dev` 或 `feature/*`（`main` 仅接受 `release/*`、`hotfix/*` 合并）；发布时确保 `CHANGELOG.md`、`release/X.Y.Z`、`git tag vX.Y.Z` 与 `api version` 一致。
+6. 分支与发布：`dev` 受 Ruleset `protect-dev` 保护（Bypass list 留空，禁止直推），日常改动落在 `feature/*`，经 PR（Merge commit）通过 `Go checks` / `Web checks` 合入 `dev`；`main` 仅接受 `release/*`、`hotfix/*` 合并。发布时确保 `CHANGELOG.md`、`release/X.Y.Z`、`git tag vX.Y.Z` 与 `api version` 一致，回灌 `dev` 同样走 PR。
 
-**提交格式**：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`）。合并分支一律用 `merge:`，**不得用 `feat:` 标记纯合并**；一次提交只做一件事，迁移与使用它的代码放在同一提交中。
+**提交格式**：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`）。合并分支一律用 `merge:`（或 GitHub PR 默认 Merge commit 标题），**不得用 `feat:` 标记纯合并**；一次提交只做一件事，迁移与使用它的代码放在同一提交中。
 
 ### 自动交付到 dev
 
 用户明确授权本次或本仓库默认自动交付后，实现功能、修复和重构时按以下流程执行。咨询和只读审查按各自的任务范围处理。发布和热修复遵循 [Git 工作流](docs/git工作流说明.md)。
 
-1. **开发**。根据需求和验收条件确定范围，检查当前工作区，从 `dev` 创建 `feature/<name>` 分支。新增功能按第 4 节执行，修复和重构按涉及范围执行。保留已有的无关改动。
+1. **开发**。根据需求和验收条件确定范围，检查当前工作区，从最新 `dev` 创建 `feature/<name>` 分支。新增功能按第 4 节执行，修复和重构按涉及范围执行。保留已有的无关改动。
 2. **验证**。按本节完成定义运行适用检查，核对最终 diff 和 `git status`。检查失败时修复并重跑。必需的本地检查因环境或依赖受阻时，报告具体检查和原因，停在验证阶段。
 3. **提交与提 PR**。验证通过后，按本节的提交格式提交本任务改动，推送功能分支，创建目标为 `dev` 的 PR。PR 说明写明验收条件、用户可见变化、涉及的 API 或数据库变更及实际验证结果。
-4. **启用自动合并**。确认 GitHub 已允许自动合并和 merge commit，且 `dev` 要求通过 PR 合并并通过必需的 CI 检查。为 PR 启用自动合并，使用 merge commit。GitHub 在必需检查和已配置的审批全部满足后合并到 `dev`。设置缺失或权限不足时，保留 PR 并报告具体阻塞。
-5. **报告状态**。提供 PR 链接、验证结果和当前状态。等待 CI 或审批时标为待合并，确认 GitHub 显示已合并后再报告合并完成。
+4. **启用自动合并**。确认 GitHub 已允许自动合并和 merge commit，且 `dev` 的 Ruleset（通过 `GET /rules/branches/dev` 核对，勿仅看旧版 classic protection 接口）要求通过 PR 合并并通过必需的 CI 检查（`Go checks`、`Web checks`）。为 PR 启用自动合并，使用 merge commit。GitHub 在必需检查全部满足后自动合并到 `dev` 并自动删除远端分支。设置缺失或权限不足时，保留 PR 并报告具体阻塞。
+5. **报告状态**。提供 PR 链接、验证结果和当前状态。等待 CI 时标为待合并，确认 GitHub 显示已合并后再报告合并完成（并同步本地 `dev`、删除本地功能分支）。
 
 ### PR 审查与复查
 
