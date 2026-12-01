@@ -7,53 +7,74 @@
 | 分支 | 作用 | 进出规则 |
 | --- | --- | --- |
 | `main` | 生产分支，每次合并都对应一个已发布版本 | 只接受 `release/*` 与 `hotfix/*` 的合并；禁止直接提交 |
-| `dev` | 集成分支，存放下一个版本的全部功能 | 由 `feature/*` 合并进入；发布后接收 `release/*` 回灌 |
-| `feature/*` | 单个功能 | 从 `dev` 拉出，完成后合并回 `dev` |
-| `release/*` | 发布准备：只修 bug、只改版本号与 CHANGELOG，不加功能 | 从 `dev` 拉出，合并回 `main`（打 tag）与 `dev`，然后删除 |
-| `hotfix/*` | 线上紧急修复 | 从 `main` 拉出，合并回 `main`（打 tag）与 `dev`，然后删除 |
+| `dev` | 集成分支，存放下一个版本的全部功能 | 受 GitHub Ruleset `protect-dev` 保护（Bypass list 留空，禁止直接推送、强推与删除）；所有合入（`feature/*` 及发布/热修回灌）均须经 PR 通过 CI 后以 Merge commit 合入 |
+| `feature/*` | 单个功能 | 从 `dev` 拉出，推送后经 PR 合并回 `dev` |
+| `release/*` | 发布准备：只修 bug、只改版本号与 CHANGELOG，不加功能 | 从 `dev` 拉出，先合并回 `main` 并打 tag，再经 PR 回灌 `dev`，最后清理分支 |
+| `hotfix/*` | 线上紧急修复 | 从 `main` 拉出，先合并回 `main` 并打 tag，再经 PR 回灌 `dev`，最后清理分支 |
 
 ## 标准工作流程
 
 ### 新功能开发
 
-```
+```bash
 git switch dev
+git pull --ff-only origin dev
 git switch -c feature/login-redirect
-# 开发、自测
+# 开发、本地验证、提交
+git push -u origin feature/login-redirect
+# 在 GitHub 创建 feature/login-redirect -> dev 的 PR，并开启 Auto-merge（Merge commit）
+# 待 Go checks 与 Web checks 通过后，GitHub 自动合入 dev 并删除远端分支
 git switch dev
-git merge --no-ff feature/login-redirect
+git pull --ff-only origin dev
 git branch -d feature/login-redirect
 ```
 
-合并回的是 **dev**，不是 feature 自己。
+合并回的是 **dev**，不是 feature 自己；`dev` 禁止直接推送，禁止在本地合并后直推 `origin/dev`。
 
 ### 版本发布
 
-```
+```bash
 git switch dev
+git pull --ff-only origin dev
 git switch -c release/1.2.0
 # 只做：修 bug、改版本号、整理 CHANGELOG
+git push -u origin release/1.2.0
+
+# 1. 先合入 main 并打 tag
 git switch main
+git pull --ff-only origin main
 git merge --no-ff release/1.2.0
 git tag -a v1.2.0 -m "v1.2.0"
+git push origin main v1.2.0
+
+# 2. 再经 PR（release/1.2.0 -> dev）回灌 dev（开启 Auto-merge，CI 通过后自动合入并删除远端分支）
+# 3. 合并完成后同步本地 dev 并清理本地 release 分支
 git switch dev
-git merge --no-ff release/1.2.0
+git pull --ff-only origin dev
 git branch -d release/1.2.0
 ```
 
-顺序不能反：先合 `main` 再回灌 `dev`，否则 tag 会落在没有该提交的父线上。
+顺序不能反：先合 `main` 打 tag 再提回灌 `dev` 的 PR，既保证 tag 落在正确的父线上，也避免 PR 合并后远端 `release/*` 提前被自动删除。
 
 ### 紧急修复
 
-```
+```bash
 git switch main
+git pull --ff-only origin main
 git switch -c hotfix/login-500
-# 修复
+# 修复并本地验证
+git push -u origin hotfix/login-500
+
+# 1. 先合入 main 并打 tag
 git switch main
 git merge --no-ff hotfix/login-500
 git tag -a v1.2.1 -m "v1.2.1"
+git push origin main v1.2.1
+
+# 2. 再经 PR（hotfix/login-500 -> dev）回灌 dev（开启 Auto-merge，CI 通过后自动合入并删除远端分支）
+# 3. 合并完成后同步本地 dev 并清理本地 hotfix 分支
 git switch dev
-git merge --no-ff hotfix/login-500
+git pull --ff-only origin dev
 git branch -d hotfix/login-500
 ```
 
@@ -70,19 +91,27 @@ hotfix 不改版本号规划：PATCH 直接 +1。
 
 命名统一小写、连字符；不要用中文、空格和点。
 
-## 合并策略
+## 合并策略与分支保护
 
-- `feature → dev`、`release/hotfix → main`、`release/hotfix → dev` 一律 `git merge --no-ff`，保留分支边界，便于回溯与回滚。
+- 仓库层面仅保留 **Merge commit**（已禁用 Squash 与 Rebase），开启 **Allow auto-merge** 与 **Automatically delete head branches**。
+- `dev` 分支已启用 GitHub Ruleset **`protect-dev`**：
+  - **Bypass list 留空**（包括仓库管理员在内均不可绕过 PR 或 CI 直接推送 `dev`）；
+  - 禁止删除分支与强推（`deletion`、`non_fast_forward`）；
+  - 必须经 PR 合入，仅允许 **Merge commit**，`Required approvals = 0`（个人仓库作者无法自审，由仓库写权限与必需 CI 把关）；
+  - 强制要求 `Go checks` 与 `Web checks`（GitHub Actions）通过，且分支须先与最新 `dev` 同步（`strict`）。
+- `release/hotfix → main` 继续使用 `git merge --no-ff`，保留分支边界，便于回溯与回滚。
 - 冲突在**源分支**上解决，不要在 `main` 上解冲突——`main` 上出现冲突解决提交，说明流程走错了。
 - 要撤销一次发布：`git revert -m 1 <merge-commit>`，不要 `reset` 已发布的 `main`。
 
 ## 删除策略
-- **feature 分支清理**：`feature/*` 合并进 `dev` 后，必须立即删除对应的 feature 分支；若已推送远端，同时删除远端同名分支。
+
+- **远端分支**：仓库已开启合并后自动删除源分支（`delete_branch_on_merge`），PR 合入 `dev` 后远端 `feature/*` / `release/*` / `hotfix/*` 分支会自动清理。
+- **本地分支**：PR 合入后同步本地 `dev`，立即执行 `git branch -d <branch>` 删除已合并的本地分支。
 
 ## 提交规范
 
 - 信息格式：`type: 中文简述`，允许的 `type` 为 `feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`。
-- 合并分支必须使用 `merge: 中文简述`，**不得用 `feat:` 标记纯合并**——合并本身不新增产品行为，混用 `feat:` 会导致 CHANGELOG 的 `feat → Added` 映射产生虚条目。
+- 本地合并分支必须使用 `merge: 中文简述`，通过 GitHub PR 的 Merge commit 合并时保留默认的 `Merge pull request #N ...` 或改写为 `merge: 中文简述`——**不得用 `feat:` 标记纯合并**，避免 CHANGELOG 的 `feat → Added` 映射产生虚条目。
 - 一次提交只做一件事；数据库迁移与使用它的代码放在同一个提交里。
 
 ## 版本号

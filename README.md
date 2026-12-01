@@ -33,7 +33,8 @@ go run ./services/api/cmd/api user-create --email you@example.com
 go run ./services/api/cmd/api serve        # :8080
 
 pnpm install
-pnpm dev:web                               # :3000，/api/** 反代到 :8080
+pnpm dev                                   # Windows 一键同时启动 Go API (:8080) 与 Nuxt Web (:3000)
+# 如需分终端单独启动前端：pnpm dev:web      # :3000，/api/** 反代到 :8080
 ```
 
 国内网络建议先配一次 Go 代理：`go env -w GOPROXY=https://goproxy.cn,direct`。
@@ -136,7 +137,7 @@ pnpm --filter @mars/web test:ssr
 
 ```powershell
 # 将测试数据库连接 URL 放入环境变量后运行；不要把真实 URL 写入代码或命令记录
-go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock
+go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger
 ```
 
 ## 版本与发布
