@@ -25,7 +25,7 @@
 
 ```bash
 sudo install -d -o root -g root -m 0700 \
-  /etc/mars-containers /etc/mars-containers/docker /var/lib/mars-containers
+  /etc/mars-containers /etc/mars-containers/docker /overlay/mars-state
 sudo install -o root -g root -m 0755 scripts/deploy-containers.sh /usr/local/sbin/mars-deploy-containers
 sudo install -o root -g root -m 0600 deploy/compose.production.yml /etc/mars-containers/compose.yml
 ```
@@ -86,7 +86,7 @@ Nginx 将外部 Host、HTTPS 协议和实际对端地址转给 Nuxt。310 秒读
 
 服务器串行处理请求，按 digest 拉取两个镜像并核对镜像的版本、Git 提交和仓库来源。迁移成功后，Compose 更新 API 和 Web。部署通过本地 API 版本与数据库 readiness、本地和公开 HTTPS 的登录页与匿名 API 检查后，记录为当前健康版本。
 
-自动部署要求新增迁移与上一版应用兼容。迁移失败会保留正在运行的服务。切换后健康检查失败时，脚本尝试恢复上一次健康的两个镜像，数据库 schema 保留在迁移后的状态。首次部署失败则停止这一套 Compose 服务。迁移、切换和恢复日志留在主机 `/var/lib/mars-containers/`，由管理员查看。
+自动部署要求新增迁移与上一版应用兼容。迁移失败会保留正在运行的服务。切换后健康检查失败时，脚本尝试恢复上一次健康的两个镜像，数据库 schema 保留在迁移后的状态。首次部署失败则停止这一套 Compose 服务。迁移、切换和恢复日志留在主机 `/overlay/mars-state/`，由管理员查看。
 
 运行中断可通过 **Re-run failed jobs** 重试同一发布。服务器拒绝低于已请求版本的自动部署，发布后需要回退时通过新的 hotfix 版本交付兼容代码。部署依赖的主机脚本或 Compose 定义变更时，由管理员重新安装对应文件。
 
