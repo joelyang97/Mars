@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-05
+
 ### Fixed
 
 - 生产部署状态和日志使用 `/overlay/mars-state`。
