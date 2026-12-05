@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 
 config_dir=/etc/mars-containers
-state_dir=/var/lib/mars-containers
+state_dir=/overlay/mars-state
 repository=ghcr.io/joelyang97/mars
 source_url=https://github.com/joelyang97/Mars
 export DOCKER_CONFIG="$config_dir/docker"
