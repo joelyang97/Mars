@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-05
+
 ### Added
 
 - 主页新增记账入口，可管理账户和收支分类，手动记录、补记、编辑和筛选流水。信用欠款账户支持信用卡、支付宝花呗和京东白条。
@@ -22,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - 移除 Windows 手动部署入口及配套文件。生产部署统一使用 GitHub Actions 和容器镜像。
+
+### Fixed
+
+- 生产部署改由带 `mars-production` 标签的自托管 Linux runner 执行。
 
 ## [0.3.2] - 2026-11-28
 
