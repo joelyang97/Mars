@@ -31,7 +31,7 @@ sudo install -o root -g root -m 0600 deploy/compose.production.yml /etc/mars-con
 ```
 
 - 在主机上用 `sudoedit` 创建 `/etc/mars-containers/api.env`，设置 `POSTGRES_URL` 及所需 API 参数。Compose 按原样读取 `KEY=value`，连接串中的保留字符按 URL 规则编码。文件归 root 所有，权限为 `0600`。
-- 在 `/etc/mars-containers/public-origin` 写入站点 HTTPS 来源，例如 `https://mars.example.com`。使用标准 HTTPS 端口，省略路径和尾斜杠。API 和 Web 容器使用 Linux 主机网络，仅监听 `127.0.0.1:8080` 和 `127.0.0.1:3000`。现有 HTTPS 代理将全部请求转给 Web 的 `127.0.0.1:3000`。若原 systemd 服务占用这两个端口，请在首次切换维护窗口内停用旧服务。
+- 在 `/etc/mars-containers/public-origin` 写入站点 HTTPS 来源，例如 `https://mars.example.com`。使用标准 HTTPS 端口，省略路径和尾斜杠。API 和 Web 容器使用 Linux 主机网络，仅监听 `127.0.0.1:8080` 和 `127.0.0.1:3000`。现有 HTTPS 代理将全部请求转给 Web 的 `127.0.0.1:3000`。首次部署前确认两个端口可用。
 - 私有 GHCR 包需要主机持有有权拉取两个包的只读凭据。由管理员安全地通过 `sudo docker --config /etc/mars-containers/docker login ghcr.io --username <用户名> --password-stdin` 登录，并保持 Docker 配置只有 root 可读。公开镜像可直接拉取。
 - 使用专用 SSH 账号，例如 `mars-deploy`，并为 Actions 生成专用密钥。将该密钥的公钥配置为下方的强制命令，配合 `visudo` 安装对应 sudo 规则。部署账号只需执行这一个固定入口。
 
@@ -56,6 +56,32 @@ mars-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mars-deploy-containers ""
 | 密钥 `DEPLOY_SSH_KEY` | 专用 SSH 私钥 |
 | 密钥 `DEPLOY_SSH_KNOWN_HOSTS` | 经独立核实的服务器主机密钥。自定义端口用 `[host]:port` 条目。 |
 
+### DNS 与 HTTPS 反向代理
+
+将站点 DNS 指向部署主机，确保证书有效、TCP 443 可从公网访问，并让反向代理将全部路径转发到 Web。以下是同机 Nginx 示例。将域名和证书路径替换为实际值。
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name example.com;
+
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 310s;
+    }
+}
+```
+
+Nginx 将外部 Host、HTTPS 协议和实际对端地址转给 Nuxt。310 秒读取超时为应用内部 300 秒的代理截止时间留出余量。可信代理与会话边界见 [ADR 0002](adr/0002-proxy-and-session-boundaries.md)。
+
+运行 `sudo nginx -t`，检查通过后执行 `sudo systemctl reload nginx`。确认 HTTPS 域名与主机上的 `/etc/mars-containers/public-origin` 一致。上线验收会从主机通过该域名访问登录页及匿名 API。
+
 ### 上线验收与失败处理
 
 服务器串行处理请求，按 digest 拉取两个镜像并核对镜像的版本、Git 提交和仓库来源。迁移成功后，Compose 更新 API 和 Web。部署通过本地 API 版本与数据库 readiness、本地和公开 HTTPS 的登录页与匿名 API 检查后，记录为当前健康版本。
@@ -73,5 +99,3 @@ docker build --platform linux/amd64 -f services/api/Dockerfile -t mars-api:dev .
 docker build --platform linux/amd64 -f apps/web/Dockerfile -t mars-web:dev .
 API_IMAGE=mars-api:dev WEB_IMAGE=mars-web:dev bash scripts/container-smoke.sh dev
 ```
-
-HTTPS 代理配置见[部署说明](deployment.md)，可信代理和会话边界见 [ADR 0002](adr/0002-proxy-and-session-boundaries.md)。

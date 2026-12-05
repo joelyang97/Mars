@@ -11,7 +11,7 @@
 - **后端唯一入口**：`services/api/cmd/api`（`serve` / `migrate` / `db-create` / `user-create` / `user-passwd` / `user-delete` / `version`）。
 - **无注册端点**：账号只能由 CLI 创建，不要顺手添加注册接口。
 - **版本号**：唯一真相源为 git tag `vX.Y.Z`；构建时通过 `-ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Version=vX.Y.Z"` 注入，未注入时为 `dev`。
-- **凭据与日志红线**：`.env.local` 与 `.env.deploy.local` 已被忽略，仅 `*.example` 为模板。**绝不把凭据写进代码、提交或日志**；日志绝不记录密码、token 或 Cookie 值（`scripts/smoke.ps1` 会断言）。
+- **凭据与日志红线**：`.env.local` 已被忽略，仅 `*.example` 为模板。**绝不把凭据写进代码、提交或日志**；日志绝不记录密码、token 或 Cookie 值（`scripts/smoke.ps1` 会断言）。
 
 ## 2. 常用命令、验证矩阵与环境限制
 
@@ -24,7 +24,6 @@
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
 | 反代 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理头、64 KiB 限制、超时与 SSR Cookie 续期 |
 | 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关 RSS 轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
-| 部署脚本离线测试 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy.Tests.ps1` | 动部署脚本必跑；另用 `bash -n scripts/deploy-remote.sh` 校验远端脚本 |
 
 **PowerShell 与编码**：本机默认策略为 `RemoteSigned`，运行 `.ps1` 必须显式带 `-ExecutionPolicy Bypass`。脚本兼容 Windows PowerShell 5.1 与 pwsh 7，修改 `.ps1` 须保持 **UTF-8 BOM + LF**（5.1 无 BOM 会按 ANSI 误解析中文注释）。
 
@@ -89,7 +88,7 @@
 | 改动模块边界、平台包、单实例假设、出站抓取 | [docs/adr/0001-modular-monolith.md](docs/adr/0001-modular-monolith.md) |
 | 改动代理头、64 KiB/300s 边界、SSR Cookie、改密锁行、限流或并发上限 | [docs/adr/0002-proxy-and-session-boundaries.md](docs/adr/0002-proxy-and-session-boundaries.md) |
 | 分支操作、提交格式、版本递增、写 CHANGELOG | [docs/git工作流说明.md](docs/git工作流说明.md) |
-| 改动 Ubuntu SSH 部署脚本、Nginx 示例、回滚流程 | [docs/deployment.md](docs/deployment.md) |
+| 改动镜像发布、生产部署、HTTPS 代理或回滚 | [docs/container-publishing.md](docs/container-publishing.md) |
 
 ## 7. 完成定义与提交规范
 
@@ -98,7 +97,7 @@
 1. Go 改动：`go build ./...`、`go test ./...`、`go vet ./...` 全通过。
 2. 鉴权 / 会话 / 中间件改动：`scripts/smoke.ps1` 18/18 通过；涉及改密原子性、RSS 幂等或数量上限时，另跑 `MARS_TEST_POSTGRES_URL` 对应模块测试。
 3. 反代 / 前端改动：`pnpm test:web`、`pnpm --filter @mars/web test:ssr` 通过，并在**普通终端**跑通 `pnpm dev:web` 确认 `/login` → 登录 → 首页 SSR 无闪烁。
-4. 部署脚本改动：`scripts/deploy.Tests.ps1` 通过且 `bash -n scripts/deploy-remote.sh` 无报错。
+4. 容器部署改动：校验改动的 Bash 脚本语法，并按[容器发布文档](docs/container-publishing.md)执行适用的容器验收。
 5. 仓库卫生：`git status` 确认无 `.env*`、`.cache/`、`node_modules/` 等不应提交的文件。
 6. 分支与发布：`dev` 受 Ruleset `protect-dev` 保护（Bypass list 留空，禁止直推），日常改动落在 `feature/*`，经 PR（Merge commit）通过 `Go checks` / `Web checks` 合入 `dev`；`main` 仅接受 `release/*`、`hotfix/*` 合并。发布时确保 `CHANGELOG.md`、`release/X.Y.Z`、`git tag vX.Y.Z` 与 `api version` 一致，回灌 `dev` 同样走 PR。
 
