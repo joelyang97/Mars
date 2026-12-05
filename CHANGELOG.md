@@ -12,6 +12,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-05
+
+### Added
+
+- 主页新增记账入口，可管理账户和收支分类，手动记录、补记、编辑和筛选流水。信用欠款账户支持信用卡、支付宝花呗和京东白条。
+- 记账支持账户间转账、信用账户还款预览、跨月关联退款及结清账户归档。
+- 记账新增独立预算页，支持先分配资金、挪款、退回、覆盖超支和按月追查预算明细。支出录入可预览分类可用额，余额归零的分类可归档。
+- 记账新增统计页，展示月度收支、六个月趋势及净支出分类排行，可跳到同月同分类的流水。
+
+### Removed
+
+- 移除 Windows 手动部署入口及配套文件。生产部署统一使用 GitHub Actions 和容器镜像。
+
+### Fixed
+
+- 生产部署改由带 `mars-production` 标签的自托管 Linux runner 执行。
+
 ## [0.3.2] - 2026-11-28
 
 ### Fixed
@@ -31,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 仅在会话实际续期时下发 `Set-Cookie`，消除登出双 Cookie、403 下发 Cookie 与 SSR 重复头，并新增过期会话定时清理与停机等待
 - 加强 RSS 外链协议清洗、重定向 scheme 校验、响应体读超时归类与全量刷新取消处理；规范订阅源主机名大小写与世界时钟 IANA 时区校验；修复 CLI 账号邮箱空白与改密查询顺序
 - 修复日历节气日重复显示、翻月重复请求与年份越界、RSS 相对时间水合不匹配、世界时钟偏移格式化重复构造及 Nitro 断连未取消上游问题，清理已重定向的废弃页面与冗余样式
-- 改进部署脚本脱敏错误摘要、公开 HTTPS 探针重试与旧版 release 清理，修复冒烟脚本前端端口检查、临时目录清理及后台进程启动参数
+- 修复冒烟脚本前端端口检查、临时目录清理及后台进程启动参数
 
 ## [0.3.0] - 2026-11-25
 
@@ -39,7 +56,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - worldclock 模块与时区管理接口（`GET/POST /api/world-clock/zones`、`DELETE /api/world-clock/zones/{id}`），每个用户最多保存 12 个 IANA 时区，配套迁移 `0004_world_clock.sql`
 - 主页新增世界时钟，可添加或移除时区，每个时区显示模拟表盘与 `YYYY-MM-DD HH-mm-ss` 日期时间，逐秒更新
-- 新增 Ubuntu SSH 部署脚本，从正式标签构建应用、运行数据库迁移并检查服务健康
 
 ### Changed
 

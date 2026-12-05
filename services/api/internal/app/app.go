@@ -17,6 +17,7 @@ import (
 	"github.com/joelabx/mars/services/api/internal/httpx"
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
 	"github.com/joelabx/mars/services/api/internal/modules/calendar"
+	"github.com/joelabx/mars/services/api/internal/modules/ledger"
 	"github.com/joelabx/mars/services/api/internal/modules/rss"
 	"github.com/joelabx/mars/services/api/internal/modules/worldclock"
 )
@@ -53,6 +54,10 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	calendarSvc := calendar.NewService(calendarRepo)
 	calendarHandler := calendar.NewHandler(calendarSvc)
 
+	ledgerRepo := ledger.NewRepo(pool)
+	ledgerSvc := ledger.NewService(ledgerRepo)
+	ledgerHandler := ledger.NewHandler(ledgerSvc)
+
 	rssRepo := rss.NewRepo(pool)
 	rssFetcher := rss.NewFetcher(cfg.RSSFetchTimeout)
 	rssSvc := rss.NewService(rssRepo, rssFetcher, log)
@@ -78,6 +83,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 
 	authHandler.Register(mux, session.RequireUser)
 	calendarHandler.Register(mux, session.RequireUser)
+	ledgerHandler.Register(mux, session.RequireUser)
 	rssHandler.Register(mux, session.RequireUser, session.RequireOwner)
 	worldClockHandler.Register(mux, session.RequireUser)
 

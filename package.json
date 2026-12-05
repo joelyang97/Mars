@@ -1,12 +1,13 @@
 {
   "name": "mars",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "packageManager": "pnpm@11.28.9",
   "engines": {
     "node": "^22.22.3 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
+    "dev": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/dev.ps1",
     "test:web": "pnpm --filter @mars/web test",
     "dev:web": "pnpm --filter @mars/web dev",
     "build:web": "pnpm --filter @mars/web build"

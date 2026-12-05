@@ -2,7 +2,9 @@
 
 个人站点。前端 Nuxt 4 + TypeScript，后端 Go，数据库 PostgreSQL。
 
-功能按“纵向切片”逐条添加；当前有四条：**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**。
+功能按“纵向切片”逐条添加，现有**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**和**记账**。
+
+记账入口为 `/ledger`，支持账户和收支分类管理、录入与补记、转账、信用账户还款和关联退款。信用欠款账户提供信用卡、支付宝花呗和京东白条预设，结清后可归档。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。详见[记账模块接口契约](docs/记账模块接口契约.md)。
 
 ## 目录
 
@@ -11,7 +13,7 @@ apps/web/                 Nuxt 4 前端（SSR + 同源反代）
 services/api/             Go 后端
   cmd/api/                唯一入口：serve / migrate / db-create / user-create / user-passwd / user-delete / version
   internal/app/           唯一组装点
-  internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes（现有 auth、calendar、rss、worldclock）
+  internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes
   internal/               平台能力以顶层平级包存在：config / logger / db / httpx / errs / authn / ratelimit / buildinfo
   migrations/             内嵌进二进制的 SQL 迁移
 docs/adr/                 架构决策记录
@@ -31,7 +33,8 @@ go run ./services/api/cmd/api user-create --email you@example.com
 go run ./services/api/cmd/api serve        # :8080
 
 pnpm install
-pnpm dev:web                               # :3000，/api/** 反代到 :8080
+pnpm dev                                   # Windows 一键同时启动 Go API (:8080) 与 Nuxt Web (:3000)
+# 如需分终端单独启动前端：pnpm dev:web      # :3000，/api/** 反代到 :8080
 ```
 
 国内网络建议先配一次 Go 代理：`go env -w GOPROXY=https://goproxy.cn,direct`。
@@ -43,8 +46,6 @@ pnpm dev:web                               # :3000，/api/** 反代到 :8080
 Nuxt 直接对外时使用 socket 客户端地址、实际协议和 Host，覆盖客户端提交的转发头。若前面部署 Caddy 等反代，通过进程环境变量 `NUXT_TRUSTED_PROXIES` 列出其精确 IP（逗号分隔，默认空）；只有这些直接连接方的转发头会被采信。外层代理必须覆盖原始 Host/协议头并向 `X-Forwarded-For` 追加实际对端地址；多层代理的可信 IP 应全部列出。Go 的 `TRUSTED_PROXIES` 则配置直接连接 Go 的 Nitro 地址。两者分别约束两段连接，详见 [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)。
 
 ## 部署
-
-Windows 本地按已发布 tag 构建 Go Linux 二进制和 Nuxt，经 SSH 部署到已有 HTTPS 代理后的 Ubuntu/systemd：见 [部署说明](docs/deployment.md)。先复制 `.env.deploy.example` 为被忽略的 `.env.deploy.local`，填写连接与生产配置，再运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy.ps1 -Tag vX.Y.Z`。脚本只迁移已有数据库，不创建数据库或账号。
 
 GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发布到 GHCR，再按 digest 部署到已配置的 Linux Docker 主机。镜像地址、生产环境配置与验收步骤见[容器镜像发布与部署](docs/container-publishing.md)。
 
@@ -77,10 +78,17 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | worldclock | GET | `/api/world-clock/zones` | requireUser | 列出当前用户选择的时区 |
 | worldclock | POST | `/api/world-clock/zones` | requireUser | 添加 IANA 时区；重复或超过 12 个返回 409 |
 | worldclock | DELETE | `/api/world-clock/zones/{id}` | requireUser | 移除当前用户的一个时区 |
+| ledger | GET / POST / PATCH | `/api/ledger/accounts`、`/api/ledger/categories` | requireUser | 查询、新建、编辑、归档或恢复账户及分类，编辑使用 `/{id}` |
+| ledger | GET / POST / PATCH / DELETE | `/api/ledger/transactions` | requireUser | 查询与维护收支、转账、还款和退款，详情、编辑和删除使用 `/{id}` |
+| ledger | POST | `/api/ledger/transactions/preview` | requireUser | 预览支出对分类预算的影响，以及信用账户还款后的待还欠款与可抵扣额 |
+| ledger | GET | `/api/ledger/budget` | requireUser | 查询月度预算、待分配资金和分类可用额 |
+| ledger | POST | `/api/ledger/budget/movements` | requireUser | 拨款、挪款、退回或覆盖当前月超支 |
+| ledger | GET | `/api/ledger/budget/categories/{id}/activity` | requireUser | 分页查询分类预算扣减及退款明细 |
+| ledger | GET | `/api/ledger/reports` | requireUser | 查询月度收支、六个月趋势和净支出分类排行 |
 | 运维 | GET | `/healthz` | 公开 | 进程存活，返回 `{status, version}` |
 | 运维 | GET | `/readyz` | 公开 | 包含数据库连通性 |
 
-**auth / calendar / rss / worldclock 四个模块的端点全部要求登录，唯一例外是登录本身**；RSS 的写端点额外要求 `owner`，`editor` 只能读取。`/healthz`、`/readyz` 是运维探针。
+业务端点要求登录，登录入口和 `/healthz`、`/readyz` 运维探针可公开访问。RSS 写端点需要 `owner` 权限。记账端点按当前登录用户隔离数据。
 
 错误统一为 `{"error":{"code","message"},"requestId"}`（`requestId` 字段恒在，缺失时为空串），前端只应依赖 `code`。
 
@@ -127,7 +135,7 @@ pnpm --filter @mars/web test:ssr
 
 ```powershell
 # 将测试数据库连接 URL 放入环境变量后运行；不要把真实 URL 写入代码或命令记录
-go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock
+go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger
 ```
 
 ## 版本与发布
