@@ -19,7 +19,7 @@ jobs:
   production:
     name: Roll out on Linux
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !github.event.deleted }}
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, mars-production]
     timeout-minutes: 20
     environment: production
     concurrency:
