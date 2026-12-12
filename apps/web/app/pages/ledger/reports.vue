@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ledgerError, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
+import { ledgerCurrencies, ledgerCurrency, ledgerError, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '统计 · Mars' })
@@ -7,13 +7,15 @@ useHead({ title: '统计 · Mars' })
 const route = useRoute()
 const api = useLedger()
 const month = computed(() => typeof route.query.month === 'string' ? route.query.month : undefined)
+const currency = computed(() => ledgerCurrency(route.query.currency))
 const { data: report, pending, error, refresh } = await useAsyncData(
-  'ledger:reports', (_app, { signal }) => api.reports(month.value, signal), { watch: [month] },
+  'ledger:reports', (_app, { signal }) => api.reports(month.value, currency.value, signal), { watch: [month, currency] },
 )
-const current = computed(() => report.value?.month === (month.value ?? report.value?.book.currentMonth) ? report.value : undefined)
+const current = computed(() => report.value?.month === (month.value ?? report.value?.book.currentMonth)
+  && report.value?.currency === currency.value ? report.value : undefined)
 const chartMonths = computed(() => (current.value?.trend ?? []).map(point => ({
   ...point,
-  label: `${ledgerMonthLabel(point.month)}，收入 ${ledgerMoney(point.incomeMinor)}，净支出 ${ledgerMoney(point.netExpenseMinor)}，收支结余 ${ledgerMoney(point.netIncomeMinor)}`,
+  label: `${ledgerMonthLabel(point.month)}，收入 ${ledgerMoney(point.incomeMinor, currency.value)}，净支出 ${ledgerMoney(point.netExpenseMinor, currency.value)}，收支结余 ${ledgerMoney(point.netIncomeMinor, currency.value)}`,
 })))
 const scale = computed(() => {
   let top = 0
@@ -34,7 +36,12 @@ function barStyle(amount: number) {
 
 function changeMonth(event: Event): void {
   const value = (event.target as HTMLInputElement).value
-  void navigateTo({ path: '/ledger/reports', query: { month: value || undefined } })
+  void navigateTo({ path: '/ledger/reports', query: { month: value || undefined, currency: currency.value } })
+}
+
+function changeCurrency(event: Event): void {
+  const value = ledgerCurrency((event.target as HTMLSelectElement).value)
+  void navigateTo({ path: '/ledger/reports', query: { month: month.value, currency: value } })
 }
 </script>
 
@@ -46,7 +53,13 @@ function changeMonth(event: Event): void {
           月份
           <input type="month" :value="month ?? report?.month" :max="report?.book.currentMonth" @change="changeMonth">
         </label>
-        <NuxtLink v-if="month && month !== report?.book.currentMonth" to="/ledger/reports">回到本月</NuxtLink>
+        <label class="ledger-field report-month">
+          币种
+          <select :value="currency" @change="changeCurrency">
+            <option v-for="(label, code) in ledgerCurrencies" :key="code" :value="code">{{ label }}（{{ code }}）</option>
+          </select>
+        </label>
+        <NuxtLink v-if="month && month !== report?.book.currentMonth" :to="{ path: '/ledger/reports', query: { currency } }">回到本月</NuxtLink>
       </div>
 
       <div v-if="error" class="ledger-empty" role="alert">
@@ -57,11 +70,11 @@ function changeMonth(event: Event): void {
 
       <template v-else-if="current">
         <section class="ledger-stack" aria-labelledby="report-summary-heading">
-          <div class="ledger-section-head"><h2 id="report-summary-heading">{{ ledgerMonthLabel(current.month) }}收支</h2></div>
+          <div class="ledger-section-head"><h2 id="report-summary-heading">{{ ledgerMonthLabel(current.month) }} · {{ ledgerCurrencies[current.currency] }}收支</h2></div>
           <dl class="ledger-summary">
-            <div><dt>收入</dt><dd class="ledger-income">{{ ledgerMoney(current.summary.incomeMinor) }}</dd></div>
-            <div><dt>净支出</dt><dd :class="current.summary.netExpenseMinor < 0 ? 'ledger-income' : 'ledger-expense'">{{ ledgerMoney(current.summary.netExpenseMinor) }}</dd></div>
-            <div><dt>收支结余</dt><dd>{{ ledgerMoney(current.summary.netIncomeMinor) }}</dd></div>
+            <div><dt>收入</dt><dd class="ledger-income">{{ ledgerMoney(current.summary.incomeMinor, current.currency) }}</dd></div>
+            <div><dt>净支出</dt><dd :class="current.summary.netExpenseMinor < 0 ? 'ledger-income' : 'ledger-expense'">{{ ledgerMoney(current.summary.netExpenseMinor, current.currency) }}</dd></div>
+            <div><dt>收支结余</dt><dd>{{ ledgerMoney(current.summary.netIncomeMinor, current.currency) }}</dd></div>
           </dl>
         </section>
 
@@ -80,7 +93,7 @@ function changeMonth(event: Event): void {
             <div v-if="scale.range" class="report-chart" :style="{ '--report-zero': `${scale.zero}%` }">
               <ul class="report-months" :style="{ '--report-months': chartMonths.length }">
                 <li v-for="point in chartMonths" :key="point.month">
-                  <NuxtLink :to="{ path: '/ledger/reports', query: { month: point.month } }"
+                  <NuxtLink :to="{ path: '/ledger/reports', query: { month: point.month, currency } }"
                     class="report-month-link" :class="{ 'report-month-current': point.month === current.month }"
                     :aria-current-value="point.month === current.month ? 'date' : 'false'"
                     :aria-label="point.label" :title="point.label">
@@ -102,10 +115,10 @@ function changeMonth(event: Event): void {
             <ol v-else class="ledger-list report-categories">
               <li v-for="category in current.expenseCategories" :key="category.categoryId">
                 <NuxtLink class="ledger-row report-category"
-                  :to="{ path: '/ledger', query: { month: current.month, categoryId: category.categoryId, reportMonth: current.month } }">
+                  :to="{ path: '/ledger', query: { month: current.month, currency, categoryId: category.categoryId, reportMonth: current.month } }">
                   <strong>{{ category.name }}</strong>
                   <strong class="ledger-amount" :class="{ 'ledger-income': category.netExpenseMinor < 0 }">
-                    {{ ledgerMoney(category.netExpenseMinor) }}
+                    {{ ledgerMoney(category.netExpenseMinor, current.currency) }}
                   </strong>
                 </NuxtLink>
               </li>
