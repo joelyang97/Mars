@@ -126,7 +126,10 @@ async function saved(accountId?: string, expense?: { month: string; categoryId: 
 <template>
   <LedgerShell title="记账">
     <template #action>
-      <button class="ledger-button ledger-button-primary ledger-quick" type="button" :disabled="!book || Boolean(optionsError)" @click="add()">＋ 记一笔</button>
+      <div class="ledger-actions">
+        <NuxtLink class="ledger-button" :to="{ path: '/ledger/import', query: { ...filters, reportMonth } }">导入账单</NuxtLink>
+        <button class="ledger-button ledger-button-primary ledger-quick" type="button" :disabled="!book || Boolean(optionsError)" @click="add()">＋ 记一笔</button>
+      </div>
     </template>
 
     <div class="ledger-stack" :aria-busy="pending">

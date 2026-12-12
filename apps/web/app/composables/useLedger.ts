@@ -20,6 +20,7 @@ import type {
   LedgerTransferInput,
   LedgerTransferPreview,
 } from '~/utils/ledger'
+import type { LedgerImportBatch, LedgerImportPreview, LedgerImportResult } from '~/utils/ledger-import'
 
 export function useLedger() {
   const fetch = useAuthorizedFetch()
@@ -53,6 +54,10 @@ export function useLedger() {
       fetch<LedgerBudget>(`${base}/budget`, { query: { month }, signal }),
     reports: (month: string | undefined, currency: LedgerCurrency, signal?: AbortSignal) =>
       fetch<LedgerReport>(`${base}/reports`, { query: { month, currency }, signal }),
+    previewImport: (batch: LedgerImportBatch, signal?: AbortSignal) =>
+      fetch<LedgerImportPreview>(`${base}/imports/preview`, { method: 'POST', body: batch, signal }),
+    commitImport: (body: { batch: LedgerImportBatch; token: string; operationId: string }) =>
+      fetch<LedgerImportResult>(`${base}/imports/commit`, { method: 'POST', body }),
     budgetActivity: (categoryId: string, month: string, cursor?: string, signal?: AbortSignal) =>
       fetch<LedgerBudgetActivity>(`${base}/budget/categories/${encodeURIComponent(categoryId)}/activity`, { query: { month, cursor }, signal }),
     createBudgetMovement: (body: LedgerMovementInput, operationId: string) =>

@@ -1,3 +1,7 @@
+import type { AnyServerRouteMethod, TypedFetchOptions } from '#app'
+
+type SessionFetchOptions = TypedFetchOptions<string, AnyServerRouteMethod>
+
 export interface AuthUser {
   id: string
   email: string
@@ -79,9 +83,7 @@ export function useAuthorizedFetch() {
   const { user } = useAuth()
   const route = useRoute()
 
-  type FetchOptions = Parameters<typeof requestFetch>[1]
-
-  return async function authorizedFetch<T>(path: string, options?: FetchOptions): Promise<T> {
+  return async function authorizedFetch<T>(path: string, options?: SessionFetchOptions): Promise<T> {
     try {
       return await requestFetch<T>(path, options)
     } catch (error: unknown) {
@@ -100,13 +102,11 @@ export function useAuthorizedFetch() {
 function useSessionFetch() {
   const requestFetch = useRequestFetch()
   const event = useRequestEvent()
-  type FetchOptions = Parameters<typeof requestFetch>[1]
-
-  return async function sessionFetch<T>(path: string, options?: FetchOptions): Promise<T> {
+  return async function sessionFetch<T>(path: string, options?: SessionFetchOptions): Promise<T> {
     const hooks = options?.onResponse
       ? Array.isArray(options.onResponse) ? options.onResponse : [options.onResponse]
       : []
-    return requestFetch<T>(path, {
+    return requestFetch<T, string, AnyServerRouteMethod>(path, {
       ...options,
       onResponse: [
         async ({ response }) => {

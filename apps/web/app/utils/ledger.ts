@@ -242,6 +242,7 @@ export function ledgerError(error: unknown, fallback: string): string {
     overrides: {
       not_found: '账本中找不到这条记录，请刷新后重试。',
       ledger_version_conflict: '这笔流水已有更新，请核对最新内容后再提交。',
+      ledger_import_stale: '账本或导入选择已有变化，请重新核对。',
       ledger_operation_conflict: '此提交标识已用于其他操作，请刷新后核对。',
       ledger_amount_out_of_range: '这次操作会使余额或汇总超出支持的金额范围。',
       ledger_refund_conflict: '请核对关联退款的日期和累计金额后再操作。',
