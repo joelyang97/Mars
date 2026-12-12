@@ -17,6 +17,7 @@ type Account struct {
 	Name               string `json:"name"`
 	Kind               string `json:"kind"`
 	Preset             string `json:"preset"`
+	Currency           string `json:"currency"`
 	OpeningDate        string `json:"openingDate"`
 	OpeningAmountMinor int64  `json:"openingAmountMinor"`
 	BalanceMinor       int64  `json:"balanceMinor"`
@@ -24,10 +25,18 @@ type Account struct {
 }
 
 type AccountInput struct {
-	Name               string `json:"name"`
-	Preset             string `json:"preset"`
-	OpeningDate        string `json:"openingDate"`
-	OpeningAmountMinor *int64 `json:"openingAmountMinor"`
+	Name               string                 `json:"name"`
+	Preset             string                 `json:"preset"`
+	Currency           string                 `json:"currency,omitempty"`
+	OpeningDate        string                 `json:"openingDate"`
+	OpeningAmountMinor *int64                 `json:"openingAmountMinor"`
+	Borrowing          *AccountBorrowingInput `json:"borrowing,omitempty"`
+}
+
+type AccountBorrowingInput struct {
+	ToAccountID string `json:"toAccountId"`
+	AmountMinor int64  `json:"amountMinor"`
+	OperationID string `json:"operationId"`
 }
 
 type AccountPatch struct {
@@ -43,9 +52,10 @@ type AccountTotals struct {
 }
 
 type AccountList struct {
-	Book     Book          `json:"book"`
-	Totals   AccountTotals `json:"totals"`
-	Accounts []Account     `json:"accounts"`
+	Book             Book             `json:"book"`
+	Totals           AccountTotals    `json:"totals"`
+	Accounts         []Account        `json:"accounts"`
+	ForeignDebtMinor map[string]int64 `json:"foreignDebtMinor,omitempty"`
 }
 
 type Category struct {
@@ -75,13 +85,16 @@ type TransactionInput struct {
 	FromAccountID     string `json:"fromAccountId,omitempty"`
 	ToAccountID       string `json:"toAccountId,omitempty"`
 	OriginalExpenseID string `json:"originalExpenseId,omitempty"`
+	ExchangeRate      string `json:"exchangeRate,omitempty"`
 }
 
 type Transaction struct {
 	ID string `json:"id"`
 	TransactionInput
-	Version   int64     `json:"version"`
-	CreatedAt time.Time `json:"createdAt"`
+	Version          int64     `json:"version"`
+	CreatedAt        time.Time `json:"createdAt"`
+	Currency         string    `json:"currency,omitempty"`
+	DebitAmountMinor int64     `json:"debitAmountMinor,omitempty"`
 }
 
 type TransactionDetail struct {
@@ -95,6 +108,8 @@ type TransferPreview struct {
 	DebtAfterMinor    int64  `json:"debtAfterMinor"`
 	OffsetBeforeMinor int64  `json:"offsetBeforeMinor"`
 	OffsetAfterMinor  int64  `json:"offsetAfterMinor"`
+	Currency          string `json:"currency,omitempty"`
+	DebitAmountMinor  int64  `json:"debitAmountMinor,omitempty"`
 }
 
 type Summary struct {
@@ -108,6 +123,7 @@ type TransactionFilter struct {
 	AccountID  string
 	CategoryID string
 	Kind       string
+	Currency   string
 	Cursor     string
 	Limit      int
 }
@@ -115,6 +131,7 @@ type TransactionFilter struct {
 type TransactionList struct {
 	Book         Book          `json:"book"`
 	Month        string        `json:"month"`
+	Currency     string        `json:"currency"`
 	Summary      Summary       `json:"summary"`
 	Transactions []Transaction `json:"transactions"`
 	NextCursor   *string       `json:"nextCursor"`

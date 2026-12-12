@@ -1,5 +1,6 @@
 import type {
   LedgerAccount,
+  LedgerAccountCreateInput,
   LedgerAccountInput,
   LedgerAccountList,
   LedgerBook,
@@ -7,6 +8,7 @@ import type {
   LedgerBudgetActivity,
   LedgerCategory,
   LedgerCategoryKind,
+  LedgerCurrency,
   LedgerExpenseInput,
   LedgerExpensePreview,
   LedgerFilters,
@@ -31,7 +33,7 @@ export function useLedger() {
       fetch<LedgerTransactionList>(`${base}/transactions`, { query, signal }),
     transaction: (id: string) =>
       fetch<{ transaction: LedgerTransaction; refunds: LedgerTransaction[] }>(`${base}/transactions/${encodeURIComponent(id)}`),
-    createAccount: (body: LedgerAccountInput) =>
+    createAccount: (body: LedgerAccountCreateInput) =>
       fetch<{ account: LedgerAccount }>(`${base}/accounts`, { method: 'POST', body }),
     updateAccount: (id: string, body: Omit<LedgerAccountInput, 'preset'>) =>
       fetch<{ account: LedgerAccount }>(`${base}/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
@@ -45,12 +47,12 @@ export function useLedger() {
       fetch<{ category: LedgerCategory }>(`${base}/categories/${encodeURIComponent(id)}`, { method: 'PATCH', body: { archived } }),
     createTransaction: (input: LedgerTransactionInput, operationId: string) =>
       fetch<{ transaction: LedgerTransaction }>(`${base}/transactions`, { method: 'POST', body: { ...input, operationId } }),
-    previewTransaction: (body: LedgerTransferInput | LedgerExpenseInput, signal: AbortSignal) =>
+    previewTransaction: (body: LedgerExpenseInput | (LedgerTransferInput & { replacingId?: string }), signal: AbortSignal) =>
       fetch<LedgerTransferPreview | LedgerExpensePreview>(`${base}/transactions/preview`, { method: 'POST', body, signal }),
     budget: (month?: string, signal?: AbortSignal) =>
       fetch<LedgerBudget>(`${base}/budget`, { query: { month }, signal }),
-    reports: (month?: string, signal?: AbortSignal) =>
-      fetch<LedgerReport>(`${base}/reports`, { query: { month }, signal }),
+    reports: (month: string | undefined, currency: LedgerCurrency, signal?: AbortSignal) =>
+      fetch<LedgerReport>(`${base}/reports`, { query: { month, currency }, signal }),
     budgetActivity: (categoryId: string, month: string, cursor?: string, signal?: AbortSignal) =>
       fetch<LedgerBudgetActivity>(`${base}/budget/categories/${encodeURIComponent(categoryId)}/activity`, { query: { month, cursor }, signal }),
     createBudgetMovement: (body: LedgerMovementInput, operationId: string) =>

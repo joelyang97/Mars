@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { LedgerAccount, LedgerAccountKind, LedgerCategory, LedgerCategoryKind } from '~/utils/ledger'
-import { ledgerError, ledgerKindLabels, ledgerMoney, ledgerPresets } from '~/utils/ledger'
+import { ledgerError, ledgerForeignDebts, ledgerKindLabels, ledgerMoney, ledgerPresets } from '~/utils/ledger'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '账户与分类 · Mars' })
@@ -16,6 +16,7 @@ const accountGroups = computed(() => Object.entries(groupLabels)
   .map(([kind, label]) => ({ kind, label, accounts: data.value?.accounts.filter(a => a.kind === kind && !a.archived) ?? [] }))
   .filter(group => group.accounts.length > 0))
 const archivedAccounts = computed(() => data.value?.accounts.filter(a => a.archived) ?? [])
+const foreignDebts = computed(() => ledgerForeignDebts(data.value?.foreignDebtMinor))
 const categoryKinds: LedgerCategoryKind[] = ['expense', 'income']
 const accountDialog = ref<{ account?: LedgerAccount }>()
 const viewedAccountID = ref('')
@@ -111,9 +112,18 @@ async function changeArchive(account: LedgerAccount): Promise<void> {
 }
 
 function balanceLabel(account: LedgerAccount): string {
-  if (account.kind !== 'credit') return ledgerMoney(account.balanceMinor)
-  if (account.balanceMinor > 0) return `可抵扣 ${ledgerMoney(account.balanceMinor)}`
-  return `待还 ${ledgerMoney(Math.abs(account.balanceMinor))}`
+  if (account.kind !== 'credit') return ledgerMoney(account.balanceMinor, account.currency)
+  if (account.balanceMinor > 0) return `可抵扣 ${ledgerMoney(account.balanceMinor, account.currency)}`
+  return `待还 ${ledgerMoney(Math.abs(account.balanceMinor), account.currency)}`
+}
+
+function accountFlow(account: LedgerAccount) {
+  return { path: '/ledger', query: { accountId: account.id, currency: account.currency === 'CNY' ? undefined : account.currency } }
+}
+
+function presetLabel(account: LedgerAccount): string {
+  const label = ledgerPresets[account.preset].label
+  return account.currency && account.currency !== 'CNY' ? `${label} · ${account.currency}` : label
 }
 </script>
 
@@ -132,9 +142,18 @@ function balanceLabel(account: LedgerAccount): string {
 
       <template v-if="data">
         <dl class="ledger-summary ledger-summary-two">
-          <div><dt>资产总额</dt><dd>{{ ledgerMoney(data.totals.assetTotalMinor) }}</dd></div>
-          <div><dt>信用欠款总额</dt><dd class="ledger-expense">{{ ledgerMoney(data.totals.creditDebtMinor) }}</dd></div>
+          <div><dt>人民币资产</dt><dd>{{ ledgerMoney(data.totals.assetTotalMinor) }}</dd></div>
+          <div><dt>人民币信用欠款</dt><dd class="ledger-expense">{{ ledgerMoney(data.totals.creditDebtMinor) }}</dd></div>
         </dl>
+        <section v-if="foreignDebts.length" class="management-group" aria-labelledby="foreign-debt-heading">
+          <h2 id="foreign-debt-heading">外币待还</h2>
+          <dl class="foreign-debts">
+            <div v-for="item in foreignDebts" :key="item.currency">
+              <dt>{{ item.label }}</dt>
+              <dd class="ledger-amount ledger-expense">{{ ledgerMoney(item.amount, item.currency) }}</dd>
+            </div>
+          </dl>
+        </section>
         <p v-if="data.accounts.length === 0" class="ledger-empty">还没有账户。创建账户时可以填写期初余额或期初欠款。</p>
         <section v-for="group in accountGroups" :key="group.kind" class="management-group">
           <h2>{{ group.label }}</h2>
@@ -142,12 +161,12 @@ function balanceLabel(account: LedgerAccount): string {
             <li v-for="account in group.accounts" :key="account.id" class="ledger-row">
               <div>
                 <strong>{{ account.name }}</strong>
-                <small>{{ ledgerPresets[account.preset].label }}</small>
+                <small>{{ presetLabel(account) }}</small>
               </div>
               <div class="account-row-end">
                 <strong class="ledger-amount" :class="{ 'ledger-expense': account.kind === 'credit' && account.balanceMinor < 0 }">{{ balanceLabel(account) }}</strong>
                 <div class="row-actions">
-                  <NuxtLink class="ledger-button" :to="{ path: '/ledger', query: { accountId: account.id } }">流水</NuxtLink>
+                  <NuxtLink class="ledger-button" :to="accountFlow(account)">流水</NuxtLink>
                   <button class="ledger-button" type="button" :aria-label="`账户详情 ${account.name}`" @click="viewAccount(account)">详情</button>
                   <button class="ledger-button" type="button" :aria-label="`编辑账户 ${account.name}`" @click="accountDialog = { account }">编辑</button>
                 </div>
@@ -159,7 +178,7 @@ function balanceLabel(account: LedgerAccount): string {
           <h2>已归档</h2>
           <ul class="ledger-list">
             <li v-for="account in archivedAccounts" :key="account.id" class="ledger-row">
-              <div><strong>{{ account.name }}</strong><small>{{ ledgerPresets[account.preset].label }} · {{ balanceLabel(account) }}</small></div>
+              <div><strong>{{ account.name }}</strong><small>{{ presetLabel(account) }} · {{ balanceLabel(account) }}</small></div>
               <button class="ledger-button" type="button" :aria-label="`账户详情 ${account.name}`" @click="viewAccount(account)">详情</button>
             </li>
           </ul>
@@ -187,19 +206,19 @@ function balanceLabel(account: LedgerAccount): string {
     </div>
 
     <LedgerDialog v-if="accountDialog && data" :title="accountDialog.account ? '编辑账户' : '新建账户'" :busy="accountBusy" @close="accountDialog = undefined">
-      <LedgerAccountForm :today="data.book.today" :account="accountDialog.account" @busy="accountBusy = $event" @saved="savedAccount" @cancel="accountDialog = undefined" />
+      <LedgerAccountForm :today="data.book.today" :account="accountDialog.account" :accounts="data.accounts" @busy="accountBusy = $event" @saved="savedAccount" @cancel="accountDialog = undefined" />
     </LedgerDialog>
 
     <LedgerDialog v-if="viewedAccount" :title="viewedAccount.name" :busy="accountBusy" @close="viewedAccountID = ''">
       <div class="ledger-stack">
         <div>
-          <p class="ledger-muted account-detail-meta">{{ ledgerPresets[viewedAccount.preset].label }}<template v-if="viewedAccount.archived"> · 已归档</template></p>
+          <p class="ledger-muted account-detail-meta">{{ presetLabel(viewedAccount) }}<template v-if="viewedAccount.archived"> · 已归档</template></p>
           <p class="ledger-amount account-detail-balance">{{ balanceLabel(viewedAccount) }}</p>
           <p class="ledger-muted account-detail-meta">期初日期 {{ viewedAccount.openingDate }}</p>
         </div>
         <p v-if="archiveError" class="ledger-error" role="alert">{{ archiveError }}</p>
         <div class="ledger-actions">
-          <NuxtLink class="ledger-button" :to="{ path: '/ledger', query: { accountId: viewedAccount.id } }">查看流水</NuxtLink>
+          <NuxtLink class="ledger-button" :to="accountFlow(viewedAccount)">查看流水</NuxtLink>
           <button class="ledger-button" type="button" :disabled="accountBusy || (!viewedAccount.archived && viewedAccount.balanceMinor !== 0)" @click="changeArchive(viewedAccount)">{{ viewedAccount.archived ? '恢复账户' : '归档账户' }}</button>
           <button v-if="viewedAccount.kind === 'credit' && !viewedAccount.archived" class="ledger-button ledger-button-primary" type="button" :disabled="accountBusy" @click="repay(viewedAccount)">还款</button>
         </div>
@@ -269,6 +288,19 @@ function balanceLabel(account: LedgerAccount): string {
 .account-row-end {
   min-width: 0;
   text-align: right;
+}
+
+.foreign-debts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0;
+  padding: 0.65rem 1rem;
+}
+
+.foreign-debts dt {
+  color: var(--ink-soft);
+  font-size: 0.85rem;
 }
 
 .row-actions {

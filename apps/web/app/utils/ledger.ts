@@ -2,14 +2,20 @@ export type LedgerCategoryKind = 'expense' | 'income'
 export type LedgerKind = LedgerCategoryKind | 'transfer' | 'refund'
 export type LedgerAccountKind = 'cash' | 'bank' | 'wallet' | 'credit'
 
+export const ledgerCurrencies = { CNY: '人民币', USD: '美元', EUR: '欧元', JPY: '日元' } as const
+export type LedgerCurrency = keyof typeof ledgerCurrencies
+type LedgerForeignDebt = Partial<Record<LedgerCurrency, number>>
+
 export const ledgerPresets = {
   cash: { label: '现金', kind: 'cash' },
   bank_card: { label: '银行卡', kind: 'bank' },
-  alipay_balance: { label: '支付宝余额', kind: 'wallet' },
+  alipay_balance: { label: '支付宝', kind: 'wallet' },
+  wechat_balance: { label: '微信', kind: 'wallet' },
   payment_balance: { label: '其他支付余额', kind: 'wallet' },
   credit_card: { label: '信用卡', kind: 'credit' },
   huabei: { label: '支付宝花呗', kind: 'credit' },
   jd_baitiao: { label: '京东白条', kind: 'credit' },
+  personal_debt: { label: '个人欠账', kind: 'credit' },
 } as const
 
 export type LedgerPreset = keyof typeof ledgerPresets
@@ -29,9 +35,15 @@ export interface LedgerAccountInput {
   openingAmountMinor: number
 }
 
+export type LedgerAccountCreateInput = LedgerAccountInput & {
+  currency?: LedgerCurrency
+  borrowing?: { toAccountId: string; amountMinor: number; operationId: string }
+}
+
 export interface LedgerAccount extends LedgerAccountInput {
   id: string
   kind: LedgerAccountKind
+  currency: LedgerCurrency
   balanceMinor: number
   archived: boolean
 }
@@ -40,6 +52,7 @@ export interface LedgerAccountList {
   book: LedgerBook
   totals: { assetTotalMinor: number; creditDebtMinor: number }
   accounts: LedgerAccount[]
+  foreignDebtMinor?: LedgerForeignDebt
 }
 
 export interface LedgerCategory {
@@ -55,7 +68,7 @@ interface LedgerTransactionFields {
   note: string
 }
 
-export type LedgerTransferInput = LedgerTransactionFields & { kind: 'transfer'; fromAccountId: string; toAccountId: string }
+export type LedgerTransferInput = LedgerTransactionFields & { kind: 'transfer'; fromAccountId: string; toAccountId: string; exchangeRate?: string }
 type LedgerRefundInput = LedgerTransactionFields & { kind: 'refund'; accountId: string; originalExpenseId: string }
 type LedgerEntryInput = LedgerTransactionFields & { kind: LedgerCategoryKind; accountId: string; categoryId: string }
 export type LedgerExpenseInput = LedgerEntryInput & { kind: 'expense' }
@@ -65,6 +78,8 @@ export type LedgerTransaction = (LedgerEntryInput | LedgerTransferInput | (Ledge
   id: string
   version: number
   createdAt: string
+  currency?: LedgerCurrency
+  debitAmountMinor?: number
 }
 
 export interface LedgerTransferPreview {
@@ -73,11 +88,14 @@ export interface LedgerTransferPreview {
   debtAfterMinor: number
   offsetBeforeMinor: number
   offsetAfterMinor: number
+  currency?: LedgerCurrency
+  debitAmountMinor?: number
 }
 
 export interface LedgerExpensePreview {
   kind: 'expense'
   month: string
+  currency?: LedgerCurrency
   availableBeforeMinor: number
   availableAfterMinor: number
   budgetUsedMinor: number
@@ -101,6 +119,7 @@ export interface LedgerBudget {
   budgetFundsMinor: number
   unassignedMinor: number
   categories: LedgerBudgetCategory[]
+  foreignDebtMinor?: LedgerForeignDebt
 }
 
 export type LedgerMovementKind = 'allocate' | 'move' | 'return' | 'cover_overspending'
@@ -127,6 +146,7 @@ export interface LedgerFilters {
   accountId?: string
   categoryId?: string
   kind?: string
+  currency?: LedgerCurrency
 }
 
 interface LedgerSummary {
@@ -138,6 +158,7 @@ interface LedgerSummary {
 export interface LedgerTransactionList {
   book: LedgerBook
   month: string
+  currency: LedgerCurrency
   summary: LedgerSummary
   transactions: LedgerTransaction[]
   nextCursor: string | null
@@ -146,6 +167,7 @@ export interface LedgerTransactionList {
 export interface LedgerReport {
   book: LedgerBook
   month: string
+  currency: LedgerCurrency
   summary: LedgerSummary
   trend: (LedgerSummary & { month: string })[]
   expenseCategories: { categoryId: string; name: string; netExpenseMinor: number }[]
@@ -154,6 +176,7 @@ export interface LedgerReport {
 export const ledgerKindLabels: Record<LedgerKind, string> = { expense: '支出', income: '收入', transfer: '转账', refund: '退款' }
 
 export function ledgerTransactionLabel(t: LedgerTransaction, categories: LedgerCategory[], accounts: LedgerAccount[]): string {
+  if (t.kind === 'transfer' && t.debitAmountMinor) return '外币还款'
   if (t.kind === 'transfer') return accounts.some(a => a.id === t.toAccountId && a.kind === 'credit') ? '还款' : '转账'
   const category = categories.find(c => c.id === t.categoryId)?.name
   return t.kind === 'refund' && category ? `退款 · ${category}` : category ?? ledgerKindLabels[t.kind]
@@ -164,22 +187,48 @@ export function ledgerTransactionAccounts(t: LedgerTransaction, accounts: Ledger
   return t.kind === 'transfer' ? `${name(t.fromAccountId)} → ${name(t.toAccountId)}` : name(t.accountId)
 }
 
-export function parseLedgerMinor(value: string): number | null {
+export function ledgerCurrency(value: unknown): LedgerCurrency {
+  if (value === 'USD' || value === 'EUR' || value === 'JPY') return value
+  return 'CNY'
+}
+
+export function ledgerAccountLabel(account: LedgerAccount): string {
+  const currency = ledgerCurrency(account.currency)
+  return currency === 'CNY' ? account.name : `${account.name}（${currency}）`
+}
+
+export function ledgerForeignDebts(debts?: LedgerForeignDebt) {
+  const foreignCurrencies = ['USD', 'EUR', 'JPY'] as const
+  return foreignCurrencies.flatMap(currency => {
+    const amount = debts?.[currency]
+    return amount && amount > 0 ? [{ currency, label: ledgerCurrencies[currency], amount }] : []
+  })
+}
+
+export function parseLedgerMinor(value: string, currency: LedgerCurrency = 'CNY'): number | null {
   const match = /^(-?)([0-9]+)(?:\.([0-9]{1,2}))?$/.exec(value.trim())
   if (!match) return null
   const [, sign, whole, decimals = ''] = match
-  const minor = Number(`${sign}${whole}${decimals.padEnd(2, '0')}`)
+  if (currency === 'JPY' && decimals) return null
+  const minor = Number(`${sign}${whole}${currency === 'JPY' ? '' : decimals.padEnd(2, '0')}`)
   return Number.isSafeInteger(minor) ? minor : null
 }
 
-export function ledgerMinorInput(minor: number): string {
+export function ledgerMinorInput(minor: number, currency: LedgerCurrency = 'CNY'): string {
+  if (currency === 'JPY') return String(minor)
   const absolute = String(Math.abs(minor)).padStart(3, '0')
   return `${minor < 0 ? '-' : ''}${absolute.slice(0, -2)}.${absolute.slice(-2)}`
 }
 
-export function ledgerMoney(minor: number): string {
-  const [whole = '', cents] = ledgerMinorInput(Math.abs(minor)).split('.')
-  return `${minor < 0 ? '−' : ''}¥${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`
+export function ledgerMoney(minor: number, currency: LedgerCurrency = 'CNY'): string {
+  const [whole = '', cents] = ledgerMinorInput(Math.abs(minor), currency).split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${minor < 0 ? '−' : ''}${currency === 'CNY' ? '¥' : currency + ' '}${grouped}${cents === undefined ? '' : '.' + cents}`
+}
+
+export function ledgerTransactionMoney(t: LedgerTransaction): string {
+  const amount = ledgerMoney(t.kind === 'expense' ? -t.amountMinor : t.amountMinor, t.currency)
+  return t.debitAmountMinor ? `${ledgerMoney(t.debitAmountMinor)} → ${amount}` : amount
 }
 
 export function ledgerMonthLabel(month: string): string {

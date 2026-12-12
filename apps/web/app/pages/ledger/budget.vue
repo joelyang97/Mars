@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { LedgerBudgetActivity, LedgerBudgetCategory, LedgerMovementKind } from '~/utils/ledger'
-import { ledgerError, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
+import { ledgerError, ledgerForeignDebts, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '预算 · Mars' })
@@ -30,6 +30,7 @@ const nextCursor = computed(() => more.value ? more.value.nextCursor : shownActi
 const activityEntries = computed(() => [...(shownActivity.value?.entries ?? []), ...(more.value?.entries ?? [])])
 const canAdjust = computed(() => budget.value?.canEdit && !pending.value && !error.value && Boolean(budget.value.categories.length))
 const overspendingCount = computed(() => budget.value?.categories.filter(c => c.availableMinor < 0).length ?? 0)
+const foreignDebts = computed(() => ledgerForeignDebts(budget.value?.foreignDebtMinor))
 
 watch([activity, month, selectedId], () => {
   more.value = undefined
@@ -114,6 +115,9 @@ async function saved(): Promise<void> {
           </div>
           <div><dt>预算资金</dt><dd>{{ ledgerMoney(budget.budgetFundsMinor) }}</dd></div>
         </dl>
+        <p v-if="foreignDebts.length" class="ledger-empty">
+          外币待还 {{ foreignDebts.map(item => ledgerMoney(item.amount, item.currency)).join(' · ') }}。实际还款时按人民币扣款金额扣减预算资金。
+        </p>
         <p v-if="budget.unassignedMinor < 0" class="ledger-empty">资金出现缺口。可退回分类中的剩余预算。</p>
         <p v-if="!budget.book.initialized" class="ledger-empty">
           先在账户页录入现金类账户的余额和信用账户的欠款。 <NuxtLink to="/ledger/accounts">管理账户</NuxtLink>

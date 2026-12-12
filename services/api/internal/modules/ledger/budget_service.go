@@ -64,7 +64,12 @@ func (s *Service) Budget(ctx context.Context, userID, month string) (Budget, err
 		if err != nil {
 			return Budget{}, err
 		}
-		return readBudget(ctx, tx, bookID, budget)
+		result, err := readBudget(ctx, tx, bookID, budget)
+		if err != nil {
+			return result, err
+		}
+		result.ForeignDebtMinor, err = foreignDebtsOn(ctx, tx, bookID, budget.AsOfDate)
+		return result, err
 	})
 }
 
@@ -278,8 +283,12 @@ func (s *Service) PreviewExpense(ctx context.Context, userID string, in Transact
 		if err != nil {
 			return ExpensePreview{}, err
 		}
-		if err := validateTransactionRefs(ctx, tx, bookID, in, Transaction{}); err != nil {
+		candidate := Transaction{TransactionInput: in}
+		if err := validateTransactionRefs(ctx, tx, bookID, &candidate, Transaction{}); err != nil {
 			return ExpensePreview{}, err
+		}
+		if candidate.Currency != cny {
+			return ExpensePreview{Kind: "expense", Month: budget.Month, Currency: candidate.Currency}, nil
 		}
 		h, err := loadBudgetHistory(ctx, tx, bookID, budget)
 		if err != nil {
@@ -294,7 +303,7 @@ func (s *Service) PreviewExpense(ctx context.Context, userID string, in Transact
 			index--
 		}
 		// An empty ID is reserved here for the candidate, after all existing transactions on that date.
-		h.transactions = slices.Insert(h.transactions, index, Transaction{TransactionInput: in})
+		h.transactions = slices.Insert(h.transactions, index, candidate)
 		after, entries, err := h.calculate(budget, in.CategoryID)
 		if err != nil {
 			return ExpensePreview{}, err

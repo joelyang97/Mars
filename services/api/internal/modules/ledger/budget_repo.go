@@ -8,7 +8,7 @@ import (
 
 func budgetOpenings(ctx context.Context, tx pgx.Tx, bookID, asOfDate string) ([]budgetOpening, error) {
 	rows, err := tx.Query(ctx, `SELECT id::text, preset, to_char(opening_date, 'YYYY-MM-DD'), opening_balance_minor
-		FROM ledger_accounts WHERE book_id = $1::uuid AND opening_date <= $2::text::date
+		FROM ledger_accounts WHERE book_id = $1::uuid AND opening_date <= $2::text::date AND currency = 'CNY'
 		ORDER BY opening_date, created_at, id`, bookID, asOfDate)
 	if err != nil {
 		return nil, err
@@ -30,6 +30,7 @@ func budgetOpenings(ctx context.Context, tx pgx.Tx, bookID, asOfDate string) ([]
 func budgetTransactions(ctx context.Context, tx pgx.Tx, bookID, asOfDate string) ([]Transaction, error) {
 	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+`
 		FROM ledger_transactions t WHERE t.book_id = $1::uuid AND t.day <= $2::text::date
+			AND (t.currency = 'CNY' OR t.debit_amount_minor > 0)
 		ORDER BY t.day, t.created_at, t.id`, bookID, asOfDate)
 	if err != nil {
 		return nil, err

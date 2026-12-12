@@ -24,6 +24,7 @@ type Budget struct {
 	BudgetFundsMinor int64            `json:"budgetFundsMinor"`
 	UnassignedMinor  int64            `json:"unassignedMinor"`
 	Categories       []BudgetCategory `json:"categories"`
+	ForeignDebtMinor map[string]int64 `json:"foreignDebtMinor,omitempty"`
 }
 
 type BudgetMovementInput struct {
@@ -60,6 +61,7 @@ type BudgetActivity struct {
 type ExpensePreview struct {
 	Kind                 string `json:"kind"`
 	Month                string `json:"month"`
+	Currency             string `json:"currency,omitempty"`
 	AvailableBeforeMinor int64  `json:"availableBeforeMinor"`
 	AvailableAfterMinor  int64  `json:"availableAfterMinor"`
 	BudgetUsedMinor      int64  `json:"budgetUsedMinor"`
@@ -146,6 +148,10 @@ func applyBudgetTransaction(t Transaction, balances map[string]budgetBalance, fu
 	case "income", "refund":
 		return apply(t.AccountID, t.AmountMinor)
 	case "transfer":
+		if t.DebitAmountMinor > 0 {
+			_, err := apply(t.FromAccountID, -t.DebitAmountMinor)
+			return 0, err
+		}
 		if _, err := apply(t.FromAccountID, -t.AmountMinor); err != nil {
 			return 0, err
 		}
