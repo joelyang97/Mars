@@ -159,6 +159,35 @@ func checkRefundLimits(expense TransactionInput, refunds []Transaction, excludin
 	return nil
 }
 
+func prepareTransactionUpdate(ctx context.Context, tx pgx.Tx, bookID string, old Transaction, in TransactionInput) (Transaction, error) {
+	if old.Kind != in.Kind {
+		return Transaction{}, validation("交易类型创建后不可修改")
+	}
+	if old.OriginalExpenseID != in.OriginalExpenseID {
+		return Transaction{}, validation("退款关联的原支出不可修改")
+	}
+	if old.Version == maxMinor {
+		return Transaction{}, conflict("ledger_version_conflict", "这笔交易的版本已达上限")
+	}
+	entry := Transaction{ID: old.ID, TransactionInput: in}
+	if err := validateTransactionRefs(ctx, tx, bookID, &entry, old); err != nil {
+		return Transaction{}, err
+	}
+	if old.Kind == "expense" && (in.Date > old.Date || in.AmountMinor < old.AmountMinor || entry.Currency != old.Currency) {
+		refunds, err := refundsForExpense(ctx, tx, bookID, old.ID)
+		if err != nil {
+			return Transaction{}, err
+		}
+		if len(refunds) > 0 && entry.Currency != old.Currency {
+			return Transaction{}, conflict("ledger_refund_conflict", "已有退款的支出须保留原币种")
+		}
+		if err := checkRefundLimits(in, refunds, "", 0); err != nil {
+			return Transaction{}, err
+		}
+	}
+	return entry, nil
+}
+
 func (s transactionSums) summary() Summary {
 	netExpense := s.expense - s.refund
 	return Summary{IncomeMinor: s.income, NetExpenseMinor: netExpense, NetIncomeMinor: s.income - netExpense}

@@ -1,0 +1,392 @@
+import type { LedgerCurrency, LedgerKind, LedgerTransaction, LedgerTransactionInput } from './ledger'
+
+export const importSources = {
+  alipay: { label: '支付宝', accept: '.csv', guide: '我的 → 账单 → 开具交易流水证明 → 用于个人对账。选择解压后的 CSV。' },
+  wechat: { label: '微信支付', accept: '.xlsx,.csv', guide: '钱包 → 账单 → 下载账单 → 用于个人对账。选择解压后的 XLSX 或 CSV。' },
+  jd: { label: '京东金融', accept: '.csv', guide: '我的账单 → 账单导出（仅限个人对账）。选择解压后的 CSV。' },
+  icbc: { label: '中国工商银行', accept: '.csv', guide: '个人网银 → 我的账户 → 历史明细 → 下载。选择个人借记卡 CSV。' },
+  bocom: { label: '中国交通银行', accept: '.pdf', guide: '手机银行 → 交易明细 → 导出交易明细 → 电子版。选择可复制文字的 PDF。' },
+} as const
+
+export type ImportSource = keyof typeof importSources
+export interface StatementLine {
+  row: number
+  reference: string
+  originalReference?: string
+  date: string
+  time: string
+  kind?: LedgerKind
+  currency: LedgerCurrency
+  amountMinor: number
+  note: string
+  funding: string
+  direction?: 'in' | 'out'
+  counterFunding?: string
+  balanceMinor?: number
+  issue?: string
+  reviewable?: boolean
+  skipped?: boolean
+}
+
+export interface StatementEntry extends StatementLine {
+  key: string
+  digest: string
+  originalKey?: string
+}
+
+export interface Statement {
+  rows: StatementEntry[]
+  closing?: { date: string; amountMinor: number; funding: string }
+}
+
+export type ImportInput = Omit<LedgerTransactionInput, 'kind'> & {
+  kind: LedgerKind
+  accountId?: string
+  categoryId?: string
+  fromAccountId?: string
+  toAccountId?: string
+  originalExpenseId?: string
+  exchangeRate?: string
+}
+
+export interface LedgerImportRow {
+  key: string
+  digest: string
+  currency: LedgerCurrency
+  input: ImportInput
+  originalKey?: string
+  action?: 'create' | 'link' | 'update'
+  targetId?: string
+  expectedVersion?: number
+  selected: boolean
+}
+
+export interface LedgerImportClosing {
+  accountId: string
+  date: string
+  amountMinor: number
+}
+
+export interface LedgerImportBatch {
+  rows: LedgerImportRow[]
+  closing?: LedgerImportClosing
+}
+
+export interface LedgerImportRowPreview {
+  key: string
+  status: 'new' | 'match' | 'link' | 'update' | 'duplicate' | 'blocked'
+  issue?: string
+  ready: boolean
+  existing?: LedgerTransaction
+  candidates?: LedgerTransaction[]
+  originals?: LedgerTransaction[]
+}
+
+export interface LedgerImportPreview {
+  rows: LedgerImportRowPreview[]
+  balances: { accountId: string; currency: LedgerCurrency; beforeMinor: number; afterMinor: number }[]
+  reconciliation?: LedgerImportClosing & { projectedMinor: number }
+  token: string
+}
+
+export interface LedgerImportResult {
+  created: number
+  updated: number
+  linked: number
+}
+
+export function importChunks(rows: LedgerImportRow[], closing?: LedgerImportClosing): string[][] {
+  const encoder = new TextEncoder()
+  const chunks: string[][] = []
+  let current: string[] = []
+  let size = encoder.encode(JSON.stringify({ rows: [], closing })).length + 1_024
+  const overhead = size
+  for (const row of rows) {
+    // Leave room for a per-row mapping, refund reference and confirmation added in review.
+    const bytes = encoder.encode(JSON.stringify(row)).length + 280
+    if (current.length >= 75 || size + bytes > 64 * 1_024) {
+      chunks.push(current)
+      current = []
+      size = overhead
+    }
+    current.push(row.key)
+    size += bytes
+  }
+  if (current.length > 0) chunks.push(current)
+  return chunks
+}
+
+export function parseImportCSV(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let field = ''
+  let quoted = false
+  let finishedQuote = false
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charAt(i)
+    if (quoted) {
+      if (char === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++ }
+        else { quoted = false; finishedQuote = true }
+      } else {
+        field += char
+      }
+      continue
+    }
+    if (char === '"' && field.trim() === '' && !finishedQuote) {
+      field = ''
+      quoted = true
+    } else if (char === ',') {
+      row.push(field)
+      field = ''
+      finishedQuote = false
+    } else if (char === '\r' || char === '\n') {
+      row.push(field)
+      rows.push(row)
+      row = []
+      field = ''
+      finishedQuote = false
+      if (char === '\r' && text[i + 1] === '\n') i++
+    } else if (!finishedQuote || char.trim() !== '') {
+      field += char
+    }
+  }
+  if (quoted) throw new Error('CSV 引号未闭合，账单可能已损坏。')
+  if (row.length > 0 || field !== '') rows.push([...row, field])
+  return rows
+}
+
+function clean(value: string): string {
+  return value.normalize('NFKC').trim()
+}
+
+function safeText(value: string): string {
+  return clean(value).replace(/\b\d{8,}\b/g, '…').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 220)
+}
+
+export function importMoney(value: string, currency: LedgerCurrency): number | undefined {
+  const text = clean(value).replace(/^[¥￥]/, '').trim()
+  const match = /^([+-]?)(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(text)
+  if (!match?.[2]) return undefined
+  const whole = Number(match[2].replaceAll(',', ''))
+  const decimal = Number((match[3] || '').padEnd(2, '0'))
+  if (currency === 'JPY' && decimal !== 0) return undefined
+  const amount = currency === 'JPY' ? whole : whole * 100 + decimal
+  return Number.isSafeInteger(amount) ? (match[1] === '-' ? -amount : amount) : undefined
+}
+
+function importDate(value: string): string {
+  const match = /^(\d{4})(?:[-/.年]?)(\d{2})(?:[-/.月]?)(\d{2})(?:日)?(?:\s|T|$)/.exec(clean(value))
+  if (!match?.[1] || !match[2] || !match[3] || match[1] === '0000') return ''
+  const day = [match[1], match[2], match[3]].join('-')
+  const parsed = new Date(day + 'T00:00:00Z')
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day ? day : ''
+}
+
+const columns = {
+  alipay: [['交易时间'], ['交易分类'], ['收/支'], ['金额', '金额(元)'], ['交易订单号'], ['交易状态']],
+  wechat: [['交易时间'], ['交易类型'], ['收/支'], ['金额(元)', '金额'], ['交易单号'], ['当前状态']],
+  jd: [['交易时间'], ['交易分类'], ['收/支'], ['金额', '金额(元)'], ['交易订单号'], ['交易状态'], ['商户名称', '商户']],
+  icbc: [['交易日期', '记账日期'], ['记账金额(收入)'], ['记账金额(支出)'], ['记账币种']],
+  bocom: [['记账日期', '交易日期'], ['收入金额', '收入'], ['支出金额', '支出'], ['余额', '账户余额']],
+} as const
+
+function postedCurrency(label: string): LedgerCurrency | undefined {
+  if (/^(?:CNY|RMB|人民币|156)$/i.test(label)) return 'CNY'
+  if (/^(?:USD|美元|840)$/i.test(label)) return 'USD'
+  if (/^(?:EUR|欧元|978)$/i.test(label)) return 'EUR'
+  if (/^(?:JPY|日元|392)$/i.test(label)) return 'JPY'
+  return undefined
+}
+
+function bankLine(cell: (...labels: string[]) => string, row: number, date: string, time: string, funding: string, source: 'icbc' | 'bocom'): StatementLine {
+  const currencyCell = cell('记账币种', '币种')
+  const currency = currencyCell ? postedCurrency(currencyCell) : source === 'bocom' ? 'CNY' : undefined
+  const entry: StatementLine = {
+    row, date, time, reference: '', currency: currency || 'CNY', amountMinor: 0, funding,
+    note: safeText([cell('摘要', '交易摘要', '交易方式'), cell('对方户名', '交易对手')].filter(Boolean).join(' · ')),
+  }
+  if (!currency) return { ...entry, issue: '无法识别实际记账币种' }
+  const income = cell('记账金额(收入)', '收入金额', '收入')
+  const expense = cell('记账金额(支出)', '支出金额', '支出')
+  const absent = (value: string) => ['', '-', '—', '/', '--'].includes(value)
+  const received = absent(income) ? 0 : importMoney(income, currency)
+  const paid = absent(expense) ? 0 : importMoney(expense, currency)
+  if (received === undefined || paid === undefined || received < 0 || paid < 0 || (received > 0 && paid > 0)) {
+    return { ...entry, issue: '无法可靠识别本行的记账金额或方向' }
+  }
+  entry.balanceMinor = importMoney(cell('余额', '账户余额'), currency)
+  if (received === 0 && paid === 0) return { ...entry, skipped: true, issue: '账单没有实际动账金额' }
+  entry.amountMinor = received || paid
+  entry.direction = received ? 'in' : 'out'
+  entry.kind = received ? 'income' : 'expense'
+  if (received && /退款|退货|退汇|冲正/.test(entry.note)) entry.kind = 'refund'
+  if (/信用卡还款|白条还款|花呗还款|提现|ATM取款|现金支取|零钱充值|余额充值|本人账户|互转/.test(entry.note)) {
+    entry.kind = 'transfer'
+  }
+  return entry
+}
+
+function paymentLine(cell: (...labels: string[]) => string, row: number, date: string, time: string, source: 'alipay' | 'wechat' | 'jd'): StatementLine {
+  const status = cell('交易状态', '当前状态')
+  const type = cell('交易类型', '交易分类')
+  const direction = cell('收/支')
+  const product = cell('商品说明', '商品', '交易说明')
+  const counterparty = cell('交易对方', '商户名称', '商户')
+  const payment = cell('收/付款方式', '支付方式')
+  const statedCurrency = cell('币种', '交易币种')
+  const currency = statedCurrency ? postedCurrency(statedCurrency) : 'CNY'
+  const amountCell = cell('金额', '金额(元)')
+  const refund = /退款成功|已退款|已全额退款|已退还|已全额退回/.test(status) && (/退款|退还/.test(type) || /^退款[-—]/.test(product) || status === '退款成功')
+  const paymentReference = cell('交易订单号', '交易单号').replace(/^['\u0060]/, '')
+  const validReference = /^[0-9A-Za-z_-]{8,90}$/.test(paymentReference)
+  const entry: StatementLine = {
+    row, date, time, currency: currency || 'CNY', amountMinor: 0, reference: validReference ? (refund ? 'refund:' : 'payment:') + paymentReference : '',
+    note: safeText([...new Set([counterparty, product].filter(value => value && value !== '/'))].join(' · ')),
+    funding: safeText(payment && payment !== '/' ? payment : /已存入零钱/.test(status) ? '零钱' : '付款方式未注明'),
+  }
+  if (!currency) return { ...entry, issue: '无法识别账单币种' }
+  if (/交易关闭|已关闭|失败|未支付|待支付|等待付款|已取消|已撤销|退款中|处理中|待收款/.test(status)) {
+    return { ...entry, skipped: true, issue: '账单未显示已完成的资金变动' }
+  }
+  if (!status || !/成功|已存入|已收款|已收钱|确认收货|等待确认收货|完成|已到账|已转账|已退款|已退还|已全额退款/.test(status)) {
+    return { ...entry, issue: '无法确认交易是否已结算' }
+  }
+  const amount = importMoney(amountCell.replace(/\(已(?:全额)?退款[^)]*\)$/, ''), currency)
+  if (amount === 0) return { ...entry, skipped: true, issue: '账单没有实际动账金额' }
+  if (amount === undefined || amount < 0) return { ...entry, issue: '无法识别账单金额' }
+  entry.amountMinor = amount
+  if (refund) {
+    entry.kind = 'refund'
+    entry.direction = 'in'
+    if (source === 'alipay' && validReference && paymentReference.includes('_')) {
+      entry.originalReference = 'payment:' + paymentReference.split('_')[0]
+    }
+    return entry
+  }
+  const wallet = source === 'alipay' ? '余额' : source === 'wechat' ? '零钱' : '钱包余额'
+  if (/混合支付|组合支付/.test(payment) || payment.includes(' + ')) {
+    return { ...entry, issue: '组合支付的各账户分摊金额不明确' }
+  }
+  if (/提现/.test(type)) {
+    if (/服务费\s*[¥￥]?\s*[1-9]|服务费\s*[¥￥]?\s*0\.0*[1-9]|手续费\s*[¥￥]?\s*[1-9]|手续费\s*[¥￥]?\s*0\.0*[1-9]/.test(cell('备注'))) {
+      return { ...entry, issue: '提现包含手续费，需分别核对到账金额和手续费后手工记账' }
+    }
+    return { ...entry, kind: 'transfer', direction: 'in', counterFunding: wallet }
+  }
+  if (/余额充值|零钱充值|钱包充值|信用卡还款|花呗还款|白条还款|转入零钱通|零钱通转出|账户互转/.test(type + ' ' + product)) {
+    return { ...entry, kind: 'transfer', direction: 'out',
+      counterFunding: /余额充值|零钱充值|钱包充值/.test(type) ? wallet : undefined }
+  }
+  if (/不计收支|中性|^\u002f$/.test(direction) && /已全额退款/.test(amountCell)) {
+    return { ...entry, kind: 'expense', direction: 'out', issue: '全额退款需与实际到账退款一起核对', reviewable: true }
+  }
+  if (direction === '收入' || direction === '支出') {
+    return { ...entry, kind: direction === '收入' ? 'income' : 'expense', direction: direction === '收入' ? 'in' : 'out' }
+  }
+  return { ...entry, issue: '账单未明确收支方向，请核对交易类型', reviewable: true }
+}
+
+export function parseStatementTable(table: string[][], source: ImportSource, bankFunding = '该银行卡'): StatementLine[] {
+  const headers = columns[source]
+  const index = table.findIndex(line => {
+    const names = line.map(clean)
+    return headers.every(options => options.some(name => names.includes(name)))
+  })
+  if (index === -1) throw new Error('没有识别到该渠道的账单表头，请核对来源和文件格式。')
+  const names = table[index]?.map(clean) || []
+  const lines: StatementLine[] = []
+  for (let i = index + 1; i < table.length; i++) {
+    const cells = table[i]
+    if (!cells?.some(cell => cell.trim())) continue
+    const cell = (...fields: string[]) => {
+      for (const field of fields) {
+        const position = names.indexOf(field)
+        if (position !== -1 && cells[position]?.trim()) return clean(cells[position])
+      }
+      return ''
+    }
+    const rawDate = cell('记账日期', '交易日期', '交易时间')
+    if (/合计|汇总|总计/.test(rawDate || cells[0] || '')) continue
+    const day = importDate(rawDate)
+    const time = (rawDate.match(/\d{2}:\d{2}:\d{2}/) || cell('交易时间').match(/\d{2}:\d{2}:\d{2}/))?.[0] || ''
+    if (!day && !rawDate.match(/^\d/) && !cell('记账金额(收入)', '记账金额(支出)', '金额', '金额(元)', '收入金额', '支出金额')) continue
+    const line = source === 'icbc' || source === 'bocom'
+      ? bankLine(cell, i + 1, day, time, bankFunding, source)
+      : paymentLine(cell, i + 1, day, time, source)
+    if (!day) { line.issue = '无法识别交易日期'; line.skipped = false; line.reviewable = false }
+    lines.push(line)
+  }
+  return lines
+}
+
+async function digest(data: BufferSource | string): Promise<string> {
+  const buffer = typeof data === 'string' ? new TextEncoder().encode(data) : data
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function identifyStatement(rows: StatementLine[], source: ImportSource, fileHash: string, accountScope = ''): Promise<StatementEntry[]> {
+  const references = new Map<string, number>()
+  for (const row of rows) {
+    if (row.reference && !row.skipped) references.set(row.reference, (references.get(row.reference) || 0) + 1)
+  }
+  const keyFor = (reference: string) => digest(JSON.stringify([source, accountScope, reference]))
+  return Promise.all(rows.map(async row => {
+    const repeated = Boolean(row.reference && (references.get(row.reference) || 0) > 1)
+    const key = row.reference && !repeated ? await keyFor(row.reference) : await digest(JSON.stringify([source, fileHash, row.row]))
+    return {
+      ...row, key,
+      digest: await digest(JSON.stringify([row.date, row.time, row.kind, row.direction, row.currency, row.amountMinor, row.funding])),
+      originalKey: row.originalReference && (references.get(row.originalReference) || 0) <= 1 ? await keyFor(row.originalReference) : undefined,
+      issue: row.issue || (repeated ? '本文件内交易编号重复，请核对是否为独立流水' : undefined),
+      reviewable: row.issue ? row.reviewable : repeated,
+    }
+  }))
+}
+
+export async function readLedgerStatement(file: File, source: ImportSource, password: string): Promise<Statement> {
+  if (file.size === 0 || file.size > 15 * 1024 * 1024) throw new Error('请选择 15 MiB 以内且非空的账单文件。')
+  const extension = '.' + file.name.split('.').at(-1)?.toLowerCase()
+  if (!importSources[source].accept.split(',').includes(extension)) throw new Error('文件格式与所选渠道不匹配。')
+  const buffer = await file.arrayBuffer()
+  const fileHash = await digest(buffer)
+  let table: string[][]
+  let scope = '该银行卡'
+  if (extension === '.xlsx') {
+    const { readImportWorkbook } = await import('./ledger-import-documents')
+    table = readImportWorkbook(new Uint8Array(buffer))
+  } else if (extension === '.pdf') {
+    const { readBocomPDF } = await import('./ledger-import-documents')
+    const parsed = await readBocomPDF(buffer, password)
+    table = parsed.table
+    scope = parsed.funding
+  } else {
+    let text: string
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
+    catch { text = new TextDecoder('gb18030', { fatal: true }).decode(buffer) }
+    table = parseImportCSV(text)
+    if (source === 'icbc') {
+      const last4 = table.slice(0, 8).flat().join(' ').match(/(?:\*{3,}|尾号[\s:：]*)\s*(\d{4})\b/)?.[1]
+      if (last4) scope = '银行卡尾号 ' + last4
+    }
+  }
+  const lines = parseStatementTable(table, source, scope)
+  if (lines.length === 0) throw new Error('该账单没有交易明细。')
+  if (lines.length > 10_000) throw new Error('每个文件最多导入 10,000 行，请按时间段重新导出。')
+  const preamble = table.slice(0, 6).flat().join(' ')
+  const accountScope = (source === 'alipay' || source === 'jd')
+    ? clean(preamble.match(/(?:支付宝账户|京东账号名)\s*[：:]\s*([^\s，,]+)/)?.[1] || '').toLowerCase()
+    : ''
+  const rows = await identifyStatement(lines, source, fileHash, accountScope)
+  const postings = rows.filter(row => !row.skipped)
+  const newest = postings.reduce<StatementEntry | undefined>((last, row) =>
+    !last || row.date + row.time > last.date + last.time ? row : last, undefined)
+  const sameInstant = newest && postings.filter(row => row.date === newest.date && row.time === newest.time).length
+  const currencyCount = new Set(postings.map(row => row.currency)).size
+  // 工行个人网银明细按入账倒序排，同日无时间列时第一条为当日末笔。
+  const closing = (source === 'icbc' || source === 'bocom') && newest?.date &&
+    newest.balanceMinor !== undefined && (source === 'icbc' || sameInstant === 1) && currencyCount === 1
+    ? { date: newest.date, amountMinor: newest.balanceMinor, funding: newest.funding }
+    : undefined
+  return { rows, closing }
+}

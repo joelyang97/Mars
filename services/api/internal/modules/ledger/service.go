@@ -670,30 +670,9 @@ func (s *Service) UpdateTransaction(ctx context.Context, userID, rawID string, e
 		if err := checkVersion(old.Version, expected); err != nil {
 			return Transaction{}, err
 		}
-		if old.Kind != in.Kind {
-			return Transaction{}, validation("交易类型创建后不可修改")
-		}
-		if old.OriginalExpenseID != in.OriginalExpenseID {
-			return Transaction{}, validation("退款关联的原支出不可修改")
-		}
-		if old.Version == maxMinor {
-			return Transaction{}, conflict("ledger_version_conflict", "这笔交易的版本已达上限")
-		}
-		entry := Transaction{ID: id, TransactionInput: in}
-		if err := validateTransactionRefs(ctx, tx, bookID, &entry, old); err != nil {
+		entry, err := prepareTransactionUpdate(ctx, tx, bookID, old, in)
+		if err != nil {
 			return Transaction{}, err
-		}
-		if old.Kind == "expense" && (in.Date > old.Date || in.AmountMinor < old.AmountMinor || entry.Currency != old.Currency) {
-			refunds, err := refundsForExpense(ctx, tx, bookID, id)
-			if err != nil {
-				return Transaction{}, err
-			}
-			if len(refunds) > 0 && entry.Currency != old.Currency {
-				return Transaction{}, conflict("ledger_refund_conflict", "已有退款的支出须保留原币种")
-			}
-			if err := checkRefundLimits(in, refunds, "", 0); err != nil {
-				return Transaction{}, err
-			}
 		}
 		t, err := updateTransaction(ctx, tx, bookID, entry)
 		if err != nil {
