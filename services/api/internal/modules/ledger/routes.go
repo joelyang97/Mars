@@ -3,6 +3,8 @@ package ledger
 import "net/http"
 
 func (h *Handler) Register(mux *http.ServeMux, requireUser func(http.Handler) http.Handler) {
+	mux.Handle("POST /api/ledger/imports/preview", requireUser(ledgerUser(h.previewImport)))
+	mux.Handle("POST /api/ledger/imports/commit", requireUser(ledgerUser(h.commitImport)))
 	mux.Handle("GET /api/ledger/accounts", requireUser(ledgerUser(h.accounts)))
 	mux.Handle("POST /api/ledger/accounts", requireUser(ledgerUser(h.createAccount)))
 	mux.Handle("PATCH /api/ledger/accounts/{id}", requireUser(ledgerUser(h.updateAccount)))

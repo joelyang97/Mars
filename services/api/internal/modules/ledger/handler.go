@@ -56,10 +56,14 @@ type transactionBody struct {
 	FromAccountID     json.RawMessage `json:"fromAccountId"`
 	ToAccountID       json.RawMessage `json:"toAccountId"`
 	OriginalExpenseID json.RawMessage `json:"originalExpenseId"`
+	ExchangeRate      json.RawMessage `json:"exchangeRate"`
 }
 
 func (b transactionBody) input() (TransactionInput, error) {
 	in := TransactionInput{Kind: b.Kind, Date: b.Date, AmountMinor: b.AmountMinor, Note: b.Note}
+	if b.ExchangeRate != nil && (json.Unmarshal(b.ExchangeRate, &in.ExchangeRate) != nil || in.ExchangeRate == "") {
+		return in, validation("汇率须为非空的十进制字符串")
+	}
 	for _, field := range []struct {
 		raw   json.RawMessage
 		value *string
@@ -155,7 +159,7 @@ func (h *Handler) updateCategory(w http.ResponseWriter, r *http.Request, userID 
 func (h *Handler) transactions(w http.ResponseWriter, r *http.Request, userID string) {
 	q := r.URL.Query()
 	f := TransactionFilter{Month: q.Get("month"), AccountID: q.Get("accountId"), CategoryID: q.Get("categoryId"),
-		Kind: q.Get("kind"), Cursor: q.Get("cursor")}
+		Kind: q.Get("kind"), Currency: q.Get("currency"), Cursor: q.Get("cursor")}
 	if q.Has("limit") {
 		limit, err := strconv.Atoi(q.Get("limit"))
 		if err != nil || limit < 1 || limit > 100 {
@@ -174,7 +178,8 @@ func (h *Handler) transaction(w http.ResponseWriter, r *http.Request, userID str
 }
 
 func (h *Handler) reports(w http.ResponseWriter, r *http.Request, userID string) {
-	result, err := h.service.Reports(r.Context(), userID, r.URL.Query().Get("month"))
+	q := r.URL.Query()
+	result, err := h.service.Reports(r.Context(), userID, q.Get("month"), q.Get("currency"))
 	respond(w, r, http.StatusOK, result, err)
 }
 
@@ -215,7 +220,10 @@ func (h *Handler) updateTransaction(w http.ResponseWriter, r *http.Request, user
 }
 
 func (h *Handler) previewTransaction(w http.ResponseWriter, r *http.Request, userID string) {
-	var body transactionBody
+	var body struct {
+		transactionBody
+		ReplacingID string `json:"replacingId"`
+	}
 	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -226,11 +234,15 @@ func (h *Handler) previewTransaction(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	if input.Kind == "expense" {
+		if body.ReplacingID != "" {
+			httpx.WriteError(w, r, validation("支出预览只适用于新流水"))
+			return
+		}
 		preview, err := h.service.PreviewExpense(r.Context(), userID, input)
 		respond(w, r, http.StatusOK, preview, err)
 		return
 	}
-	preview, err := h.service.PreviewTransfer(r.Context(), userID, input)
+	preview, err := h.service.PreviewTransfer(r.Context(), userID, input, body.ReplacingID)
 	respond(w, r, http.StatusOK, preview, err)
 }
 

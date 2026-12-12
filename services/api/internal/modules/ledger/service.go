@@ -29,7 +29,7 @@ func NewService(repo *Repo) *Service { return &Service{repo: repo, now: time.Now
 
 func (s *Service) book() Book {
 	now := s.now().In(shanghai)
-	return Book{Currency: "CNY", TimeZone: shanghai.String(), Today: now.Format(time.DateOnly), CurrentMonth: now.Format("2006-01")}
+	return Book{Currency: cny, TimeZone: shanghai.String(), Today: now.Format(time.DateOnly), CurrentMonth: now.Format("2006-01")}
 }
 
 func validation(message string) error {
@@ -129,9 +129,9 @@ func accountKind(preset string) string {
 		return "cash"
 	case "bank_card":
 		return "bank"
-	case "alipay_balance", "payment_balance":
+	case "alipay_balance", "wechat_balance", "payment_balance":
 		return "wallet"
-	case "credit_card", "huabei", "jd_baitiao":
+	case "credit_card", "huabei", "jd_baitiao", "personal_debt":
 		return "credit"
 	default:
 		return ""
@@ -157,12 +157,13 @@ func openingBalance(a Account, today string) (int64, error) {
 	return a.OpeningAmountMinor, nil
 }
 
-func accountTotals(accounts []Account) (AccountTotals, error) {
-	var totals AccountTotals
+func accountTotals(accounts []Account) (map[string]AccountTotals, error) {
+	byCurrency := make(map[string]AccountTotals)
 	for _, a := range accounts {
 		if a.BalanceMinor > maxMinor || a.BalanceMinor < -maxMinor {
-			return AccountTotals{}, amountOutOfRange()
+			return nil, amountOutOfRange()
 		}
+		totals := byCurrency[a.Currency]
 		if a.BalanceMinor > 0 {
 			totals.AssetTotalMinor += a.BalanceMinor
 		}
@@ -170,10 +171,11 @@ func accountTotals(accounts []Account) (AccountTotals, error) {
 			totals.CreditDebtMinor -= a.BalanceMinor
 		}
 		if totals.AssetTotalMinor > maxMinor || totals.CreditDebtMinor > maxMinor {
-			return AccountTotals{}, amountOutOfRange()
+			return nil, amountOutOfRange()
 		}
+		byCurrency[a.Currency] = totals
 	}
-	return totals, nil
+	return byCurrency, nil
 }
 
 func validateBalances(ctx context.Context, tx pgx.Tx, bookID string) error {
@@ -200,13 +202,23 @@ func (s *Service) Accounts(ctx context.Context, userID string, includeArchived b
 		if err != nil {
 			return result, err
 		}
-		result.Totals, err = accountTotals(accounts)
+		totals, err := accountTotals(accounts)
+		if err != nil {
+			return result, err
+		}
+		result.Totals = totals[cny]
+		result.ForeignDebtMinor = make(map[string]int64)
+		for currency, amounts := range totals {
+			if currency != cny && amounts.CreditDebtMinor > 0 {
+				result.ForeignDebtMinor[currency] = amounts.CreditDebtMinor
+			}
+		}
 		for _, a := range accounts {
 			if includeArchived || !a.Archived || a.BalanceMinor != 0 {
 				result.Accounts = append(result.Accounts, a)
 			}
 		}
-		return result, err
+		return result, nil
 	})
 }
 
@@ -214,11 +226,21 @@ func (s *Service) CreateAccount(ctx context.Context, userID string, in AccountIn
 	if in.OpeningAmountMinor == nil {
 		return Account{}, validation("请填写期初金额")
 	}
-	a := Account{ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Preset: in.Preset,
+	currency, err := normalizeCurrency(in.Currency)
+	if err != nil {
+		return Account{}, err
+	}
+	if currency != cny && in.Preset != "credit_card" {
+		return Account{}, validation("只有信用卡账户可以选择外币")
+	}
+	a := Account{ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Preset: in.Preset, Currency: currency,
 		Kind: accountKind(in.Preset), OpeningDate: in.OpeningDate, OpeningAmountMinor: *in.OpeningAmountMinor}
 	balance, err := openingBalance(a, s.book().Today)
 	if err != nil {
 		return Account{}, err
+	}
+	if in.Borrowing != nil {
+		return s.createFundedPersonalDebt(ctx, userID, a, *in.Borrowing)
 	}
 	a.BalanceMinor = balance
 	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (Account, error) {
@@ -229,6 +251,58 @@ func (s *Service) CreateAccount(ctx context.Context, userID string, in AccountIn
 			return Account{}, err
 		}
 		return a, validateBudget(ctx, tx, bookID, s.book())
+	})
+}
+
+func (s *Service) createFundedPersonalDebt(ctx context.Context, userID string, a Account, borrowing AccountBorrowingInput) (Account, error) {
+	if a.Preset != "personal_debt" || a.OpeningAmountMinor != 0 {
+		return Account{}, validation("借款到账只能用于期初欠款为零的个人欠账账户")
+	}
+	operationID, err := canonicalID(borrowing.OperationID)
+	if err != nil {
+		return Account{}, err
+	}
+	book := s.book()
+	entry, err := normalizeTransaction(TransactionInput{
+		Kind: "transfer", Date: a.OpeningDate, AmountMinor: borrowing.AmountMinor,
+		FromAccountID: a.ID, ToAccountID: borrowing.ToAccountID, Note: "借款到账",
+	}, book.Today)
+	if err != nil {
+		return Account{}, err
+	}
+	// The generated account ID changes on retry and is excluded from the request hash.
+	request := struct {
+		Name, Preset, Date, ToAccountID string
+		AmountMinor                     int64
+	}{a.Name, a.Preset, entry.Date, entry.ToAccountID, entry.AmountMinor}
+
+	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (Account, error) {
+		result, err := runBookOperation(ctx, tx, bookID, operationID, request, func() (Account, error) {
+			target, err := accountForTransaction(ctx, tx, bookID, entry.ToAccountID, entry.Date, false)
+			if err != nil {
+				return Account{}, err
+			}
+			if target.Kind == "credit" {
+				return Account{}, validation("请选择银行卡、支付余额或现金账户收款")
+			}
+			if err := insertAccount(ctx, tx, bookID, a, 0); err != nil {
+				return Account{}, err
+			}
+			if _, err := insertTransaction(ctx, tx, bookID, Transaction{
+				ID: uuid.NewString(), TransactionInput: entry, Currency: cny,
+			}); err != nil {
+				return Account{}, err
+			}
+			if err := validateBalances(ctx, tx, bookID); err != nil {
+				return Account{}, err
+			}
+			a.BalanceMinor = -entry.AmountMinor
+			return a, validateBudget(ctx, tx, bookID, book)
+		})
+		if err == nil && result.Currency == "" {
+			result.Currency = cny
+		}
+		return result, err
 	})
 }
 
@@ -367,8 +441,11 @@ type pageCursor struct {
 }
 
 func cursorScope(bookID string, f TransactionFilter) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(
-		[]string{bookID, f.Month, f.AccountID, f.CategoryID, f.Kind}, "\n"))))
+	parts := []string{bookID, f.Month, f.AccountID, f.CategoryID, f.Kind}
+	if f.Currency != "" && f.Currency != cny {
+		parts = append(parts, f.Currency)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "\n"))))
 }
 
 func encodeCursor(scope string, t Transaction) (string, error) {
@@ -396,6 +473,11 @@ func decodeCursor(token, scope, month string) (*pageCursor, error) {
 }
 
 func normalizeFilter(f TransactionFilter, book Book) (TransactionFilter, error) {
+	currency, err := normalizeCurrency(f.Currency)
+	if err != nil {
+		return f, err
+	}
+	f.Currency = currency
 	if f.Month == "" {
 		f.Month = book.CurrentMonth
 	}
@@ -430,7 +512,7 @@ func (s *Service) Transactions(ctx context.Context, userID string, f Transaction
 		return TransactionList{}, err
 	}
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) (TransactionList, error) {
-		result := TransactionList{Book: book, Month: f.Month, Transactions: make([]Transaction, 0)}
+		result := TransactionList{Book: book, Month: f.Month, Currency: f.Currency, Transactions: make([]Transaction, 0)}
 		bookID, err := findBook(ctx, tx, userID)
 		if errors.Is(err, ErrNotFound) {
 			if f.AccountID != "" || f.CategoryID != "" {
@@ -510,43 +592,55 @@ func (s *Service) CreateTransaction(ctx context.Context, userID, rawOperationID 
 	if err != nil {
 		return Transaction{}, err
 	}
-	body, err := json.Marshal(in)
+	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (Transaction, error) {
+		result, err := runBookOperation(ctx, tx, bookID, operationID, in, func() (Transaction, error) {
+			entry := Transaction{ID: uuid.NewString(), TransactionInput: in}
+			if err := validateTransactionRefs(ctx, tx, bookID, &entry, Transaction{}); err != nil {
+				return Transaction{}, err
+			}
+			result, err := insertTransaction(ctx, tx, bookID, entry)
+			if err != nil {
+				return result, err
+			}
+			if err := validateTransactionAmounts(ctx, tx, bookID, result); err != nil {
+				return result, err
+			}
+			return result, validateBudget(ctx, tx, bookID, s.book())
+		})
+		if err == nil && result.Currency == "" {
+			result.Currency = cny
+		}
+		return result, err
+	})
+}
+
+func runBookOperation[T any](ctx context.Context, tx pgx.Tx, bookID, operationID string, input any, run func() (T, error)) (T, error) {
+	var result T
+	body, err := json.Marshal(input)
 	if err != nil {
-		return Transaction{}, ledgerError("生成交易请求摘要", err)
+		return result, fmt.Errorf("生成操作请求摘要: %w", err)
 	}
 	hash := sha256.Sum256(body)
-	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (Transaction, error) {
-		var result Transaction
-		storedHash, saved, err := findOperation(ctx, tx, bookID, operationID)
-		if err == nil {
-			if !bytes.Equal(storedHash, hash[:]) {
-				return result, conflict("ledger_operation_conflict", "同一个提交标识已用于不同的交易")
-			}
-			err := json.Unmarshal(saved, &result)
-			return result, err
+	storedHash, saved, err := findOperation(ctx, tx, bookID, operationID)
+	if err == nil {
+		if !bytes.Equal(storedHash, hash[:]) {
+			return result, conflict("ledger_operation_conflict", "同一个提交标识已用于不同的操作")
 		}
-		if !errors.Is(err, ErrNotFound) {
-			return result, err
-		}
-		if err := validateTransactionRefs(ctx, tx, bookID, in, Transaction{}); err != nil {
-			return result, err
-		}
-		result, err = insertTransaction(ctx, tx, bookID, uuid.NewString(), in)
-		if err != nil {
-			return result, err
-		}
-		if err := validateTransactionAmounts(ctx, tx, bookID, in.Date[:7]); err != nil {
-			return result, err
-		}
-		if err := validateBudget(ctx, tx, bookID, s.book()); err != nil {
-			return result, err
-		}
-		response, err := json.Marshal(result)
-		if err != nil {
-			return result, err
-		}
-		return result, recordOperation(ctx, tx, bookID, operationID, hash[:], response)
-	})
+		err := json.Unmarshal(saved, &result)
+		return result, err
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return result, err
+	}
+	result, err = run()
+	if err != nil {
+		return result, err
+	}
+	response, err := json.Marshal(result)
+	if err != nil {
+		return result, fmt.Errorf("编码操作响应: %w", err)
+	}
+	return result, recordOperation(ctx, tx, bookID, operationID, hash[:], response)
 }
 
 func checkVersion(current, expected int64) error {
@@ -576,32 +670,15 @@ func (s *Service) UpdateTransaction(ctx context.Context, userID, rawID string, e
 		if err := checkVersion(old.Version, expected); err != nil {
 			return Transaction{}, err
 		}
-		if old.Kind != in.Kind {
-			return Transaction{}, validation("交易类型创建后不可修改")
-		}
-		if old.OriginalExpenseID != in.OriginalExpenseID {
-			return Transaction{}, validation("退款关联的原支出不可修改")
-		}
-		if old.Version == maxMinor {
-			return Transaction{}, conflict("ledger_version_conflict", "这笔交易的版本已达上限")
-		}
-		if err := validateTransactionRefs(ctx, tx, bookID, in, old); err != nil {
-			return Transaction{}, err
-		}
-		if old.Kind == "expense" && (in.Date > old.Date || in.AmountMinor < old.AmountMinor) {
-			refunds, err := refundsForExpense(ctx, tx, bookID, id)
-			if err != nil {
-				return Transaction{}, err
-			}
-			if err := checkRefundLimits(in, refunds, "", 0); err != nil {
-				return Transaction{}, err
-			}
-		}
-		t, err := updateTransaction(ctx, tx, bookID, id, in)
+		entry, err := prepareTransactionUpdate(ctx, tx, bookID, old, in)
 		if err != nil {
 			return Transaction{}, err
 		}
-		if err := validateTransactionAmounts(ctx, tx, bookID, in.Date[:7]); err != nil {
+		t, err := updateTransaction(ctx, tx, bookID, entry)
+		if err != nil {
+			return Transaction{}, err
+		}
+		if err := validateTransactionAmounts(ctx, tx, bookID, t); err != nil {
 			return t, err
 		}
 		return t, validateBudget(ctx, tx, bookID, s.book())

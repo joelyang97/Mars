@@ -27,6 +27,8 @@ func TestOpeningBalance(t *testing.T) {
 	}{
 		{"花呗期初欠款", "huabei", "2026-12-01", 30000, -30000, false},
 		{"白条期初欠款", "jd_baitiao", "2026-12-01", 20000, -20000, false},
+		{"个人期初欠款", "personal_debt", "2026-12-01", 120000, -120000, false},
+		{"个人期初欠款方向错误", "personal_debt", "2026-12-01", -10, 0, true},
 		{"现金负余额", "cash", "2026-12-01", -10, -10, false},
 		{"欠款方向错误", "credit_card", "2026-12-01", -10, 0, true},
 		{"非法日期", "cash", "2026-11-31", 0, 0, true},
@@ -56,8 +58,11 @@ func TestAccountTotals(t *testing.T) {
 		{"账户溢出", []Account{{Kind: "bank", BalanceMinor: -maxMinor - 1}}, AccountTotals{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			for i := range tc.accounts {
+				tc.accounts[i].Currency = cny
+			}
 			got, err := accountTotals(tc.accounts)
-			if got != tc.want || (err != nil) != tc.overflow {
+			if got[cny] != tc.want || (err != nil) != tc.overflow {
 				t.Fatalf("账户总计 %+v，错误 %v", got, err)
 			}
 			if tc.overflow && errs.From(err).Code != "ledger_amount_out_of_range" {

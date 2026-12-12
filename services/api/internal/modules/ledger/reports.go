@@ -24,6 +24,7 @@ type ReportExpenseCategory struct {
 type Report struct {
 	Book              Book                    `json:"book"`
 	Month             string                  `json:"month"`
+	Currency          string                  `json:"currency"`
 	Summary           Summary                 `json:"summary"`
 	Trend             []ReportMonth           `json:"trend"`
 	ExpenseCategories []ReportExpenseCategory `json:"expenseCategories"`
@@ -40,9 +41,9 @@ func reportTrend(month time.Time) []ReportMonth {
 	return trend
 }
 
-func (s *Service) Reports(ctx context.Context, userID, month string) (Report, error) {
+func (s *Service) Reports(ctx context.Context, userID, month, currency string) (Report, error) {
 	book := s.book()
-	filter, err := normalizeFilter(TransactionFilter{Month: month}, book)
+	filter, err := normalizeFilter(TransactionFilter{Month: month, Currency: currency}, book)
 	if err != nil {
 		return Report{}, err
 	}
@@ -51,7 +52,7 @@ func (s *Service) Reports(ctx context.Context, userID, month string) (Report, er
 		return Report{}, validation("月份无效")
 	}
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) (Report, error) {
-		result := Report{Book: book, Month: filter.Month, Trend: reportTrend(selected),
+		result := Report{Book: book, Month: filter.Month, Currency: filter.Currency, Trend: reportTrend(selected),
 			ExpenseCategories: make([]ReportExpenseCategory, 0)}
 		bookID, err := findBook(ctx, tx, userID)
 		if errors.Is(err, ErrNotFound) {
@@ -61,7 +62,7 @@ func (s *Service) Reports(ctx context.Context, userID, month string) (Report, er
 			return result, err
 		}
 		result.Book.Initialized = true
-		months, err := reportMonthSums(ctx, tx, bookID, result.Trend[0].Month, result.Month)
+		months, err := reportMonthSums(ctx, tx, bookID, result.Trend[0].Month, result.Month, result.Currency)
 		if err != nil {
 			return result, err
 		}
@@ -70,7 +71,7 @@ func (s *Service) Reports(ctx context.Context, userID, month string) (Report, er
 		}
 		result.Summary = result.Trend[len(result.Trend)-1].Summary
 
-		categories, err := reportCategorySums(ctx, tx, bookID, result.Month)
+		categories, err := reportCategorySums(ctx, tx, bookID, result.Month, result.Currency)
 		if err != nil {
 			return result, err
 		}

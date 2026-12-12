@@ -22,13 +22,20 @@ func normalizeTransaction(in TransactionInput, today string) (TransactionInput, 
 	switch in.Kind {
 	case "income", "expense":
 		required = []*string{&in.AccountID, &in.CategoryID}
-		excluded = []*string{&in.FromAccountID, &in.ToAccountID, &in.OriginalExpenseID}
+		excluded = []*string{&in.FromAccountID, &in.ToAccountID, &in.OriginalExpenseID, &in.ExchangeRate}
 	case "transfer":
 		required = []*string{&in.FromAccountID, &in.ToAccountID}
 		excluded = []*string{&in.AccountID, &in.CategoryID, &in.OriginalExpenseID}
+		if in.ExchangeRate != "" {
+			rate, err := normalizeRate(in.ExchangeRate)
+			if err != nil {
+				return in, err
+			}
+			in.ExchangeRate = rate
+		}
 	case "refund":
 		required = []*string{&in.AccountID, &in.OriginalExpenseID}
-		excluded = []*string{&in.CategoryID, &in.FromAccountID, &in.ToAccountID}
+		excluded = []*string{&in.CategoryID, &in.FromAccountID, &in.ToAccountID, &in.ExchangeRate}
 	default:
 		return in, validation("交易类型无效")
 	}
@@ -64,17 +71,36 @@ func accountForTransaction(ctx context.Context, tx pgx.Tx, bookID, id, date stri
 	return a, nil
 }
 
-func transferAccounts(ctx context.Context, tx pgx.Tx, bookID string, in TransactionInput, old Transaction) (Account, error) {
-	if _, err := accountForTransaction(ctx, tx, bookID, in.FromAccountID, in.Date, in.FromAccountID == old.FromAccountID); err != nil {
+func resolveTransfer(ctx context.Context, tx pgx.Tx, bookID string, in *Transaction, old Transaction) (Account, error) {
+	source, err := accountForTransaction(ctx, tx, bookID, in.FromAccountID, in.Date, in.FromAccountID == old.FromAccountID)
+	if err != nil {
 		return Account{}, err
 	}
-	return accountForTransaction(ctx, tx, bookID, in.ToAccountID, in.Date, in.ToAccountID == old.ToAccountID)
+	target, err := accountForTransaction(ctx, tx, bookID, in.ToAccountID, in.Date, in.ToAccountID == old.ToAccountID)
+	if err != nil {
+		return Account{}, err
+	}
+	in.Currency = target.Currency
+	if source.Currency == cny && target.Currency == cny {
+		if in.ExchangeRate != "" {
+			return Account{}, validation("人民币账户之间的转账无需填写汇率")
+		}
+		return target, nil
+	}
+	if source.Currency != cny || source.Kind == "credit" || target.Currency == cny || target.Preset != "credit_card" {
+		return Account{}, validation("外币还款须从人民币资产账户转入外币信用卡")
+	}
+	if in.ExchangeRate == "" {
+		return Account{}, validation("请填写本次还款汇率")
+	}
+	in.DebitAmountMinor, err = repaymentDebit(target.Currency, in.AmountMinor, in.ExchangeRate)
+	return target, err
 }
 
-func validateTransactionRefs(ctx context.Context, tx pgx.Tx, bookID string, in TransactionInput, old Transaction) error {
+func validateTransactionRefs(ctx context.Context, tx pgx.Tx, bookID string, in *Transaction, old Transaction) error {
 	switch in.Kind {
 	case "transfer":
-		_, err := transferAccounts(ctx, tx, bookID, in, old)
+		_, err := resolveTransfer(ctx, tx, bookID, in, old)
 		return err
 	case "refund":
 		original, err := findTransaction(ctx, tx, bookID, in.OriginalExpenseID)
@@ -85,9 +111,14 @@ func validateTransactionRefs(ctx context.Context, tx pgx.Tx, bookID string, in T
 			return validation("退款必须关联原支出，且日期不能早于原支出")
 		}
 		allowArchived := in.AccountID == original.AccountID || in.AccountID == old.AccountID
-		if _, err := accountForTransaction(ctx, tx, bookID, in.AccountID, in.Date, allowArchived); err != nil {
+		a, err := accountForTransaction(ctx, tx, bookID, in.AccountID, in.Date, allowArchived)
+		if err != nil {
 			return err
 		}
+		if original.Currency != a.Currency {
+			return validation("退款账户须使用原支出的币种")
+		}
+		in.Currency = a.Currency
 		refunds, err := refundsForExpense(ctx, tx, bookID, original.ID)
 		if err != nil {
 			return err
@@ -105,6 +136,7 @@ func validateTransactionRefs(ctx context.Context, tx pgx.Tx, bookID string, in T
 		if c.Kind != in.Kind || c.Archived && c.ID != old.CategoryID || in.Kind == "income" && a.Kind == "credit" {
 			return validation("账户或分类不适用于这笔交易")
 		}
+		in.Currency = a.Currency
 		return nil
 	}
 }
@@ -127,16 +159,48 @@ func checkRefundLimits(expense TransactionInput, refunds []Transaction, excludin
 	return nil
 }
 
+func prepareTransactionUpdate(ctx context.Context, tx pgx.Tx, bookID string, old Transaction, in TransactionInput) (Transaction, error) {
+	if old.Kind != in.Kind {
+		return Transaction{}, validation("交易类型创建后不可修改")
+	}
+	if old.OriginalExpenseID != in.OriginalExpenseID {
+		return Transaction{}, validation("退款关联的原支出不可修改")
+	}
+	if old.Version == maxMinor {
+		return Transaction{}, conflict("ledger_version_conflict", "这笔交易的版本已达上限")
+	}
+	entry := Transaction{ID: old.ID, TransactionInput: in}
+	if err := validateTransactionRefs(ctx, tx, bookID, &entry, old); err != nil {
+		return Transaction{}, err
+	}
+	if old.Kind == "expense" && (in.Date > old.Date || in.AmountMinor < old.AmountMinor || entry.Currency != old.Currency) {
+		refunds, err := refundsForExpense(ctx, tx, bookID, old.ID)
+		if err != nil {
+			return Transaction{}, err
+		}
+		if len(refunds) > 0 && entry.Currency != old.Currency {
+			return Transaction{}, conflict("ledger_refund_conflict", "已有退款的支出须保留原币种")
+		}
+		if err := checkRefundLimits(in, refunds, "", 0); err != nil {
+			return Transaction{}, err
+		}
+	}
+	return entry, nil
+}
+
 func (s transactionSums) summary() Summary {
 	netExpense := s.expense - s.refund
 	return Summary{IncomeMinor: s.income, NetExpenseMinor: netExpense, NetIncomeMinor: s.income - netExpense}
 }
 
-func validateTransactionAmounts(ctx context.Context, tx pgx.Tx, bookID, month string) error {
+func validateTransactionAmounts(ctx context.Context, tx pgx.Tx, bookID string, t Transaction) error {
 	if err := validateBalances(ctx, tx, bookID); err != nil {
 		return err
 	}
-	s, err := sumTransactions(ctx, tx, bookID, TransactionFilter{Month: month})
+	if t.Kind == "transfer" {
+		return nil
+	}
+	s, err := sumTransactions(ctx, tx, bookID, TransactionFilter{Month: t.Date[:7], Currency: t.Currency})
 	if err != nil {
 		return err
 	}
@@ -158,7 +222,7 @@ func makeTransferPreview(before, amount int64) (TransferPreview, error) {
 	}, nil
 }
 
-func (s *Service) PreviewTransfer(ctx context.Context, userID string, in TransactionInput) (TransferPreview, error) {
+func (s *Service) PreviewTransfer(ctx context.Context, userID string, in TransactionInput, replacingID string) (TransferPreview, error) {
 	if in.Kind != "transfer" {
 		return TransferPreview{}, validation("当前仅支持信用账户还款预览")
 	}
@@ -171,7 +235,22 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in Transac
 		if err != nil {
 			return TransferPreview{}, err
 		}
-		target, err := transferAccounts(ctx, tx, bookID, in, Transaction{})
+		var old Transaction
+		if replacingID != "" {
+			id, err := canonicalID(replacingID)
+			if err != nil {
+				return TransferPreview{}, err
+			}
+			old, err = findTransaction(ctx, tx, bookID, id)
+			if err != nil {
+				return TransferPreview{}, err
+			}
+			if old.Kind != "transfer" {
+				return TransferPreview{}, validation("请选择一笔还款或转账流水")
+			}
+		}
+		candidate := Transaction{TransactionInput: in}
+		target, err := resolveTransfer(ctx, tx, bookID, &candidate, old)
 		if err != nil {
 			return TransferPreview{}, err
 		}
@@ -185,6 +264,24 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in Transac
 		if before == nil {
 			return TransferPreview{}, amountOutOfRange()
 		}
-		return makeTransferPreview(*before, in.AmountMinor)
+		balance := *before
+		if old.Date <= in.Date && old.Kind == "transfer" {
+			switch target.ID {
+			case old.ToAccountID:
+				balance -= old.AmountMinor
+			case old.FromAccountID:
+				debit := old.DebitAmountMinor
+				if debit == 0 {
+					debit = old.AmountMinor
+				}
+				balance += debit
+			}
+		}
+		if !budgetAmountInRange(balance) {
+			return TransferPreview{}, amountOutOfRange()
+		}
+		result, err := makeTransferPreview(balance, in.AmountMinor)
+		result.Currency, result.DebitAmountMinor = target.Currency, candidate.DebitAmountMinor
+		return result, err
 	})
 }

@@ -46,17 +46,18 @@ func lockBook(ctx context.Context, tx pgx.Tx, userID, newID string) (id string, 
 
 const accountTransactionMatch = `(t.account_id = a.id OR t.from_account_id = a.id OR t.to_account_id = a.id)`
 
-const accountDelta = `SELECT sum(CASE WHEN t.kind = 'expense' OR t.from_account_id = a.id
-	THEN -t.amount_minor ELSE t.amount_minor END)
+const accountDelta = `SELECT sum(CASE
+	WHEN t.from_account_id = a.id THEN -COALESCE(NULLIF(t.debit_amount_minor, 0), t.amount_minor)
+	WHEN t.kind = 'expense' THEN -t.amount_minor ELSE t.amount_minor END)
 	FROM ledger_transactions t WHERE t.book_id = a.book_id AND ` + accountTransactionMatch
 
 const accountColumns = `
-	a.id::text, a.name, a.preset, to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
+	a.id::text, a.name, a.preset, a.currency, to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
 	(a.opening_balance_minor + COALESCE((` + accountDelta + `), 0))::bigint`
 
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Name, &a.Preset, &a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor)
+	err := row.Scan(&a.ID, &a.Name, &a.Preset, &a.Currency, &a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor)
 	a.Kind = accountKind(a.Preset)
 	if a.Kind == "credit" {
 		a.OpeningAmountMinor = -a.OpeningAmountMinor
@@ -96,10 +97,35 @@ func accountBalanceOn(ctx context.Context, tx pgx.Tx, bookID, id, day string) (*
 	return balance, rowError(err)
 }
 
+func foreignDebtsOn(ctx context.Context, tx pgx.Tx, bookID, day string) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, `SELECT currency, CASE WHEN total <= $3::bigint THEN total::bigint END
+		FROM (SELECT a.currency, sum(GREATEST(0, -(a.opening_balance_minor
+			+ COALESCE((`+accountDelta+` AND t.day <= $2::text::date), 0)))) AS total
+		FROM ledger_accounts a WHERE a.book_id = $1::uuid AND a.currency <> 'CNY' AND a.opening_date <= $2::text::date
+		GROUP BY a.currency) AS debts WHERE total > 0`, bookID, day, maxMinor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	debts := make(map[string]int64)
+	for rows.Next() {
+		var currency string
+		var debt *int64
+		if err := rows.Scan(&currency, &debt); err != nil {
+			return nil, err
+		}
+		if debt == nil {
+			return nil, amountOutOfRange()
+		}
+		debts[currency] = *debt
+	}
+	return debts, rows.Err()
+}
+
 func insertAccount(ctx context.Context, tx pgx.Tx, bookID string, a Account, openingBalance int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO ledger_accounts (id, book_id, name, preset, opening_date, opening_balance_minor)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::date, $6)`,
-		a.ID, bookID, a.Name, a.Preset, a.OpeningDate, openingBalance)
+	_, err := tx.Exec(ctx, `INSERT INTO ledger_accounts (id, book_id, name, preset, opening_date, opening_balance_minor, currency)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::date, $6, $7)`,
+		a.ID, bookID, a.Name, a.Preset, a.OpeningDate, openingBalance, a.Currency)
 	return err
 }
 
@@ -164,12 +190,13 @@ const transactionCategory = `COALESCE(t.category_id, (SELECT original.category_i
 
 const transactionColumns = `t.id::text, t.kind, to_char(t.day, 'YYYY-MM-DD'), t.amount_minor,
 	COALESCE(t.account_id::text, ''), COALESCE(` + transactionCategory + `::text, ''), t.note, t.version, t.created_at,
-	COALESCE(t.from_account_id::text, ''), COALESCE(t.to_account_id::text, ''), COALESCE(t.original_expense_id::text, '')`
+	COALESCE(t.from_account_id::text, ''), COALESCE(t.to_account_id::text, ''), COALESCE(t.original_expense_id::text, ''),
+	t.currency, t.exchange_rate, t.debit_amount_minor`
 
 func scanTransaction(row pgx.Row) (Transaction, error) {
 	var t Transaction
 	err := row.Scan(&t.ID, &t.Kind, &t.Date, &t.AmountMinor, &t.AccountID, &t.CategoryID, &t.Note, &t.Version, &t.CreatedAt,
-		&t.FromAccountID, &t.ToAccountID, &t.OriginalExpenseID)
+		&t.FromAccountID, &t.ToAccountID, &t.OriginalExpenseID, &t.Currency, &t.ExchangeRate, &t.DebitAmountMinor)
 	t.CreatedAt = t.CreatedAt.UTC()
 	return t, rowError(err)
 }
@@ -179,22 +206,25 @@ func findTransaction(ctx context.Context, tx pgx.Tx, bookID, id string) (Transac
 		FROM ledger_transactions t WHERE t.book_id = $1::uuid AND t.id = $2::uuid`, bookID, id))
 }
 
-func insertTransaction(ctx context.Context, tx pgx.Tx, bookID, id string, in TransactionInput) (Transaction, error) {
+func insertTransaction(ctx context.Context, tx pgx.Tx, bookID string, in Transaction) (Transaction, error) {
 	return scanTransaction(tx.QueryRow(ctx, `INSERT INTO ledger_transactions AS t
-		(id, book_id, kind, day, amount_minor, account_id, category_id, note, from_account_id, to_account_id, original_expense_id)
+		(id, book_id, kind, day, amount_minor, account_id, category_id, note, from_account_id, to_account_id, original_expense_id,
+			currency, exchange_rate, debit_amount_minor)
 		VALUES ($1::uuid, $2::uuid, $3, $4::text::date, $5, NULLIF($6, '')::uuid, NULLIF($7, '')::uuid, $8,
-			NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, NULLIF($11, '')::uuid)
-		RETURNING `+transactionColumns, id, bookID, in.Kind, in.Date, in.AmountMinor, in.AccountID, in.CategoryID,
-		in.Note, in.FromAccountID, in.ToAccountID, in.OriginalExpenseID))
+			NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, NULLIF($11, '')::uuid, $12, $13, $14)
+		RETURNING `+transactionColumns, in.ID, bookID, in.Kind, in.Date, in.AmountMinor, in.AccountID, in.CategoryID,
+		in.Note, in.FromAccountID, in.ToAccountID, in.OriginalExpenseID, in.Currency, in.ExchangeRate, in.DebitAmountMinor))
 }
 
-func updateTransaction(ctx context.Context, tx pgx.Tx, bookID, id string, in TransactionInput) (Transaction, error) {
+func updateTransaction(ctx context.Context, tx pgx.Tx, bookID string, in Transaction) (Transaction, error) {
 	return scanTransaction(tx.QueryRow(ctx, `UPDATE ledger_transactions AS t
 		SET day = $3::text::date, amount_minor = $4, account_id = NULLIF($5, '')::uuid,
 			category_id = NULLIF($6, '')::uuid, note = $7, version = t.version + 1,
-			from_account_id = NULLIF($8, '')::uuid, to_account_id = NULLIF($9, '')::uuid
+			from_account_id = NULLIF($8, '')::uuid, to_account_id = NULLIF($9, '')::uuid,
+			currency = $10, exchange_rate = $11, debit_amount_minor = $12
 		WHERE t.book_id = $1::uuid AND t.id = $2::uuid RETURNING `+transactionColumns,
-		bookID, id, in.Date, in.AmountMinor, in.AccountID, in.CategoryID, in.Note, in.FromAccountID, in.ToAccountID))
+		bookID, in.ID, in.Date, in.AmountMinor, in.AccountID, in.CategoryID, in.Note, in.FromAccountID, in.ToAccountID,
+		in.Currency, in.ExchangeRate, in.DebitAmountMinor))
 }
 
 func deleteTransaction(ctx context.Context, tx pgx.Tx, bookID, id string) error {
@@ -207,7 +237,8 @@ const filterTransactionMonth = `t.book_id = $1::uuid AND t.day >= $2::text::date
 const filterTransactions = filterTransactionMonth + `
 	AND (NULLIF($3, '')::uuid IS NULL OR NULLIF($3, '')::uuid IN (t.account_id, t.from_account_id, t.to_account_id))
 	AND (NULLIF($4, '')::uuid IS NULL OR ` + transactionCategory + ` = NULLIF($4, '')::uuid)
-	AND ($5 = '' OR t.kind = $5)`
+	AND ($5 = '' OR t.kind = $5)
+	AND (t.currency = $6 OR ($6 = 'CNY' AND t.debit_amount_minor > 0))`
 
 type transactionSums struct {
 	income, expense, refund int64
@@ -222,15 +253,16 @@ func sumTransactions(ctx context.Context, tx pgx.Tx, bookID string, f Transactio
 	var s transactionSums
 	err := tx.QueryRow(ctx, `SELECT `+transactionSumColumns+`
 		FROM ledger_transactions t WHERE `+filterTransactions,
-		bookID, f.Month+"-01", f.AccountID, f.CategoryID, f.Kind).Scan(&s.income, &s.expense, &s.refund)
+		bookID, f.Month+"-01", f.AccountID, f.CategoryID, f.Kind, f.Currency).Scan(&s.income, &s.expense, &s.refund)
 	return s, err
 }
 
-func reportMonthSums(ctx context.Context, tx pgx.Tx, bookID, firstMonth, lastMonth string) (map[string]transactionSums, error) {
+func reportMonthSums(ctx context.Context, tx pgx.Tx, bookID, firstMonth, lastMonth, currency string) (map[string]transactionSums, error) {
 	rows, err := tx.Query(ctx, `SELECT to_char(t.day, 'YYYY-MM'), `+transactionSumColumns+`
 		FROM ledger_transactions t
 		WHERE t.book_id = $1::uuid AND t.day >= $2::text::date AND t.day < ($3::text::date + interval '1 month')
-		GROUP BY 1`, bookID, firstMonth+"-01", lastMonth+"-01")
+			AND t.currency = $4 AND t.kind <> 'transfer'
+		GROUP BY 1`, bookID, firstMonth+"-01", lastMonth+"-01", currency)
 	if err != nil {
 		return nil, err
 	}
@@ -252,11 +284,11 @@ type expenseCategorySums struct {
 	sums     transactionSums
 }
 
-func reportCategorySums(ctx context.Context, tx pgx.Tx, bookID, month string) ([]expenseCategorySums, error) {
+func reportCategorySums(ctx context.Context, tx pgx.Tx, bookID, month, currency string) ([]expenseCategorySums, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, `+transactionSumColumns+`
 		FROM ledger_transactions t JOIN ledger_categories c ON c.book_id = t.book_id AND c.id = `+transactionCategory+`
-		WHERE `+filterTransactionMonth+` AND t.kind IN ('expense', 'refund')
-		GROUP BY c.id, c.name`, bookID, month+"-01")
+		WHERE `+filterTransactionMonth+` AND t.kind IN ('expense', 'refund') AND t.currency = $3
+		GROUP BY c.id, c.name`, bookID, month+"-01", currency)
 	if err != nil {
 		return nil, err
 	}
@@ -274,12 +306,12 @@ func reportCategorySums(ctx context.Context, tx pgx.Tx, bookID, month string) ([
 
 func transactionPage(ctx context.Context, tx pgx.Tx, bookID string, f TransactionFilter, after *pageCursor) ([]Transaction, error) {
 	query := `SELECT ` + transactionColumns + ` FROM ledger_transactions t WHERE ` + filterTransactions
-	args := []any{bookID, f.Month + "-01", f.AccountID, f.CategoryID, f.Kind, f.Limit + 1}
+	args := []any{bookID, f.Month + "-01", f.AccountID, f.CategoryID, f.Kind, f.Currency, f.Limit + 1}
 	if after != nil {
-		query += ` AND (t.day, t.created_at, t.id) < ($7::text::date, $8::timestamptz, $9::uuid)`
+		query += ` AND (t.day, t.created_at, t.id) < ($8::text::date, $9::timestamptz, $10::uuid)`
 		args = append(args, after.Date, after.CreatedAt, after.ID)
 	}
-	rows, err := tx.Query(ctx, query+` ORDER BY t.day DESC, t.created_at DESC, t.id DESC LIMIT $6`, args...)
+	rows, err := tx.Query(ctx, query+` ORDER BY t.day DESC, t.created_at DESC, t.id DESC LIMIT $7`, args...)
 	if err != nil {
 		return nil, err
 	}

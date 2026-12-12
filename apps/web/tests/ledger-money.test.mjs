@@ -11,3 +11,12 @@ test('ledger money round-trips exact cents up to the API limit', () => {
   assert.equal(ledgerMoney(-200), '−¥2.00')
   for (const text of ['90071992547409.92', '1.003', '1e2', '']) assert.equal(parseLedgerMinor(text), null)
 })
+
+test('ledger money respects the selected currency precision', () => {
+  assert.equal(parseLedgerMinor('40.50', 'USD'), 4050)
+  assert.equal(ledgerMoney(8000, 'EUR'), 'EUR 80.00')
+  assert.equal(parseLedgerMinor('12000', 'JPY'), 12000)
+  assert.equal(parseLedgerMinor('12000.01', 'JPY'), null)
+  assert.equal(ledgerMinorInput(12000, 'JPY'), '12000')
+  assert.equal(ledgerMoney(12000, 'JPY'), 'JPY 12,000')
+})
