@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestPhaseTwoMigrationPreservesPhaseOneLedger(t *testing.T) {
 		t.Fatalf("升级后重试旧交易: %+v, %v", replay, err)
 	}
 	list, err := svc.Transactions(ctx, user, TransactionFilter{Month: "2026-11"})
-	if err != nil || len(list.Transactions) != 1 || list.Transactions[0] != replay || list.Summary.NetExpenseMinor != 2800 {
+	if err != nil || len(list.Transactions) != 1 || !reflect.DeepEqual(list.Transactions[0], replay) || list.Summary.NetExpenseMinor != 2800 {
 		t.Fatalf("升级后历史流水错误: %+v, %v", list, err)
 	}
 	budget, err := svc.Budget(ctx, user, "2026-11")
@@ -230,7 +231,7 @@ func TestLedgerTransferRefundAndArchive(t *testing.T) {
 	refundInput := TransactionInput{Kind: "refund", Date: "2026-12-02", AccountID: bank.ID, OriginalExpenseID: order.ID, AmountMinor: 3000}
 	operation := uuid.NewString()
 	refund := create(refundInput, operation)
-	if repeat := create(refundInput, operation); repeat != refund || refund.CategoryID != food {
+	if repeat := create(refundInput, operation); !reflect.DeepEqual(repeat, refund) || refund.CategoryID != food {
 		t.Fatalf("退款重试或分类错误: %+v %+v", repeat, refund)
 	}
 	updateInput := order.TransactionInput

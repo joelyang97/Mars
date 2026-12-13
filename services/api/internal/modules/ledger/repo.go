@@ -53,11 +53,13 @@ const accountDelta = `SELECT sum(CASE
 
 const accountColumns = `
 	a.id::text, a.name, a.preset, a.currency, to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
-	(a.opening_balance_minor + COALESCE((` + accountDelta + `), 0))::bigint`
+	(a.opening_balance_minor + COALESCE((` + accountDelta + `), 0))::bigint,
+	(SELECT to_char(max(r.end_date), 'YYYY-MM-DD') FROM ledger_reconciliations r
+		WHERE r.book_id = a.book_id AND r.account_id = a.id AND r.scope = 'full')`
 
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Name, &a.Preset, &a.Currency, &a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor)
+	err := row.Scan(&a.ID, &a.Name, &a.Preset, &a.Currency, &a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor, &a.LastReconciledDate)
 	a.Kind = accountKind(a.Preset)
 	if a.Kind == "credit" {
 		a.OpeningAmountMinor = -a.OpeningAmountMinor
@@ -191,13 +193,19 @@ const transactionCategory = `COALESCE(t.category_id, (SELECT original.category_i
 const transactionColumns = `t.id::text, t.kind, to_char(t.day, 'YYYY-MM-DD'), t.amount_minor,
 	COALESCE(t.account_id::text, ''), COALESCE(` + transactionCategory + `::text, ''), t.note, t.version, t.created_at,
 	COALESCE(t.from_account_id::text, ''), COALESCE(t.to_account_id::text, ''), COALESCE(t.original_expense_id::text, ''),
-	t.currency, t.exchange_rate, t.debit_amount_minor`
+	t.currency, t.exchange_rate, t.debit_amount_minor,
+	COALESCE((SELECT array_agg(r.account_id::text ORDER BY r.reconciled_at, r.account_id)
+		FROM ledger_transaction_reconciliations r WHERE r.book_id = t.book_id AND r.transaction_id = t.id), '{}'::text[])`
 
 func scanTransaction(row pgx.Row) (Transaction, error) {
 	var t Transaction
 	err := row.Scan(&t.ID, &t.Kind, &t.Date, &t.AmountMinor, &t.AccountID, &t.CategoryID, &t.Note, &t.Version, &t.CreatedAt,
-		&t.FromAccountID, &t.ToAccountID, &t.OriginalExpenseID, &t.Currency, &t.ExchangeRate, &t.DebitAmountMinor)
+		&t.FromAccountID, &t.ToAccountID, &t.OriginalExpenseID, &t.Currency, &t.ExchangeRate, &t.DebitAmountMinor,
+		&t.ReconciledAccountIDs)
 	t.CreatedAt = t.CreatedAt.UTC()
+	if len(t.ReconciledAccountIDs) == 0 {
+		t.ReconciledAccountIDs = nil
+	}
 	return t, rowError(err)
 }
 

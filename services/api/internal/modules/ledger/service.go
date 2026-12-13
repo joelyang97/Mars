@@ -703,6 +703,11 @@ func (s *Service) UpdateTransaction(ctx context.Context, userID, rawID string, e
 		if err != nil {
 			return Transaction{}, err
 		}
+		if !equalImportPosting(old, entry) {
+			if err := clearTransactionReconciliations(ctx, tx, bookID, old.ID, touchedAccountIDs(old, entry)); err != nil {
+				return Transaction{}, err
+			}
+		}
 		t, err := updateTransaction(ctx, tx, bookID, entry)
 		if err != nil {
 			return Transaction{}, err

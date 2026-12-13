@@ -281,3 +281,48 @@ func (h *Handler) commitImport(w http.ResponseWriter, r *http.Request, userID st
 	out, err := h.service.CommitImport(r.Context(), userID, in.OperationID, in.Token, in.Batch)
 	respond(w, r, http.StatusOK, out, err)
 }
+
+func (h *Handler) reconciliations(w http.ResponseWriter, r *http.Request, userID string) {
+	q := r.URL.Query()
+	limit := 0
+	if q.Has("limit") {
+		parsed, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || parsed < 1 || parsed > 50 {
+			httpx.WriteError(w, r, validation("每页条数须介于 1 和 50"))
+			return
+		}
+		limit = parsed
+	}
+	out, err := h.service.Reconciliations(r.Context(), userID, q.Get("accountId"), limit)
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *Handler) reconciliationSnapshot(w http.ResponseWriter, r *http.Request, userID string) {
+	q := r.URL.Query()
+	out, err := h.service.ReconciliationSnapshot(r.Context(), userID, q.Get("accountId"), q.Get("startDate"), q.Get("endDate"))
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *Handler) previewReconciliation(w http.ResponseWriter, r *http.Request, userID string) {
+	var batch ReconcileBatch
+	if err := httpx.DecodeJSON(w, r, &batch); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.service.PreviewReconciliation(r.Context(), userID, batch)
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *Handler) commitReconciliation(w http.ResponseWriter, r *http.Request, userID string) {
+	var in struct {
+		Batch       ReconcileBatch `json:"batch"`
+		OperationID string         `json:"operationId"`
+		Token       string         `json:"token"`
+	}
+	if err := httpx.DecodeJSON(w, r, &in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.service.CommitReconciliation(r.Context(), userID, in.OperationID, in.Token, in.Batch)
+	respond(w, r, http.StatusOK, out, err)
+}
