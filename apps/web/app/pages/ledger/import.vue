@@ -198,6 +198,17 @@ function counterAccount(row: StatementEntry): string {
   return edits.get(row.key)?.counterId ?? mappings.get(fundingKey(row.counterFunding || '', row.currency)) ?? ''
 }
 
+function requiresExchangeRate(row: StatementEntry): boolean {
+  const account = accountById.value.get(primaryAccount(row))
+  const counter = accountById.value.get(counterAccount(row))
+  return !!account && !!counter && account.currency !== counter.currency
+}
+
+function changeRowAccount(row: StatementEntry, partial: Pick<Edit, 'accountId' | 'counterId'>) {
+  changeRow(row.key, partial)
+  if (!requiresExchangeRate(row)) patchEdit(row.key, { exchangeRate: undefined })
+}
+
 function chosenKind(row: StatementEntry): LedgerKind | undefined {
   return edits.get(row.key)?.kind ?? row.kind
 }
@@ -229,7 +240,7 @@ function toWire(row: StatementEntry, bypassLocalReview = false): LedgerImportRow
   if (kind === 'transfer') {
     input.fromAccountId = row.direction === 'in' ? counter : account
     input.toAccountId = row.direction === 'in' ? account : counter
-    if (edit?.exchangeRate) input.exchangeRate = edit.exchangeRate
+    if (requiresExchangeRate(row) && edit?.exchangeRate) input.exchangeRate = edit.exchangeRate
   } else {
     input.accountId = account
     if (kind === 'refund') {
@@ -640,25 +651,25 @@ const unsubmitted = computed(() => allRows.value.length - submittedKeys.size - s
                   </label>
                   <div class="import-mapping">
                     <label class="ledger-field">流水类型
-                      <select :value="chosenKind(row) || ''" @change="changeRow(row.key, { kind: changeValue($event) as LedgerKind })">
+                      <select :value="chosenKind(row) || ''" @change="changeRow(row.key, { kind: changeValue($event) as LedgerKind, categoryId: undefined, exchangeRate: undefined, original: undefined })">
                         <option disabled value="">请选择</option>
                         <option v-for="(label, kind) in ledgerKindLabels" :key="kind" :value="kind"
                           :disabled="row.direction === 'in' && kind === 'expense' || row.direction === 'out' && (kind === 'refund' || kind === 'income')">{{ label }}</option>
                       </select>
                     </label>
                     <label class="ledger-field">{{ chosenKind(row) === 'transfer' ? (row.direction === 'in' ? '转入账户' : '转出账户') : '记账账户' }}
-                      <select :value="primaryAccount(row)" @change="changeRow(row.key, { accountId: changeValue($event) })">
+                      <select :value="primaryAccount(row)" @change="changeRowAccount(row, { accountId: changeValue($event) })">
                         <option value="">请选择</option>
                         <option v-for="account in accounts.filter(a => a.currency === row.currency && (!a.archived || chosenKind(row) === 'refund'))" :key="account.id" :value="account.id">{{ ledgerAccountLabel(account) }}</option>
                       </select>
                     </label>
                     <label v-if="chosenKind(row) === 'transfer'" class="ledger-field">{{ row.direction === 'in' ? '转出账户' : '转入账户' }}
-                      <select :value="counterAccount(row)" @change="changeRow(row.key, { counterId: changeValue($event) })">
+                      <select :value="counterAccount(row)" @change="changeRowAccount(row, { counterId: changeValue($event) })">
                         <option value="">请选择</option>
                         <option v-for="account in activeAccounts.filter(a => a.id !== primaryAccount(row))" :key="account.id" :value="account.id">{{ ledgerAccountLabel(account) }}</option>
                       </select>
                     </label>
-                    <label v-if="chosenKind(row) === 'transfer' && accountById.get(counterAccount(row))?.currency !== row.currency && counterAccount(row)" class="ledger-field">每单位外币的人民币汇率
+                    <label v-if="chosenKind(row) === 'transfer' && requiresExchangeRate(row)" class="ledger-field">每单位外币的人民币汇率
                       <input type="text" inputmode="decimal" :value="edits.get(row.key)?.exchangeRate || ''"
                         @change="changeRow(row.key, { exchangeRate: changeValue($event).trim() })">
                     </label>

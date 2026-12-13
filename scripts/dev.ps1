@@ -37,20 +37,18 @@ function Get-EnvValueFromFile {
     foreach ($line in (Get-Content -Path $Path -Encoding UTF8)) {
         $trimmed = $line.Trim()
         if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
-        if ($trimmed -match "^$([regex]::Escape($Key))\s*=\s*(.*)$") {
-            return $Matches[1].Trim().Trim('"').Trim("'")
+        if ($trimmed -match "^(?:export\s+)?$([regex]::Escape($Key))\s*=\s*(.*)$") {
+            $value = $Matches[1].Trim()
+            if ($value.StartsWith('"') -or $value.StartsWith("'")) {
+                $end = $value.IndexOf($value[0], 1)
+                if ($end -gt 0) {
+                    return $value.Substring(1, $end - 1)
+                }
+            }
+            return ($value -replace '(?:^|\s+)#.*$', '').TrimEnd()
         }
     }
     return $null
-}
-
-function Get-PortFromAddr {
-    param([string]$Addr, [int]$Fallback)
-    if (-not $Addr) { return $Fallback }
-    if ($Addr -match ':(\d+)$') {
-        return [int]$Matches[1]
-    }
-    return $Fallback
 }
 
 function Assert-PortFree {
@@ -158,10 +156,17 @@ if (-not (Test-Path $envLocal) -and -not $env:POSTGRES_URL) {
 }
 
 # 解析实际端口：显式传参优先，其次环境变量 / .env.local
+$configuredAddr = if ($env:APP_ADDR) { $env:APP_ADDR } else { Get-EnvValueFromFile -Path $envLocal -Key 'APP_ADDR' }
 $effectiveApiPort = $ApiPort
-if (-not $PSBoundParameters.ContainsKey('ApiPort')) {
-    $configuredAddr = if ($env:APP_ADDR) { $env:APP_ADDR } else { Get-EnvValueFromFile -Path $envLocal -Key 'APP_ADDR' }
-    $effectiveApiPort = Get-PortFromAddr -Addr $configuredAddr -Fallback $ApiPort
+$bindHost = ''
+if ($configuredAddr) {
+    if ($configuredAddr -notmatch '^(\[[^\]]+\]|[^:]*):(\d+)$') {
+        throw 'APP_ADDR 须包含端口，例如 127.0.0.1:8080 或 [::1]:8080。'
+    }
+    $bindHost = $Matches[1]
+    if (-not $PSBoundParameters.ContainsKey('ApiPort')) {
+        $effectiveApiPort = [int]$Matches[2]
+    }
 }
 $effectiveWebPort = $WebPort
 
@@ -170,16 +175,21 @@ Assert-PortFree -Port $effectiveWebPort -Label 'Nuxt Web ' -HintFlag '-WebPort'
 
 # ---- 2. 配置子进程环境变量 ----
 $env:GOTOOLCHAIN = 'local'
-if ($PSBoundParameters.ContainsKey('ApiPort') -or -not $env:APP_ADDR) {
-    $env:APP_ADDR = ":$effectiveApiPort"
+$env:APP_ADDR = "${bindHost}:$effectiveApiPort"
+$apiHost = switch ($bindHost) {
+    '' { '127.0.0.1' }
+    '0.0.0.0' { '127.0.0.1' }
+    '[::]' { '[::1]' }
+    default { $bindHost }
 }
-$apiOrigin = "http://127.0.0.1:$effectiveApiPort"
+$apiOrigin = "http://${apiHost}:$effectiveApiPort"
 $env:NUXT_API_ORIGIN = $apiOrigin
 $env:PORT = "$effectiveWebPort"
 if ($DisableRssPoll) {
     $env:RSS_POLL_INTERVAL = '0'
 }
-if ($effectiveWebPort -ne 3000 -and -not $env:ALLOWED_ORIGINS) {
+if ($effectiveWebPort -ne 3000 -and -not (Test-Path Env:ALLOWED_ORIGINS) -and
+    $null -eq (Get-EnvValueFromFile -Path $envLocal -Key 'ALLOWED_ORIGINS')) {
     $env:ALLOWED_ORIGINS = "http://localhost:$effectiveWebPort,http://127.0.0.1:$effectiveWebPort"
 }
 
@@ -241,10 +251,20 @@ try {
     }
 
     Write-Host "==> 启动 Nuxt Web (http://localhost:$effectiveWebPort)..." -ForegroundColor Green
-    $cmdExe = if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }
-    $webArgs = "/d /c `"`"$($pnpmCmd.Source)`" --filter @mars/web exec nuxt dev --port $effectiveWebPort`""
+    $webCommand = $pnpmCmd.Source
+    $webArgs = "--filter @mars/web exec nuxt dev --port $effectiveWebPort"
+    switch ([System.IO.Path]::GetExtension($webCommand)) {
+        { $_ -in '.cmd', '.bat' } {
+            $webArgs = "/d /c `"`"$webCommand`" $webArgs`""
+            $webCommand = if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }
+        }
+        '.ps1' {
+            $webArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$webCommand`" $webArgs"
+            $webCommand = (Get-Process -Id $PID).Path
+        }
+    }
     $webEntry = Start-ManagedProcess `
-        -FilePath $cmdExe `
+        -FilePath $webCommand `
         -Arguments $webArgs `
         -WorkingDirectory $root `
         -Tag 'web' `

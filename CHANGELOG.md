@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- 会话达到绝对过期上限后停止重复写库和续发 Cookie，登出直接删除有效会话。
+- Nitro 会在写请求的客户端断连后取消上游请求，并统一处理代理目标的尾斜杠。
+- 账单导入审核会清理已失效的分类与汇率。预览退款时按同批更新后的原支出金额、日期与币种校验。
+- 修复 RSS、CLI 密码读取及开发和冒烟脚本的边界问题，并在 CI 和前端构建中执行严格类型检查。
+
 ## [0.3.5] - 2026-12-12
 
 ### Added

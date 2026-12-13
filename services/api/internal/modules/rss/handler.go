@@ -1,6 +1,8 @@
 package rss
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -67,11 +69,11 @@ type Handler struct {
 
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
-// 全量刷新同步执行；默认上限下网络抓取最坏约 200 秒。这里单独放宽
-// 写超时到 4 分钟，既覆盖抓取也留出数据库写入余量，同时短于反代 300s。
+// 全量刷新同步执行，在写截止时间前结束抓取并留出时间返回响应。
 const (
 	refreshFeedWriteBudget = 2*time.Minute + 30*time.Second
 	refreshAllWriteBudget  = 4 * time.Minute
+	refreshAllWorkBudget   = refreshAllWriteBudget - 5*time.Second
 )
 
 func (h *Handler) Feeds(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +138,13 @@ func (h *Handler) RefreshAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(refreshAllWriteBudget))
-	results, err := h.svc.RefreshAll(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), refreshAllWorkBudget)
+	defer cancel()
+	results, err := h.svc.RefreshAll(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		httpx.WriteError(w, r, errs.New("rss_refresh_timeout", http.StatusGatewayTimeout, "全量刷新超时，已完成的订阅源已保存"))
+		return
+	}
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
@@ -179,13 +187,16 @@ func requirePrincipal(w http.ResponseWriter, r *http.Request) bool {
 
 // queryLimit 缺省返回 0，由 service 填默认值；范围校验也在 service 里统一。
 func queryLimit(r *http.Request) (int, error) {
-	raw := r.URL.Query().Get("limit")
-	if raw == "" {
+	query := r.URL.Query()
+	if !query.Has("limit") {
 		return 0, nil
 	}
-	v, err := strconv.Atoi(raw)
+	v, err := strconv.Atoi(query.Get("limit"))
 	if err != nil {
 		return 0, errs.New(errs.CodeValidation, http.StatusBadRequest, "limit 必须是整数")
+	}
+	if v == 0 {
+		return 0, errs.New(errs.CodeValidation, http.StatusBadRequest, "limit 必须在 1-50 之间")
 	}
 	return v, nil
 }

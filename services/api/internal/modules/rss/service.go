@@ -122,8 +122,8 @@ func (s *Service) RefreshAll(ctx context.Context) ([]RefreshResult, error) {
 
 	feeds, err := s.repo.Feeds(ctx)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return nil, context.Canceled
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		return nil, errs.Internal(fmt.Errorf("查询订阅源: %w", err))
 	}
@@ -149,7 +149,7 @@ loop:
 			defer func() { <-sem }()
 			res, err := s.refresh(ctx, f)
 			if err != nil {
-				if errors.Is(err, context.Canceled) {
+				if ctx.Err() != nil {
 					return
 				}
 				s.log.Warn("rss refresh failed", "feed_id", f.ID, "reason", err.Error())
@@ -171,8 +171,8 @@ func (s *Service) refresh(ctx context.Context, feed Feed) (RefreshResult, error)
 	now := s.now()
 	parsed, fetchErr := s.fetcher.Fetch(ctx, feed.URL)
 	if fetchErr != nil {
-		if errors.Is(fetchErr, context.Canceled) && ctx.Err() != nil {
-			return RefreshResult{}, context.Canceled
+		if ctx.Err() != nil {
+			return RefreshResult{}, ctx.Err()
 		}
 		reason := fetchErr.Error()
 		if err := s.repo.UpdateFeedFetch(ctx, feed.ID, feed.Title, now, reason); err != nil {
@@ -306,7 +306,10 @@ func normalizeFeedURL(raw string) (string, error) {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "只支持 http 或 https 的订阅源")
 	}
-	if parsed.Host == "" {
+	if parsed.User != nil {
+		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "订阅源地址不能包含用户名或密码")
+	}
+	if parsed.Hostname() == "" {
 		return "", errs.New(errs.CodeValidation, http.StatusBadRequest, "url 缺少主机名")
 	}
 	parsed.Host = strings.ToLower(parsed.Host)

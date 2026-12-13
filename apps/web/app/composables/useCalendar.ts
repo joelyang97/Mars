@@ -79,8 +79,12 @@ export async function useCalendar() {
 
   // 只把「请求参数」放在本地；页面显示的年份/月份一律取服务端返回的值，
   // 这样服务端与客户端时钟在跨月边界上不一致时也不会渲染出不同月份。
-  const initial = shanghaiMonth()
-  const anchor = ref(monthKey(initial.year, initial.month))
+  const currentMonthKey = () => {
+    const { year, month } = shanghaiMonth()
+    return monthKey(year, month)
+  }
+  const initialKey = useState('calendar:initial-month', currentMonthKey)
+  const anchor = ref(import.meta.server || useNuxtApp().isHydrating ? initialKey.value : currentMonthKey())
 
   // key 带上月份：切换月份后 payload 缓存必须与请求参数一一对应，
   // 否则跨页返回时会先渲染出上一次的月份再跳。

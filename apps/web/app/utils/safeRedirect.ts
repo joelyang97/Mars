@@ -4,5 +4,12 @@
 export function safeRedirectTarget(raw: unknown): string {
   const path = typeof raw === 'string' ? raw : '/'
   const relative = path.startsWith('/') && !path.startsWith('//') && !path.includes('\\')
-  return relative && path.length <= 512 ? path : '/'
+  if (!relative || path.length > 512 || /[\u0000-\u001f\u007f]/.test(path)) return '/'
+  try {
+    const target = new URL(path, 'https://mars.invalid')
+    const pathname = decodeURIComponent(target.pathname).replace(/\/+$/, '').toLowerCase()
+    return pathname === '/login' ? '/' : path
+  } catch {
+    return '/'
+  }
 }

@@ -3,6 +3,7 @@ package ledger
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -107,18 +108,9 @@ func validateTransactionRefs(ctx context.Context, tx pgx.Tx, bookID string, in *
 		if err != nil {
 			return err
 		}
-		if original.Kind != "expense" || in.Date < original.Date {
-			return validation("退款必须关联原支出，且日期不能早于原支出")
-		}
-		allowArchived := in.AccountID == original.AccountID || in.AccountID == old.AccountID
-		a, err := accountForTransaction(ctx, tx, bookID, in.AccountID, in.Date, allowArchived)
-		if err != nil {
+		if err := validateRefundReference(ctx, tx, bookID, in, old, original); err != nil {
 			return err
 		}
-		if original.Currency != a.Currency {
-			return validation("退款账户须使用原支出的币种")
-		}
-		in.Currency = a.Currency
 		refunds, err := refundsForExpense(ctx, tx, bookID, original.ID)
 		if err != nil {
 			return err
@@ -141,6 +133,22 @@ func validateTransactionRefs(ctx context.Context, tx pgx.Tx, bookID string, in *
 	}
 }
 
+func validateRefundReference(ctx context.Context, tx pgx.Tx, bookID string, in *Transaction, old, original Transaction) error {
+	if original.Kind != "expense" || in.Date < original.Date {
+		return validation("退款必须关联原支出，且日期不能早于原支出")
+	}
+	allowArchived := in.AccountID == original.AccountID || in.AccountID == old.AccountID
+	a, err := accountForTransaction(ctx, tx, bookID, in.AccountID, in.Date, allowArchived)
+	if err != nil {
+		return err
+	}
+	if original.Currency != a.Currency {
+		return validation("退款账户须使用原支出的币种")
+	}
+	in.Currency = a.Currency
+	return nil
+}
+
 // excludingID 只在编辑退款时使用，旧金额替换成新金额，避免重复计算。
 func checkRefundLimits(expense TransactionInput, refunds []Transaction, excludingID string, amount int64) error {
 	total := amount
@@ -159,15 +167,34 @@ func checkRefundLimits(expense TransactionInput, refunds []Transaction, excludin
 	return nil
 }
 
-func prepareTransactionUpdate(ctx context.Context, tx pgx.Tx, bookID string, old Transaction, in TransactionInput) (Transaction, error) {
+func validateNoteLength(note string) error {
+	if utf8.RuneCountInString(note) > 500 {
+		return validation("备注不能超过 500 个字符")
+	}
+	return nil
+}
+
+func validateTransactionUpdate(old Transaction, in TransactionInput) error {
+	if in.Note != strings.TrimSpace(old.Note) {
+		if err := validateNoteLength(in.Note); err != nil {
+			return err
+		}
+	}
 	if old.Kind != in.Kind {
-		return Transaction{}, validation("交易类型创建后不可修改")
+		return validation("交易类型创建后不可修改")
 	}
 	if old.OriginalExpenseID != in.OriginalExpenseID {
-		return Transaction{}, validation("退款关联的原支出不可修改")
+		return validation("退款关联的原支出不可修改")
 	}
 	if old.Version == maxMinor {
-		return Transaction{}, conflict("ledger_version_conflict", "这笔交易的版本已达上限")
+		return conflict("ledger_version_conflict", "这笔交易的版本已达上限")
+	}
+	return nil
+}
+
+func prepareTransactionUpdate(ctx context.Context, tx pgx.Tx, bookID string, old Transaction, in TransactionInput) (Transaction, error) {
+	if err := validateTransactionUpdate(old, in); err != nil {
+		return Transaction{}, err
 	}
 	entry := Transaction{ID: old.ID, TransactionInput: in}
 	if err := validateTransactionRefs(ctx, tx, bookID, &entry, old); err != nil {

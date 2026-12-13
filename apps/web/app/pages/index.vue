@@ -3,14 +3,11 @@ definePageMeta({ middleware: 'auth' })
 
 const { user, logout } = useAuth()
 
-// 必须在 await 之前调用：setup 里 await 之后 Vue 会恢复组件实例上下文，
-// 但把取数放在最前面永远不会有意外。
-const { month, loading, loadError, navigate, goToday, addEvent, deleteEvent } = await useCalendar()
-
-// 主页的订阅卡片：只要最新 10 条，失败时卡片内降级，不影响整页
-const { items: latestItems, loading: latestLoading, loadError: latestError } = await useRssLatest()
-
 const signOutError = ref('')
+const [
+  { month, loading, loadError, navigate, goToday, addEvent, deleteEvent },
+  { items: latestItems, loading: latestLoading, loadError: latestError },
+] = await Promise.all([useCalendar(), useRssLatest()])
 
 async function signOut(): Promise<void> {
   signOutError.value = ''

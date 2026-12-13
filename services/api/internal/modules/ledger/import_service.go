@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/joelabx/mars/services/api/internal/errs"
-	"github.com/joelabx/mars/services/api/internal/httpx"
 )
 
 const maxImportRows = 75
@@ -234,6 +232,9 @@ func reviewImport(ctx context.Context, tx pgx.Tx, bookID string, batch ImportBat
 			changes = append(changes, *change)
 			if change.next.Kind == "expense" {
 				originals[row.Key] = change.next
+				if change.next.ID != "" {
+					originals[change.next.ID] = change.next
+				}
 			}
 		}
 	}
@@ -263,17 +264,15 @@ func checkImportRefundRoom(ctx context.Context, tx pgx.Tx, bookID string, change
 		if id == uuid.Nil.String() {
 			room.limit = originals[key].AmountMinor
 		} else {
-			original, err := findTransaction(ctx, tx, bookID, id)
-			if err != nil {
-				return false, err
-			}
-			room.limit = original.AmountMinor
-			for _, selected := range originals {
-				if selected.ID == id {
-					room.limit = selected.AmountMinor
-					break
+			original, ok := originals[id]
+			if !ok {
+				var err error
+				original, err = findTransaction(ctx, tx, bookID, id)
+				if err != nil {
+					return false, err
 				}
 			}
+			room.limit = original.AmountMinor
 			refunds, err := refundsForExpense(ctx, tx, bookID, id)
 			if err != nil {
 				return false, err
@@ -313,18 +312,18 @@ func reviewImportRow(ctx context.Context, tx pgx.Tx, bookID string, row ImportRo
 		case old.ID != "":
 			in.OriginalExpenseID = old.OriginalExpenseID
 		case row.OriginalKey != "":
-			parent, _, err := findImportReference(ctx, tx, bookID, row.OriginalKey)
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				return p, nil, err
-			}
-			if parent.ID != "" {
-				in.OriginalExpenseID = parent.ID
-			} else if parent, ok := originals[row.OriginalKey]; ok {
+			if parent, ok := originals[row.OriginalKey]; ok {
 				in.OriginalExpenseID = parent.ID
 				if parent.ID == "" {
 					in.OriginalExpenseID = uuid.Nil.String()
 					pendingOriginal = &parent
 				}
+			} else {
+				parent, _, err := findImportReference(ctx, tx, bookID, row.OriginalKey)
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					return p, nil, err
+				}
+				in.OriginalExpenseID = parent.ID
 			}
 		}
 		if in.OriginalExpenseID == "" && validDay(in.Date) && in.AmountMinor > 0 && in.AmountMinor <= maxMinor {
@@ -350,6 +349,9 @@ func reviewImportRow(ctx context.Context, tx pgx.Tx, bookID string, row ImportRo
 		return p, nil, nil
 	}
 	row.Input = in
+	if original, ok := originals[in.OriginalExpenseID]; ok && in.Kind == "refund" {
+		pendingOriginal = &original
+	}
 	next := Transaction{TransactionInput: in}
 	for _, id := range []string{in.AccountID, in.FromAccountID, in.ToAccountID} {
 		if id == "" {
@@ -373,7 +375,7 @@ func reviewImportRow(ctx context.Context, tx pgx.Tx, bookID string, row ImportRo
 		return p, nil, nil
 	}
 	if old.ID == "" && row.Action != "create" {
-		if pendingOriginal == nil {
+		if pendingOriginal == nil || pendingOriginal.ID != "" {
 			p.Candidates, err = importCandidates(ctx, tx, bookID, row)
 			if err != nil {
 				return p, nil, err
@@ -395,15 +397,16 @@ func reviewImportRow(ctx context.Context, tx pgx.Tx, bookID string, row ImportRo
 		}
 	}
 	switch {
+	case pendingOriginal != nil:
+		if old.ID != "" {
+			err = validateTransactionUpdate(old, in)
+			next.ID = old.ID
+		}
+		if err == nil {
+			err = validateRefundReference(ctx, tx, bookID, &next, old, *pendingOriginal)
+		}
 	case old.ID != "":
 		next, err = prepareTransactionUpdate(ctx, tx, bookID, old, in)
-	case pendingOriginal != nil:
-		var a Account
-		a, err = accountForTransaction(ctx, tx, bookID, in.AccountID, in.Date, in.AccountID == pendingOriginal.AccountID)
-		next.Currency = a.Currency
-		if err == nil && (in.Date < pendingOriginal.Date || in.AmountMinor > pendingOriginal.AmountMinor || a.Currency != pendingOriginal.Currency) {
-			err = validation("退款与原支出不匹配")
-		}
 	default:
 		err = validateTransactionRefs(ctx, tx, bookID, &next, Transaction{})
 	}
@@ -414,6 +417,10 @@ func reviewImportRow(ctx context.Context, tx pgx.Tx, bookID string, row ImportRo
 			return p, nil, nil
 		}
 		return p, nil, err
+	}
+	if old.ID == "" && validateNoteLength(in.Note) != nil {
+		p.Issue = "invalid_fields"
+		return p, nil, nil
 	}
 	if row.Currency != next.Currency {
 		p.Issue = "currency"
@@ -545,28 +552,4 @@ func applyImport(ctx context.Context, tx pgx.Tx, bookID string, book Book, chang
 		}
 	}
 	return result, validateBudget(ctx, tx, bookID, book)
-}
-
-func (h *Handler) previewImport(w http.ResponseWriter, r *http.Request, userID string) {
-	var batch ImportBatch
-	if err := httpx.DecodeJSON(w, r, &batch); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	out, err := h.service.PreviewImport(r.Context(), userID, batch)
-	respond(w, r, http.StatusOK, out, err)
-}
-
-func (h *Handler) commitImport(w http.ResponseWriter, r *http.Request, userID string) {
-	var in struct {
-		Batch       ImportBatch `json:"batch"`
-		OperationID string      `json:"operationId"`
-		Token       string      `json:"token"`
-	}
-	if err := httpx.DecodeJSON(w, r, &in); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	out, err := h.service.CommitImport(r.Context(), userID, in.OperationID, in.Token, in.Batch)
-	respond(w, r, http.StatusOK, out, err)
 }

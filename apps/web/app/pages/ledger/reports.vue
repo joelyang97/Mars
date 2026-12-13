@@ -95,7 +95,7 @@ function changeCurrency(event: Event): void {
                 <li v-for="point in chartMonths" :key="point.month">
                   <NuxtLink :to="{ path: '/ledger/reports', query: { month: point.month, currency } }"
                     class="report-month-link" :class="{ 'report-month-current': point.month === current.month }"
-                    :aria-current-value="point.month === current.month ? 'date' : 'false'"
+                    :aria-current="point.month === current.month ? 'date' : 'false'"
                     :aria-label="point.label" :title="point.label">
                     <span class="report-bars" aria-hidden="true">
                       <span class="report-bar report-bar-income" :style="barStyle(point.incomeMinor)" />

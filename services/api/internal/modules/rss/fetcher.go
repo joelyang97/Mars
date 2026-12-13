@@ -95,12 +95,14 @@ var blockedIPPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("::/128"),
 	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
 	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/23"),
 	netip.MustParsePrefix("2001:2::/48"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fec0::/10"),
 	netip.MustParsePrefix("fe80::/10"),
@@ -127,7 +129,7 @@ func NewFetcher(timeout time.Duration) *Fetcher {
 			if len(via) > maxRedirects {
 				return errBlockedAddr
 			}
-			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+			if req.URL.User != nil || req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 				return errBlockedAddr
 			}
 			// 跳转目标可能是字面量 IP，建连前先挡一次，覆盖面比拨号闸更早。
@@ -189,7 +191,7 @@ func (f *Fetcher) guardedDialContext(ctx context.Context, network, addr string) 
 	if err != nil {
 		return nil, err
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialer := &net.Dialer{Timeout: f.client.Timeout}
 	var lastErr error
 	for _, ipAddr := range ips {
 		if err := checkIPAllowed(ipAddr.IP, f.allowLoopback); err != nil {

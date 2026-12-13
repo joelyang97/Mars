@@ -42,7 +42,7 @@ func TestPasswordResetRejectsStaleLoginAndRehash(t *testing.T) {
 			if err != nil || current.PasswordHash != "reset-hash" {
 				t.Fatal("旧 rehash 不应覆盖重置密码")
 			}
-			_, _, err = repo.SessionUser(ctx, []byte("existing"))
+			_, _, _, err = repo.SessionUser(ctx, []byte("existing"))
 			if keepSessions && err != nil || !keepSessions && !errors.Is(err, ErrNotFound) {
 				t.Fatalf("会话保留策略错误: %v", err)
 			}

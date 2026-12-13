@@ -257,3 +257,27 @@ func (h *Handler) deleteTransaction(w http.ResponseWriter, r *http.Request, user
 	err := h.service.DeleteTransaction(r.Context(), userID, r.PathValue("id"), in.ExpectedVersion)
 	respond(w, r, http.StatusNoContent, nil, err)
 }
+
+func (h *Handler) previewImport(w http.ResponseWriter, r *http.Request, userID string) {
+	var batch ImportBatch
+	if err := httpx.DecodeJSON(w, r, &batch); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.service.PreviewImport(r.Context(), userID, batch)
+	respond(w, r, http.StatusOK, out, err)
+}
+
+func (h *Handler) commitImport(w http.ResponseWriter, r *http.Request, userID string) {
+	var in struct {
+		Batch       ImportBatch `json:"batch"`
+		OperationID string      `json:"operationId"`
+		Token       string      `json:"token"`
+	}
+	if err := httpx.DecodeJSON(w, r, &in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	out, err := h.service.CommitImport(r.Context(), userID, in.OperationID, in.Token, in.Batch)
+	respond(w, r, http.StatusOK, out, err)
+}

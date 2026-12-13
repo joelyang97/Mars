@@ -95,9 +95,10 @@ export async function proxyApiRequest(event, { apiOrigin, trustedProxies = '', t
   const onClose = () => {
     if (!event.node.res.writableEnded) clientAbort.abort()
   }
-  event.node.req.once('close', onClose)
+  event.node.res.once('close', onClose)
+  if (event.node.res.destroyed) onClose()
   try {
-    return await sendProxy(event, `${apiOrigin}${event.path}`, {
+    return await sendProxy(event, `${apiOrigin.replace(/\/+$/, '')}${event.path}`, {
       fetchOptions: {
         method: event.method,
         headers: { ...getProxyRequestHeaders(event), ...forwardingHeaders(event, trustedProxies) },
@@ -106,6 +107,6 @@ export async function proxyApiRequest(event, { apiOrigin, trustedProxies = '', t
       },
     })
   } finally {
-    event.node.req.off('close', onClose)
+    event.node.res.off('close', onClose)
   }
 }

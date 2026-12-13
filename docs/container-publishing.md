@@ -1,6 +1,6 @@
 # 容器镜像发布
 
-指向 `dev` 或 `main` 的 PR，以及这两个分支上的更新，都会运行 GitHub Actions `CI`。`Go checks` 使用临时 PostgreSQL 执行构建、单元与数据库测试、`go vet`。`Web checks` 使用工作区锁定的 pnpm 执行代理和 SSR 回归。仓库已在 `dev` 的 `protect-dev` ruleset 中将这两个检查设为必需的合并条件（Bypass list 留空，配合 Auto-merge 在 CI 通过后自动以 Merge commit 合入）。
+指向 `dev` 或 `main` 的 PR，以及这两个分支上的更新，都会运行 GitHub Actions `CI`。`Go checks` 使用临时 PostgreSQL 执行构建、单元与数据库测试、`go vet`。`Web checks` 使用工作区锁定的 pnpm 执行严格类型检查、代理与记账单测及 SSR 回归。仓库已在 `dev` 的 `protect-dev` ruleset 中将这两个检查设为必需的合并条件（Bypass list 留空，配合 Auto-merge 在 CI 通过后自动以 Merge commit 合入）。
 
 按 [Git 工作流](git工作流说明.md) 将 release 或 hotfix 合入 `main`，在对应的 `main` 提交上推送新的 `vX.Y.Z` tag。`Publish images` 校验 tag 和提交，重跑 CI，构建以下 `linux/amd64` 镜像。
 
@@ -19,7 +19,7 @@
 
 ### 首次配置
 
-准备一台 `amd64` Linux 主机，安装 Docker Engine、Docker Compose v2.30 或以上、OpenSSH Server、Bash、`curl`、`jq` 和 `flock`。GitHub Actions 运行器需要能通过 SSH 连接该主机。数据库和 HTTPS 反向代理继续由主机运维。
+准备一台 `amd64` Linux 主机，安装 Docker Engine、Docker Compose v2.30 或以上、OpenSSH Server、Bash、`curl`、`jq` 和 `flock`。部署工作流使用带 `self-hosted`、`linux` 和 `mars-production` 标签的自托管 GitHub Actions Runner。该 Runner 需要能通过 SSH 连接部署主机，以传送 `mars-images.json`。数据库和 HTTPS 反向代理继续由主机运维。
 
 用管理员权限从可信的仓库版本安装部署入口和 Compose 文件。
 
@@ -47,7 +47,7 @@ restrict,command="/usr/bin/sudo -n /usr/local/sbin/mars-deploy-containers" ssh-e
 mars-deploy ALL=(root) NOPASSWD: /usr/local/sbin/mars-deploy-containers ""
 ```
 
-在 GitHub 仓库创建 `production` 环境，填入以下变量和密钥。将环境限定为 `v*` 标签，并用仓库 ruleset 限定正式标签的创建权限。需要人工批准上线时，在环境中配置审批人。
+在 GitHub 仓库创建 `production` 环境，填入以下变量和密钥，并确认部署 Runner 已上线且可为本仓库接单。将环境限定为 `v*` 标签，并用仓库 ruleset 限定正式标签的创建权限。需要人工批准上线时，在环境中配置审批人。
 
 | GitHub 环境配置 | 值 |
 | --- | --- |

@@ -91,3 +91,25 @@ test('aborts an upstream that exceeds the deadline', async context => {
   const response = await fetch(origin + '/hang', { signal: AbortSignal.timeout(2000) })
   assert.equal(response.status, 502)
 })
+
+test('disconnect after a POST body cancels the pending upstream response', { timeout: 3000 }, async context => {
+  let disconnect
+  const closed = new Promise(resolve => { disconnect = resolve })
+  let bodyReceived
+  const received = new Promise(resolve => { bodyReceived = resolve })
+  const upstream = await listen(context, async (incoming, response) => {
+    response.once('close', disconnect)
+    const chunks = []
+    for await (const chunk of incoming) chunks.push(chunk)
+    bodyReceived(Buffer.concat(chunks).toString())
+  })
+  const app = createApp().use(eventHandler(event => proxyApiRequest(event, { apiOrigin: upstream })))
+  const origin = await listen(context, toNodeListener(app))
+  const outgoing = request(origin + '/echo', { method: 'POST' })
+  outgoing.on('error', () => {})
+  context.after(() => outgoing.destroy())
+  outgoing.end('{"value":1}')
+  assert.equal(await received, '{"value":1}')
+  outgoing.destroy()
+  await closed
+})

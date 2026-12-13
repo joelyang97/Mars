@@ -277,6 +277,8 @@ func TestCreateEventValidation(t *testing.T) {
 		{"标题只有空白", EventInput{Date: "2026-02-17", Title: "   "}},
 		{"标题超长", EventInput{Date: "2026-02-17", Title: longTitle}},
 		{"备注超长", EventInput{Date: "2026-02-17", Title: "体检", Note: longNote}},
+		{"标题含 NUL", EventInput{Date: "2026-02-17", Title: "体\x00检"}},
+		{"备注含 NUL", EventInput{Date: "2026-02-17", Title: "体检", Note: "备\x00注"}},
 	}
 	for _, c := range cases {
 		if _, err := svc.CreateEvent(t.Context(), "user", c.in); err == nil {

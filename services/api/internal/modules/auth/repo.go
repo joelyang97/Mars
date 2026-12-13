@@ -76,9 +76,9 @@ func (r *Repo) CreateSession(ctx context.Context, tokenHash []byte, verified Use
 	return current, tx.Commit(ctx)
 }
 
-func (r *Repo) SessionUser(ctx context.Context, tokenHash []byte) (*authn.Principal, time.Time, error) {
+func (r *Repo) SessionUser(ctx context.Context, tokenHash []byte) (*authn.Principal, time.Time, time.Time, error) {
 	const q = `
-		SELECT u.id::text, u.email, u.display_name, u.role, s.idle_expires_at
+		SELECT u.id::text, u.email, u.display_name, u.role, s.idle_expires_at, s.absolute_expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = $1
@@ -87,32 +87,47 @@ func (r *Repo) SessionUser(ctx context.Context, tokenHash []byte) (*authn.Princi
 		  AND s.absolute_expires_at > now()
 		  AND u.disabled_at IS NULL`
 	var p authn.Principal
-	var idleExp time.Time
+	var idleExp, absoluteExp time.Time
 	err := r.pool.QueryRow(ctx, q, tokenHash).
-		Scan(&p.UserID, &p.Email, &p.DisplayName, &p.Role, &idleExp)
+		Scan(&p.UserID, &p.Email, &p.DisplayName, &p.Role, &idleExp, &absoluteExp)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, time.Time{}, ErrNotFound
+		return nil, time.Time{}, time.Time{}, ErrNotFound
 	}
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, time.Time{}, time.Time{}, err
 	}
-	return &p, idleExp, nil
+	return &p, idleExp, absoluteExp, nil
 }
 
 // TouchSession 续期时用 LEAST 保证滑动窗口永远撞不破绝对上限。
-func (r *Repo) TouchSession(ctx context.Context, tokenHash []byte, idleExp time.Time) (time.Time, error) {
+func (r *Repo) TouchSession(ctx context.Context, tokenHash []byte, idleExp, renewBefore time.Time) (time.Time, error) {
 	const q = `
 		UPDATE sessions
 		SET last_seen_at = now(), idle_expires_at = LEAST($2, absolute_expires_at)
 		WHERE token_hash = $1 AND revoked_at IS NULL
+		  AND idle_expires_at > now()
+		  AND absolute_expires_at > now()
+		  AND idle_expires_at < LEAST($2, absolute_expires_at)
+		  AND idle_expires_at < $3
+		  AND EXISTS (SELECT 1 FROM users WHERE id = sessions.user_id AND disabled_at IS NULL)
 		RETURNING idle_expires_at`
 	var renewed time.Time
-	err := r.pool.QueryRow(ctx, q, tokenHash, idleExp).Scan(&renewed)
+	err := r.pool.QueryRow(ctx, q, tokenHash, idleExp, renewBefore).Scan(&renewed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// 另一请求可能已抢先续期。仍有效时不再续发 Cookie。
+		_, _, _, err = r.SessionUser(ctx, tokenHash)
+	}
 	return renewed, err
 }
 
 func (r *Repo) DeleteSession(ctx context.Context, tokenHash []byte) error {
-	_, err := r.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = $1`, tokenHash)
+	tag, err := r.pool.Exec(ctx, `
+		DELETE FROM sessions s USING users u
+		WHERE s.token_hash = $1 AND u.id = s.user_id AND u.disabled_at IS NULL
+		  AND s.revoked_at IS NULL AND s.idle_expires_at > now() AND s.absolute_expires_at > now()`, tokenHash)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 
