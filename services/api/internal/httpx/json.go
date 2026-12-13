@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 
 	"github.com/joelabx/mars/services/api/internal/errs"
 )
@@ -25,8 +26,12 @@ type errorBody struct {
 }
 
 func WriteJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if status == http.StatusNoContent {
+		w.WriteHeader(status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if v == nil {
 		return
@@ -37,6 +42,9 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 // WriteError 是 handler 的唯一错误出口：所有错误都在这里变成稳定契约。
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	e := errs.From(err)
+	if e.RetryAfterSeconds > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfterSeconds))
+	}
 	reqID := RequestIDFrom(r.Context())
 	if e.Status >= http.StatusInternalServerError {
 		if log := loggerFrom(r.Context()); log != nil {

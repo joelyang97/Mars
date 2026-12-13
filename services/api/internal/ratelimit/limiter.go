@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -10,12 +11,13 @@ const defaultMaxBuckets = 10_000
 // Limiter 是固定窗口计数器：单实例、无外部依赖，够用且可预测。
 // 多实例部署时换成 Redis 实现，接口保持不变。
 type Limiter struct {
-	mu         sync.Mutex
-	limit      int
-	window     time.Duration
-	maxBuckets int
-	buckets    map[string]*bucket
-	nextGC     time.Time
+	mu                  sync.Mutex
+	limit               int
+	window              time.Duration
+	maxBuckets          int
+	buckets             map[string]*bucket
+	nextGC              time.Time
+	nextCapacityWarning time.Time
 }
 
 type bucket struct {
@@ -77,6 +79,10 @@ func (l *Limiter) take(key string) (*bucket, bool, time.Duration) {
 			l.gc(now)
 			l.nextGC = now.Add(l.window)
 			if len(l.buckets) >= l.maxBuckets {
+				if !now.Before(l.nextCapacityWarning) {
+					slog.Warn("rate limiter bucket capacity reached", "max_buckets", l.maxBuckets)
+					l.nextCapacityWarning = now.Add(l.window)
+				}
 				return nil, false, l.window
 			}
 		}

@@ -21,10 +21,11 @@ const (
 
 // Error 是唯一携带 HTTP 状态的错误类型；其他错误一律视为 500。
 type Error struct {
-	Code    Code
-	Message string
-	Status  int
-	cause   error
+	Code              Code
+	Message           string
+	Status            int
+	RetryAfterSeconds int
+	cause             error
 }
 
 func (e *Error) Error() string {

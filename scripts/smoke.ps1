@@ -32,7 +32,8 @@ function Invoke-NativeQuiet {
 }
 
 $runID = [guid]::NewGuid().ToString('N')
-$binDir = Join-Path $root ".cache\smoke-$runID"
+$cacheDir = [System.IO.Path]::GetFullPath((Join-Path $root '.cache'))
+$binDir = Join-Path $cacheDir "smoke-$runID"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $exe = Join-Path $binDir 'api.exe'
 # 默认 8080；已被其他程序占用时可用 $env:SMOKE_PORT 换一个
@@ -42,12 +43,6 @@ $base = "http://127.0.0.1:$port"
 $respFile = Join-Path $binDir 'resp.json'
 $cookieJar = Join-Path $binDir 'cookies.txt'
 Remove-Item $respFile, $cookieJar -ErrorAction SilentlyContinue
-
-Write-Host '== build =='
-go build -o $exe ./services/api/cmd/api
-if ($LASTEXITCODE -ne 0) { throw 'build failed' }
-& pnpm.cmd build:web
-if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
 
 $alphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 $password = -join (1..24 | ForEach-Object { $alphabet[(Get-Random -Maximum $alphabet.Length)] })
@@ -62,6 +57,12 @@ $env:NITRO_HOST = '127.0.0.1'
 $env:NITRO_PORT = "$webPort"
 
 try {
+Write-Host '== build =='
+go build -o $exe ./services/api/cmd/api
+if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+& pnpm.cmd build:web
+if ($LASTEXITCODE -ne 0) { throw 'frontend build failed' }
+
 Write-Host '== user-create =='
 $password | & $exe user-create --email $email --name 'Dev Test' --password-stdin
 if ($LASTEXITCODE -ne 0) { throw 'user-create failed' }
@@ -72,14 +73,15 @@ Write-Host '== 清理旧实例 =='
 # 测试结果会“看起来在跑但测的是旧代码”。这里只清理自己的进程，其他进程直接报错。
 $stale = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue |
     Select-Object -ExpandProperty OwningProcess -Unique
+$smokeExePattern = '^' + [regex]::Escape($cacheDir) + '\\smoke-[a-f0-9]{32}\\api\.exe$'
 foreach ($procId in $stale) {
-    $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
-    if (-not $proc) { continue }  # 进程刚退出，端口即将释放
-    if ($proc.Path -eq $exe) {
+    $existing = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    if (-not $existing) { continue }  # 进程刚退出，端口即将释放
+    if ($existing.Path -match $smokeExePattern) {
         Invoke-NativeQuiet 'taskkill.exe' @('/PID', "$procId", '/T', '/F')
         Write-Host "  已清理旧实例 pid=$procId"
     } else {
-        throw "端口 $port 被其他进程占用: pid=$procId $($proc.ProcessName)；可用 `$env:SMOKE_PORT 换端口"
+        throw "端口 $port 被其他进程占用: pid=$procId $($existing.ProcessName)；可用 `$env:SMOKE_PORT 换端口"
     }
 }
 for ($i = 0; $i -lt 20; $i++) {
@@ -100,10 +102,10 @@ $errLog = Join-Path $binDir 'api.err.log'
 Remove-Item $outLog, $errLog -ErrorAction SilentlyContinue
 
 Write-Host '== serve =='
-$proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -PassThru -NoNewWindow `
+$proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 $webProc = Start-Process -FilePath (Get-Command node.exe).Source -ArgumentList '.output/server/index.mjs' `
-    -WorkingDirectory (Join-Path $root 'apps\web') -PassThru -NoNewWindow `
+    -WorkingDirectory (Join-Path $root 'apps\web') -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $binDir 'web.out.log') -RedirectStandardError (Join-Path $binDir 'web.err.log')
 
 $results = New-Object System.Collections.ArrayList
@@ -154,14 +156,14 @@ function Json-Body([string]$e, [string]$p) { "{`"email`":`"$e`",`"password`":`"$
     Check '未知账号与错误密码响应一致' (($r.Status -eq 401) -and ($r.Body -match 'invalid_credentials')) "$($r.Status) $($r.Body)"
 
     $r = Invoke-Curl -Method POST -Path '/api/auth/login' -Body (Json-Body $email $password) -Jar
-    Check '登录成功 200' ($r.Status -eq 200) "$($r.Status) $($r.Body)"
-    Check '响应体不含会话明文' (-not ($r.Body -match 'mars_sid'))
+    Check '登录成功 200' ($r.Status -eq 200) "$($r.Status)"
     $jarText = Get-Content $cookieJar -Raw -ErrorAction SilentlyContinue
     $sidLine = ($jarText -split "`n" | Where-Object { $_ -match 'mars_sid' } | Select-Object -First 1)
     $sid = if ($sidLine) { ($sidLine.TrimEnd() -split "`t")[-1] } else { '' }
+    Check '响应体不含会话明文' ($sid -and (-not $r.Body.Contains($sid)))
     Check '下发 mars_sid cookie' ($null -ne $sidLine) ''
-    Check 'cookie 带 HttpOnly 标记' ($sidLine -like '#HttpOnly_*') $sidLine
-    Check 'cookie 路径为 /' ($sidLine -match "`t/`t") $sidLine
+    Check 'cookie 带 HttpOnly 标记' ($sidLine -like '#HttpOnly_*')
+    Check 'cookie 路径为 /' ($sidLine -match "`t/`t")
 
     $r = Invoke-Curl -Method GET -Path '/api/auth/me' -Jar
     Check '已登录 /me 200' ($r.Status -eq 200) "$($r.Status) $($r.Body)"
@@ -188,16 +190,24 @@ function Json-Body([string]$e, [string]$p) { "{`"email`":`"$e`",`"password`":`"$
     Check '连续失败触发 429' ($statuses -contains 429) ($statuses -join ',')
 
     Start-Sleep -Milliseconds 400
-    $logs = [string](Get-Content $outLog -Raw -ErrorAction SilentlyContinue) + [string](Get-Content $errLog -Raw -ErrorAction SilentlyContinue)
+    $logPaths = @($outLog, $errLog, (Join-Path $binDir 'web.out.log'), (Join-Path $binDir 'web.err.log'))
+    $logs = ($logPaths | ForEach-Object { Get-Content -LiteralPath $_ -Raw -ErrorAction SilentlyContinue }) -join "`n"
     Check '服务日志不含明文密码' (-not ($logs.Contains($password)))
     # 取不到 token 本身就是失败，不能让这条断言在缺少样本时空转。
     Check '服务日志不含会话明文' ($sid -and (-not $logs.Contains($sid)))
 }
 finally {
-    if ($webProc -and -not $webProc.HasExited) { Stop-Process -Id $webProc.Id -Force }
-    if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force; Start-Sleep -Milliseconds 600 }
+    foreach ($started in @($webProc, $proc)) {
+        if ($started -and -not $started.HasExited) {
+            Stop-Process -InputObject $started -Force -ErrorAction SilentlyContinue
+            [void]$started.WaitForExit(3000)
+        }
+    }
     if ($created) { Invoke-NativeQuiet $exe @('user-delete', '--email', $email, '--yes') }
-    Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($binDir)) -eq $cacheDir -and
+        [System.IO.Path]::GetFileName($binDir) -eq "smoke-$runID") {
+        Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host ''

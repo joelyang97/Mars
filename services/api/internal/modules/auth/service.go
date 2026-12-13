@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,13 @@ import (
 	"github.com/joelabx/mars/services/api/internal/errs"
 	"github.com/joelabx/mars/services/api/internal/ratelimit"
 )
+
+const (
+	MaxEmailBytes    = 320
+	MaxPasswordBytes = 1024
+)
+
+var errSessionExpired = errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "会话已失效，请重新登录")
 
 // 登录失败一律返回同一句话：不区分“邮箱不存在”和“密码错误”。
 var errInvalidCredentials = errs.New(errs.CodeInvalidCredentials, http.StatusUnauthorized, "邮箱或密码错误")
@@ -93,8 +101,12 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 	if email == "" || in.Password == "" {
 		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱和密码不能为空")
 	}
-	if len(in.Password) > 1024 || len(email) > 320 {
+	if len(in.Password) > MaxPasswordBytes || len(email) > MaxEmailBytes {
 		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱或密码超出长度限制")
+	}
+
+	if strings.ContainsRune(email, '\x00') {
+		return LoginResult{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "邮箱含无效字符")
 	}
 
 	// 限流优先级：账号维度在前，IP 维度在后。
@@ -181,25 +193,33 @@ func (s *Service) Login(ctx context.Context, in LoginInput, meta LoginMeta) (Log
 }
 
 func (s *Service) Logout(ctx context.Context, rawToken string) error {
-	if err := s.repo.DeleteSession(ctx, authn.HashToken(rawToken)); err != nil {
+	err := s.repo.DeleteSession(ctx, authn.HashToken(rawToken))
+	if errors.Is(err, ErrNotFound) {
+		return errSessionExpired
+	}
+	if err != nil {
 		return errs.Internal(fmt.Errorf("删除会话: %w", err))
 	}
 	return nil
 }
 
-// Authenticate 供中间件使用。只有剩余寿命不足一半时才写库续期，
-// 否则每个请求都会多一次 UPDATE；仅在实际续期成功时返回新的过期时间供中间件续发 Cookie。
+// Authenticate 只在剩余寿命不足一半且过期时间仍可延长时尝试续期。
+// 返回非零时间表示本次请求已延长会话，中间件可续发 Cookie。
 func (s *Service) Authenticate(ctx context.Context, tokenHash []byte) (*authn.Principal, time.Time, error) {
-	p, idleExp, err := s.repo.SessionUser(ctx, tokenHash)
+	p, idleExp, absoluteExp, err := s.repo.SessionUser(ctx, tokenHash)
 	if errors.Is(err, ErrNotFound) {
-		return nil, time.Time{}, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "会话已失效，请重新登录")
+		return nil, time.Time{}, errSessionExpired
 	}
 	if err != nil {
 		return nil, time.Time{}, errs.Internal(fmt.Errorf("读取会话: %w", err))
 	}
 	now := time.Now()
-	if idleExp.Sub(now) < s.idle/2 {
-		renewed, err := s.repo.TouchSession(ctx, tokenHash, now.Add(s.idle))
+	renewBefore := now.Add(s.idle / 2)
+	if idleExp.Before(absoluteExp) && idleExp.Before(renewBefore) {
+		renewed, err := s.repo.TouchSession(ctx, tokenHash, now.Add(s.idle), renewBefore)
+		if errors.Is(err, ErrNotFound) {
+			return nil, time.Time{}, errSessionExpired
+		}
 		if err != nil {
 			s.log.Warn("session touch failed", "user_id", p.UserID, "err", err)
 		} else {
@@ -215,10 +235,9 @@ func (s *Service) CleanupExpiredSessions(ctx context.Context) (int64, error) {
 }
 
 func tooMany(wait time.Duration) error {
-	secs := int(wait.Seconds())
-	if secs < 1 {
-		secs = 1
-	}
-	return errs.New(errs.CodeTooManyRequests, http.StatusTooManyRequests,
+	secs := max(1, int(math.Ceil(wait.Seconds())))
+	err := errs.New(errs.CodeTooManyRequests, http.StatusTooManyRequests,
 		fmt.Sprintf("登录尝试过于频繁，请 %d 秒后重试", secs))
+	err.RetryAfterSeconds = secs
+	return err
 }

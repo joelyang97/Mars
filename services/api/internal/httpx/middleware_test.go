@@ -52,7 +52,9 @@ func TestSameOriginOnly(t *testing.T) {
 			if tc.untrusted {
 				req.RemoteAddr = "192.0.2.1:1234"
 			}
-			req.Header.Set("X-Forwarded-Proto", tc.proto)
+			if tc.proto != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
 			if tc.origin != "" {
 				req.Header.Set("Origin", tc.origin)
 			}
@@ -177,5 +179,38 @@ func TestWriteErrorLogsInternalCauseAndRecoverLogsStack(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "stack=") || !strings.Contains(buf.String(), "boom") {
 		t.Fatalf("panic 恢复日志应包含调用栈，日志为: %s", buf.String())
+	}
+}
+
+func TestForwardedHeaderValues(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(ClientIP(r)))
+	})
+	handler := RealIP([]string{"0:0:0:0:0:0:0:1", "127.0.0.1"})(SameOriginOnly(nil, []string{"127.0.0.1"})(next))
+	for _, tc := range []struct {
+		name, remote, origin string
+		host, proto          []string
+		body                 string
+		status               int
+	}{
+		{"mapped proxy", "[::ffff:127.0.0.1]:1234", "https://site.test", []string{"site.test"}, []string{"https"}, "198.51.100.4", 200},
+		{"canonical IPv6", "[::1]:1234", "", nil, nil, "198.51.100.4", 200},
+		{"ambiguous host", "127.0.0.1:1234", "https://site.test", []string{"site.test", "other.test"}, []string{"https"}, "", 403},
+		{"ambiguous proto", "127.0.0.1:1234", "https://site.test", []string{"site.test"}, []string{"https, http"}, "", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/write", nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("Origin", tc.origin)
+			req.Header["X-Forwarded-Host"] = tc.host
+			req.Header["X-Forwarded-Proto"] = tc.proto
+			req.Header.Add("X-Forwarded-For", "192.0.2.100")
+			req.Header.Add("X-Forwarded-For", "192.0.2.101, ::ffff:198.51.100.4")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status || tc.body != "" && rec.Body.String() != tc.body {
+				t.Fatalf("status=%d, response=%s", rec.Code, rec.Body)
+			}
+		})
 	}
 }

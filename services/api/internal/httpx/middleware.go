@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"runtime/debug"
 	"strings"
@@ -65,19 +66,13 @@ func loggerFrom(ctx context.Context) *slog.Logger {
 // RealIP 仅在对端是可信代理时才采信 X-Forwarded-For 的最后一跳。
 // 单层反代（Caddy/Nitro）下最后一跳就是真实客户端。
 func RealIP(trusted []string) func(http.Handler) http.Handler {
-	trustedSet := make(map[string]struct{}, len(trusted))
-	for _, t := range trusted {
-		trustedSet[t] = struct{}{}
-	}
+	trustedSet := trustedPeers(trusted)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(trustedSet) > 0 && peerIsTrusted(r.RemoteAddr, trustedSet) {
-				if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-					parts := strings.Split(xff, ",")
-					client := strings.TrimSpace(parts[len(parts)-1])
-					if ip := net.ParseIP(client); ip != nil {
-						r = r.WithContext(context.WithValue(r.Context(), clientIPKey, client))
-					}
+				client, err := netip.ParseAddr(lastForwardedValue(r.Header.Values("X-Forwarded-For")))
+				if err == nil && client.Zone() == "" {
+					r = r.WithContext(context.WithValue(r.Context(), clientIPKey, client.Unmap().String()))
 				}
 			}
 			next.ServeHTTP(w, r)
@@ -85,12 +80,26 @@ func RealIP(trusted []string) func(http.Handler) http.Handler {
 	}
 }
 
-func peerIsTrusted(remoteAddr string, trusted map[string]struct{}) bool {
+func trustedPeers(raw []string) map[netip.Addr]struct{} {
+	trusted := make(map[netip.Addr]struct{}, len(raw))
+	for _, peer := range raw {
+		if ip, err := netip.ParseAddr(peer); err == nil {
+			trusted[ip.Unmap()] = struct{}{}
+		}
+	}
+	return trusted
+}
+
+func peerIsTrusted(remoteAddr string, trusted map[netip.Addr]struct{}) bool {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		host = remoteAddr
 	}
-	_, ok := trusted[host]
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	_, ok := trusted[ip.Unmap()]
 	return ok
 }
 
@@ -100,7 +109,10 @@ func ClientIP(r *http.Request) string {
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.Unmap().WithZone("").String()
 	}
 	return host
 }
@@ -114,10 +126,7 @@ func SameOriginOnly(allowedOrigins, trustedProxies []string) func(http.Handler) 
 			allowed[origin] = struct{}{}
 		}
 	}
-	trusted := make(map[string]struct{}, len(trustedProxies))
-	for _, peer := range trustedProxies {
-		trusted[peer] = struct{}{}
-	}
+	trusted := trustedPeers(trustedProxies)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +146,7 @@ func SameOriginOnly(allowedOrigins, trustedProxies []string) func(http.Handler) 
 	}
 }
 
-func originAllowed(origin string, r *http.Request, allowed, trusted map[string]struct{}) bool {
+func originAllowed(origin string, r *http.Request, allowed map[string]struct{}, trusted map[netip.Addr]struct{}) bool {
 	canonical := canonicalOrigin(origin)
 	if canonical == "" {
 		return false
@@ -146,10 +155,14 @@ func originAllowed(origin string, r *http.Request, allowed, trusted map[string]s
 		return true
 	}
 	if peerIsTrusted(r.RemoteAddr, trusted) {
-		forwardedHost := firstValue(r.Header.Get("X-Forwarded-Host"))
-		forwardedScheme := firstValue(r.Header.Get("X-Forwarded-Proto"))
-		if forwardedHost != "" || forwardedScheme != "" {
-			return canonical == canonicalOrigin(forwardedScheme+"://"+forwardedHost)
+		hosts := r.Header.Values("X-Forwarded-Host")
+		schemes := r.Header.Values("X-Forwarded-Proto")
+		if len(hosts) != 0 || len(schemes) != 0 {
+			// 可信代理覆盖 Host 和 Proto，每种头只能有一个值。
+			if len(hosts) != 1 || len(schemes) != 1 || strings.Contains(hosts[0], ",") || strings.Contains(schemes[0], ",") {
+				return false
+			}
+			return canonical == canonicalOrigin(strings.TrimSpace(schemes[0])+"://"+strings.TrimSpace(hosts[0]))
 		}
 	}
 	scheme := "http"
@@ -179,11 +192,12 @@ func canonicalOrigin(raw string) string {
 	return scheme + "://" + net.JoinHostPort(strings.ToLower(parsed.Hostname()), port)
 }
 
-func firstValue(header string) string {
-	if i := strings.IndexByte(header, ','); i >= 0 {
-		header = header[:i]
+func lastForwardedValue(values []string) string {
+	if len(values) == 0 {
+		return ""
 	}
-	return strings.TrimSpace(header)
+	last := values[len(values)-1]
+	return strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
 }
 
 func Recover(log *slog.Logger) func(http.Handler) http.Handler {

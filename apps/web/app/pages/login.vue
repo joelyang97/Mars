@@ -19,27 +19,16 @@ onMounted(() => {
 // 「已登录就跳走」也在那个 middleware 里，SSR 阶段即生效，不会先渲染表单再闪一下。
 
 function respondWith(error: unknown): void {
-  const err = error as {
-    statusCode?: number
-    data?: { error?: { message?: string }; requestId?: string }
-    response?: { status?: number }
-  }
-  const status = err?.response?.status ?? err?.statusCode ?? 0
-  const requestId = err?.data?.requestId
-
-  if (status === 401) {
-    // 凭据错误：后端对「账号不存在」与「密码错误」返回同一文案，直接沿用
-    submitError.value = err?.data?.error?.message || '邮箱或密码错误'
-  } else if (status === 429) {
-    submitError.value = '尝试次数过多，请稍后再试'
-  } else if (status >= 500 || status === 0) {
-    submitError.value = '服务暂时不可用，请稍后重试'
-  } else {
-    submitError.value = err?.data?.error?.message || '登录失败，请稍后重试'
-  }
+  const { code } = parseApiError(error)
+  const requestId = (error as { data?: { requestId?: unknown } } | null)?.data?.requestId
+  const fallback = code ? '登录失败，请稍后重试' : '服务暂时不可用，请稍后重试'
+  submitError.value = formatApiErrorMessage(error, fallback, {
+    passthroughCodes: ['validation_failed', 'too_many_requests'],
+    overrides: { internal: '服务暂时不可用，请稍后重试' },
+  })
 
   // requestId 是后端错误响应里的固定字段，报障时能直接定位到那条日志
-  if (requestId) {
+  if (typeof requestId === 'string' && requestId) {
     submitError.value += `（请求 ID：${requestId}）`
   }
 }

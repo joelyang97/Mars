@@ -4,7 +4,7 @@
 
 功能按“纵向切片”逐条添加，现有**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**和**记账**。
 
-记账入口为 `/ledger`，支持账户和收支分类管理、录入与补记、转账、信用账户还款和关联退款。信用欠款账户提供信用卡、支付宝花呗、京东白条和个人欠账预设，结清后可归档。新建个人欠账时，可补录已有欠款，也可选择银行卡、支付余额或现金账户记录本次借款到账。信用卡可按人民币、美元、欧元或日元分别建账，外币还款按手填汇率计算人民币扣款。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供按币种查看的月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。详见[记账模块接口契约](docs/记账模块接口契约.md)。
+记账入口为 `/ledger`，支持录入与补记、转账、信用账户还款和关联退款。`/ledger/accounts` 提供账户和收支分类管理。信用欠款账户提供信用卡、支付宝花呗、京东白条和个人欠账预设，结清后可归档。新建个人欠账时，可补录已有欠款，也可选择银行卡、支付余额或现金账户记录本次借款到账。信用卡可按人民币、美元、欧元或日元分别建账，外币还款按手填汇率计算人民币扣款。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供按币种查看的月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。`/ledger/import` 支持支付宝、微信、京东金融、工商银行和交通银行五个渠道的账单导入。详见[记账模块接口契约](docs/记账模块接口契约.md)。
 
 ## 目录
 
@@ -14,7 +14,7 @@ services/api/             Go 后端
   cmd/api/                唯一入口：serve / migrate / db-create / user-create / user-passwd / user-delete / version
   internal/app/           唯一组装点
   internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes
-  internal/               平台能力以顶层平级包存在：config / logger / db / httpx / errs / authn / ratelimit / buildinfo
+  internal/               平台能力以顶层平级包存在：config / logger / db / httpx / errs / authn / ratelimit / buildinfo；testdb 仅用于测试
   migrations/             内嵌进二进制的 SQL 迁移
 docs/adr/                 架构决策记录
 ```
@@ -55,8 +55,8 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 
 | 命令 | 用途 |
 |---|---|
-| `api user-create --email x --name y` | 交互式输入密码（不回显），至少 12 位 |
-| `api user-passwd --email x` | 重置密码；**默认吊销该账号全部会话**（改密即强制下线），加 `--keep-sessions` 保留 |
+| `api user-create --email x --name y` | `--role` 可选 `owner`（默认）或 `editor`。交互式输入不回显，密码至少 12 个字符且至多 1024 字节。可用 `--password-stdin` 从标准输入读取一次密码。 |
+| `api user-passwd --email x` | 重置密码；**默认吊销该账号全部会话**（改密即强制下线），加 `--keep-sessions` 保留。支持 `--password-stdin`，密码长度限制同创建账号。 |
 | `api user-delete --email x --yes` | 删除账号并级联删除会话 |
 
 ## 接口
@@ -106,10 +106,10 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 
 - 会话是**数据库里的随机 token**（只存 SHA-256），不是 JWT；登出立即失效。
 - Cookie：`HttpOnly` + `SameSite=Lax` + `Path=/`；生产环境启用 `Secure` 和 `__Host-` 前缀。启动时拒绝缺少 Secure 的 `__Host-` Cookie，以及生产环境关闭 Secure 或覆盖为普通 Cookie 名称的配置。
-- 7 天滑动过期 + 30 天绝对上限，剩余不足一半才写库续期；续期时数据库与浏览器 Cookie 一起延长。SSR 取数通过 `useSessionFetch` 包装 `useRequestFetch()`，在响应钩子中将内部响应的 `Set-Cookie` 附加到页面响应。
+- 默认滑动窗口为 7 天，绝对上限为 30 天。剩余时间不足滑动窗口的一半且过期时间能够延长时才更新数据库并续发 Cookie。SSR 取数通过 `useSessionFetch` 包装 `useRequestFetch()`，在响应钩子中将内部响应的 `Set-Cookie` 附加到页面响应。
 - Argon2id（64 MiB / 2 轮），参数随哈希存，登录时按需 rehash。
 - 账号不存在时也跑一次假校验，避免用响应时间枚举邮箱。
-- 登录限流：IP 10 次/5 分钟、账号 5 次/15 分钟（内存实现，单实例够用）。**判定顺序是账号维度在前、IP 维度在后**：账号先预约配额，只在凭据失败时保留扣减；IP 拒绝或内部错误会退还本次预约，成功签发会话后清空账号计数。退还不会清除其他请求的计数，也不会作用于新窗口。反复打同一个已超限账号的请求不再消耗 IP 配额。
+- 登录限流：IP 10 次/5 分钟、账号 5 次/15 分钟（内存实现，单实例够用）。**判定顺序是账号维度在前、IP 维度在后**：账号先预约配额，只在凭据失败时保留扣减；IP 拒绝或内部错误会退还本次预约，成功签发会话后清空账号计数。退还不会清除其他请求的计数，也不会作用于新窗口。反复打同一个已超限账号的请求不再消耗 IP 配额。限流响应包含以秒计的 `Retry-After`。
 - 改密与默认吊销该账号全部会话在同一事务提交（`--keep-sessions` 可保留）。登录签发会话时锁定同一用户行，再核对已验证的哈希；rehash 在该事务内完成，旧验证结果无法覆盖重置密码或在重置后签发新会话。
 
 ## 验证
@@ -123,8 +123,11 @@ go build ./...
 go test ./...
 go vet ./...
 
-# 反代回归：可信代理、请求体边界、真实超时
+# 反代回归与记账单测（账单导入、金额处理）
 pnpm test:web
+
+# Nuxt / Vue 严格类型检查
+pnpm --filter @mars/web typecheck
 
 # 构建并用隔离上游验证 Nuxt SSR 会话续期
 pnpm --filter @mars/web test:ssr
@@ -136,7 +139,7 @@ pnpm --filter @mars/web test:ssr
 
 ```powershell
 # 将测试数据库连接 URL 放入环境变量后运行；不要把真实 URL 写入代码或命令记录
-go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger
+go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/calendar ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger
 ```
 
 ## 版本与发布
@@ -151,7 +154,7 @@ go build -ldflags "-X github.com/joelabx/mars/services/api/internal/buildinfo.Ve
 curl localhost:8080/healthz   # {"status":"ok","version":"v0.3.0"}
 ```
 
-未注入时显示 `dev`。前端版本在 `apps/web/package.json` 的 `version` 字段，发布时与 tag 一起改。
+未注入时显示 `dev`。发布时同步根目录 `package.json` 和 `apps/web/package.json` 的 `version` 字段，使其与 tag 版本一致。
 
 ## 已知限制
 

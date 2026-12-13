@@ -7,14 +7,11 @@ definePageMeta({ middleware: 'auth' })
 // 只把「请求参数」放在本地，显示内容一律取服务端返回的值
 const filterFeedId = ref('')
 
-// 必须在 await 之前把两个 composable 都调用掉
-const { feeds } = await useRssFeeds()
-const { items, total, loading, loadError } = await useRssItems({
-  key: 'rss:list',
-  limit: 50,
-  filter: filterFeedId,
-})
 const now = useRelativeNow()
+const [{ feeds }, { items, total, loading, loadError }] = await Promise.all([
+  useRssFeeds(),
+  useRssItems({ key: 'rss:list', limit: 50, filter: filterFeedId }),
+])
 
 function optionLabel(feed: RssFeed): string {
   const name = feedLabel(feed)

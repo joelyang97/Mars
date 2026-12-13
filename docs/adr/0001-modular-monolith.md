@@ -2,7 +2,7 @@
 
 - 状态：接受
 - 日期：2026-11-18
-- 最近修订：2026-11-25（补记 `worldclock` 切片、平台包清单、自定义反代实现与过期会话清理）
+- 最近修订：2026-12-12（补记 `ledger` 切片）
 - 安全边界与并发细则由 [ADR 0002](0002-proxy-and-session-boundaries.md) 补充。
 
 ## 背景
@@ -15,7 +15,7 @@
 
 ### 1. 模块化单体，而不是分层架构
 
-按能力垂直切分：`internal/modules/<cap>/` 自带 handler / service / repo / routes，模块拥有自己的表。现有切片：`auth`、`calendar`、`rss`、`worldclock`。
+按能力垂直切分：`internal/modules/<cap>/` 自带 handler / service / repo / routes，模块拥有自己的表。现有切片为 `auth`、`calendar`、`rss`、`worldclock` 和 `ledger`。
 
 依赖方向单向：`app → modules → 平台包`。
 

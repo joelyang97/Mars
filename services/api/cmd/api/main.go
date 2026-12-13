@@ -5,6 +5,8 @@
 //	api db-create   按 POSTGRES_URL 里的库名建库（库不存在时先跑这个）
 //	api user-create 创建账号，密码从终端或 stdin 读
 //	api user-passwd 重置账号密码
+//	api user-delete 删除账号及其会话
+//	api version     打印构建版本号
 package main
 
 import (
@@ -21,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -187,9 +190,6 @@ func runUserCreate(args []string) error {
 		return err
 	}
 	trimmedEmail := strings.TrimSpace(*email)
-	if trimmedEmail == "" {
-		return errors.New("--email 必填")
-	}
 	if err := validateUserFlags(trimmedEmail, *role); err != nil {
 		return err
 	}
@@ -239,8 +239,8 @@ func runUserPasswd(args []string) error {
 		return err
 	}
 	trimmedEmail := strings.TrimSpace(*email)
-	if trimmedEmail == "" {
-		return errors.New("--email 必填")
+	if err := validateEmail(trimmedEmail); err != nil {
+		return err
 	}
 
 	cfg, err := config.Load()
@@ -339,8 +339,8 @@ func runUserDelete(args []string) error {
 }
 
 func validateUserFlags(email, role string) error {
-	if strings.ContainsAny(email, " \t\r\n") || !strings.Contains(email, "@") || strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") {
-		return fmt.Errorf("邮箱格式不合法: %q", email)
+	if err := validateEmail(email); err != nil {
+		return err
 	}
 	if role != "owner" && role != "editor" {
 		return fmt.Errorf("--role 只能是 owner 或 editor，收到 %q", role)
@@ -348,23 +348,61 @@ func validateUserFlags(email, role string) error {
 	return nil
 }
 
+func validateEmail(email string) error {
+	if email == "" {
+		return errors.New("--email 必填")
+	}
+	if len(strings.ToLower(email)) > auth.MaxEmailBytes || len(email) > auth.MaxEmailBytes {
+		return fmt.Errorf("邮箱不能超过 %d 字节", auth.MaxEmailBytes)
+	}
+	if strings.ContainsAny(email, " \t\r\n\x00") || !strings.Contains(email, "@") || strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") {
+		return errors.New("邮箱格式不合法")
+	}
+	return nil
+}
+
 func readNewPassword(fromStdin bool) (string, error) {
+	if fromStdin || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return readPasswordInput(os.Stdin, fromStdin)
+	}
+	return confirmPassword(readTerminalPassword)
+}
+
+func readPasswordInput(input io.Reader, fromStdin bool) (string, error) {
 	if fromStdin {
-		b, err := io.ReadAll(os.Stdin)
+		const maxInput = auth.MaxPasswordBytes + len("\r\n")
+		b, err := io.ReadAll(io.LimitReader(input, int64(maxInput+1)))
 		if err != nil {
 			return "", err
 		}
-		pw := strings.TrimRight(string(b), "\r\n")
-		return checkPassword(pw)
+		if len(b) > maxInput {
+			return "", passwordTooLong()
+		}
+		return checkPassword(strings.TrimRight(string(b), "\r\n"))
 	}
-	pw, err := readPassword("密码: ")
+
+	reader := bufio.NewReaderSize(input, auth.MaxPasswordBytes+len("\r\n"))
+	return confirmPassword(func(_ string) (string, error) {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return "", passwordTooLong()
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimRight(string(line), "\r\n"), nil
+	})
+}
+
+func confirmPassword(read func(string) (string, error)) (string, error) {
+	pw, err := read("密码: ")
 	if err != nil {
 		return "", err
 	}
 	if _, err := checkPassword(pw); err != nil {
 		return "", err
 	}
-	again, err := readPassword("再输一次: ")
+	again, err := read("再输一次: ")
 	if err != nil {
 		return "", err
 	}
@@ -374,30 +412,25 @@ func readNewPassword(fromStdin bool) (string, error) {
 	return pw, nil
 }
 
+func passwordTooLong() error {
+	return fmt.Errorf("密码不能超过 %d 字节", auth.MaxPasswordBytes)
+}
+
 func checkPassword(pw string) (string, error) {
-	if len([]rune(pw)) < minPasswordLen {
+	if len(pw) > auth.MaxPasswordBytes {
+		return "", passwordTooLong()
+	}
+	if utf8.RuneCountInString(pw) < minPasswordLen {
 		return "", fmt.Errorf("密码至少 %d 个字符", minPasswordLen)
 	}
 	return pw, nil
 }
 
-// readPassword 在终端下关回显；从管道读时直接取一行，方便脚本化。
-func readPassword(prompt string) (string, error) {
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprint(os.Stderr, prompt)
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		if err != nil {
-			return "", err
-		}
-		return string(b), nil
-	}
-	r := bufio.NewReader(os.Stdin)
-	line, err := r.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	return strings.TrimRight(line, "\r\n"), nil
+func readTerminalPassword(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+	b, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	return string(b), err
 }
 
 func isUniqueViolation(err error) bool {
