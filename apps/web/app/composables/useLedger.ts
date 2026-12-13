@@ -21,6 +21,13 @@ import type {
   LedgerTransferPreview,
 } from '~/utils/ledger'
 import type { LedgerImportBatch, LedgerImportPreview, LedgerImportResult } from '~/utils/ledger-import'
+import type {
+  LedgerReconcileBatch,
+  LedgerReconcilePreview,
+  LedgerReconcileResult,
+  LedgerReconciliationList,
+  LedgerReconciliationSnapshot,
+} from '~/utils/ledger-reconcile'
 
 export function useLedger() {
   const fetch = useAuthorizedFetch()
@@ -58,6 +65,14 @@ export function useLedger() {
       fetch<LedgerImportPreview>(`${base}/imports/preview`, { method: 'POST', body: batch, signal }),
     commitImport: (body: { batch: LedgerImportBatch; token: string; operationId: string }) =>
       fetch<LedgerImportResult>(`${base}/imports/commit`, { method: 'POST', body }),
+    reconciliations: (query?: { accountId?: string; limit?: number }, signal?: AbortSignal) =>
+      fetch<LedgerReconciliationList>(`${base}/reconciliations`, { query, signal }),
+    reconciliationSnapshot: (query: { accountId: string; startDate: string; endDate: string }, signal?: AbortSignal) =>
+      fetch<LedgerReconciliationSnapshot>(`${base}/reconciliations/snapshot`, { query, signal }),
+    previewReconciliation: (batch: LedgerReconcileBatch, signal?: AbortSignal) =>
+      fetch<LedgerReconcilePreview>(`${base}/reconciliations/preview`, { method: 'POST', body: batch, signal }),
+    commitReconciliation: (body: { batch: LedgerReconcileBatch; token: string; operationId: string }) =>
+      fetch<LedgerReconcileResult>(`${base}/reconciliations/commit`, { method: 'POST', body }),
     budgetActivity: (categoryId: string, month: string, cursor?: string, signal?: AbortSignal) =>
       fetch<LedgerBudgetActivity>(`${base}/budget/categories/${encodeURIComponent(categoryId)}/activity`, { query: { month, cursor }, signal }),
     createBudgetMovement: (body: LedgerMovementInput, operationId: string) =>

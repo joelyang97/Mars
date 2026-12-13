@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { LedgerAccount, LedgerKind, LedgerTransaction } from '~/utils/ledger'
 import { ledgerAccountLabel, ledgerError, ledgerKindLabels, ledgerMoney, ledgerTransactionAccounts, ledgerTransactionLabel, ledgerTransactionMoney } from '~/utils/ledger'
-import type { ImportInput, ImportSource, LedgerImportBatch, LedgerImportClosing, LedgerImportPreview, LedgerImportResult, LedgerImportRow, Statement, StatementEntry } from '~/utils/ledger-import'
-import { importChunks, importSources, readLedgerStatement } from '~/utils/ledger-import'
+import type { ImportInput, LedgerImportBatch, LedgerImportClosing, LedgerImportPreview, LedgerImportResult, LedgerImportRow } from '~/utils/ledger-import'
+import type { ImportSource, Statement, StatementEntry } from '~/utils/ledger-statement'
+import { guessAccountForFunding, importChunks, readLedgerStatement } from '~/utils/ledger-statement'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '导入账单 · Mars' })
@@ -73,7 +74,6 @@ const searching = ref(false)
 const originalSearchError = ref('')
 let previewGeneration = 0
 
-const sourceInfo = computed(() => importSources[source.value])
 const allRows = computed(() => statement.value?.rows || [])
 const allByKey = computed(() => new Map(allRows.value.map(row => [row.key, row])))
 const displayedRows = computed(() => (chunks.value[batchIndex.value] || []).flatMap(key => {
@@ -107,14 +107,7 @@ function fundingKey(name: string, currency: StatementEntry['currency']): string 
 }
 
 function guessedAccount(name: string, currency: StatementEntry['currency']): string {
-  const preset = /花呗/.test(name) ? 'huabei' : /白条/.test(name) ? 'jd_baitiao' :
-    /零钱$/.test(name) ? 'wechat_balance' : name === '余额' && source.value === 'alipay' ? 'alipay_balance' : ''
-  const tail = /(?:\((\d{4})\)|尾号\s*(\d{4}))/.exec(name)
-  const digits = tail?.[1] || tail?.[2]
-  const matches = activeAccounts.value.filter(account => account.currency === currency && (
-    preset && account.preset === preset || digits && account.name.includes(digits)
-  ))
-  return matches.length === 1 ? matches[0]?.id || '' : ''
+  return guessAccountForFunding(activeAccounts.value, name, currency, source.value)
 }
 
 function defaultCategory(kind: 'expense' | 'income', name: string): string {
@@ -129,10 +122,13 @@ function clearFile() {
   error.value = ''
 }
 
-function setFile(event: Event) {
-  if (!(event.target instanceof HTMLInputElement)) return
-  file.value = event.target.files?.[0]
+function setFiles(files: File[]) {
+  file.value = files[0]
   error.value = ''
+}
+
+function setSource(next: ImportSource | 'auto') {
+  if (next !== 'auto') source.value = next
 }
 
 async function openFile() {
@@ -500,21 +496,15 @@ const unsubmitted = computed(() => allRows.value.length - submittedKeys.size - s
     </p>
 
     <section v-if="step === 'file'" class="ledger-stack">
-      <div class="import-card ledger-stack">
-        <h2>选择账单来源</h2>
-        <label class="ledger-field import-field">渠道
-          <select v-model="source" :disabled="reading" @change="clearFile">
-            <option v-for="(item, key) in importSources" :key="key" :value="key">{{ item.label }}</option>
-          </select>
-        </label>
-        <p class="ledger-muted">{{ sourceInfo.guide }}</p>
-        <label class="ledger-field import-field">选择账单文件
-          <input :key="source" type="file" :accept="sourceInfo.accept" :disabled="reading" @change="setFile">
-        </label>
-        <label v-if="source === 'bocom'" class="ledger-field import-field">PDF 打开密码（如有）
-          <input v-model="password" type="password" autocomplete="off" :disabled="reading">
-        </label>
-      </div>
+      <LedgerStatementPicker
+        :source="source"
+        :password="password"
+        :disabled="reading"
+        @update:source="setSource"
+        @update:password="password = $event"
+        @source-change="clearFile"
+        @select-files="setFiles"
+      />
       <div class="import-footer">
         <p class="ledger-muted">文件在浏览器中读取。</p>
         <button class="ledger-button ledger-button-primary" type="button" :disabled="!file || reading || !!optionsError" @click="openFile">
@@ -709,28 +699,14 @@ const unsubmitted = computed(() => allRows.value.length - submittedKeys.size - s
           </article>
         </div>
 
-        <aside class="import-card ledger-stack" aria-label="账户余额影响" aria-live="polite">
-          <h2>账户余额影响</h2>
-          <p v-if="previewing" class="ledger-muted">正在重新预览…</p>
-          <p v-else-if="!currentPreview?.balances.length" class="ledger-muted">选择可导入的流水后查看余额变化。</p>
-          <div v-for="impact in currentPreview?.balances" :key="impact.accountId" class="import-impact">
-            <div class="ledger-section-head"><strong>{{ accountName(impact.accountId) }}</strong>
-              <span class="ledger-amount">{{ signed(impact.afterMinor - impact.beforeMinor, impact.currency) }}</span>
-            </div>
-            <dl class="import-dl">
-              <dt>当前余额</dt><dd>{{ balance(impact.beforeMinor, accountById.get(impact.accountId)) }}</dd>
-              <dt>预计余额</dt><dd>{{ balance(impact.afterMinor, accountById.get(impact.accountId)) }}</dd>
-            </dl>
-          </div>
-          <div v-if="currentPreview?.reconciliation" class="import-impact">
-            <h3>{{ currentPreview.reconciliation.date }} 余额核对</h3>
-            <dl class="import-dl">
-              <dt>银行账单</dt><dd>{{ balance(currentPreview.reconciliation.amountMinor, accountById.get(currentPreview.reconciliation.accountId)) }}</dd>
-              <dt>预计差额</dt><dd>{{ signed(currentPreview.reconciliation.projectedMinor - currentPreview.reconciliation.amountMinor, accountById.get(currentPreview.reconciliation.accountId)?.currency || 'CNY') }}</dd>
-            </dl>
-          </div>
-          <p class="ledger-muted">关联已有流水时，账户余额不变。</p>
-        </aside>
+        <LedgerBalanceImpactPanel
+          :accounts="accounts"
+          :impacts="currentPreview?.balances || []"
+          :reconciliation="currentPreview?.reconciliation"
+          :previewing="previewing"
+          empty-message="选择可导入的流水后查看余额变化。"
+          footer-note="关联已有流水时，账户余额不变。"
+        />
       </div>
 
       <div class="import-footer">

@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  autoAssignAccountSources,
+  detectStatementSourceFromTable,
+  identifyStatement,
+  mergeAccountStatements,
+  parseImportCSV,
+  parseStatementTable,
+  statementCoverage,
+  summarizeStatement,
+} from '../app/utils/ledger-statement.ts'
+import {
+  accountSignedDelta,
+  detectCrossAccountTransferPairs,
+  reconcileAccountStatement,
+} from '../app/utils/ledger-reconcile.ts'
+
+test('自动识别表头渠道并合并多月重叠银行账单去重', async () => {
+  const novCsv = [
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-11-30,消费,CNY,20.00,0.00,20.00,人民币,1000.00',
+    '2026-11-15,工资,CNY,,5000.00,0.00,人民币,1020.00',
+  ].join('\n')
+  const decCsv = [
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-10,餐饮,CNY,35.50,0.00,35.50,人民币,964.50',
+    '2026-11-30,消费,CNY,20.00,0.00,20.00,人民币,1000.00',
+  ].join('\n')
+
+  const novTable = parseImportCSV(novCsv)
+  assert.equal(detectStatementSourceFromTable(novTable), 'icbc')
+
+  const novRows = await identifyStatement(parseStatementTable(novTable, 'icbc', '银行卡尾号 6218'), 'icbc', 'hash-nov')
+  const decRows = await identifyStatement(parseStatementTable(parseImportCSV(decCsv), 'icbc', '银行卡尾号 6218'), 'icbc', 'hash-dec')
+
+  const files = [
+    {
+      id: 'f1', fileName: 'icbc-11.csv', source: 'icbc',
+      statement: { rows: novRows, closing: { date: '2026-11-30', amountMinor: 100000, funding: '银行卡尾号 6218' }, ...summarizeStatement(novRows) },
+    },
+    {
+      id: 'f2', fileName: 'icbc-12.csv', source: 'icbc',
+      statement: { rows: decRows, closing: { date: '2026-12-10', amountMinor: 96450, funding: '银行卡尾号 6218' }, ...summarizeStatement(decRows) },
+    },
+  ]
+
+  const streams = [
+    { id: 's1', fileId: 'f1', fileName: 'icbc-11.csv', source: 'icbc', funding: '银行卡尾号 6218', currency: 'CNY', count: 2, minDate: '2026-11-15', maxDate: '2026-11-30', selected: true },
+    { id: 's2', fileId: 'f2', fileName: 'icbc-12.csv', source: 'icbc', funding: '银行卡尾号 6218', currency: 'CNY', count: 2, minDate: '2026-11-30', maxDate: '2026-12-10', selected: true },
+  ]
+  const merged = mergeAccountStatements(files, streams)
+  assert.equal(merged.rows.length, 3)
+  assert.equal(merged.duplicateRemovedCount, 1)
+  assert.deepEqual(merged.dateRange, { start: '2026-11-15', end: '2026-12-10' })
+  assert.equal(merged.closing?.amountMinor, 96450)
+  assert.equal(merged.closing?.date, '2026-12-10')
+})
+
+test('多账户多文件自动归集与跨渠道重复项排除', async () => {
+  const icbcRows = await identifyStatement(parseStatementTable(parseImportCSV([
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-09,盒马,CNY,35.50,0.00,35.50,人民币,964.50',
+  ].join('\n')), 'icbc', '银行卡尾号 6218'), 'icbc', 'h-icbc')
+
+  const alipayRows = await identifyStatement(parseStatementTable(parseImportCSV([
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-12-09 12:00:00,餐饮,盒马,水果,支出,35.50,工商银行储蓄卡(6218),交易成功,ali10000001',
+    '2026-12-10 08:30:00,餐饮,早点,豆浆,支出,8.00,余额,交易成功,ali10000002',
+    '2026-12-11 20:00:00,购物,淘宝,手套,支出,88.00,花呗,交易成功,ali10000003',
+    '2026-12-12 09:00:00,餐饮,咖啡,拿铁,支出,18.00,招商银行储蓄卡(1234),交易成功,ali10000004',
+  ].join('\n')), 'alipay'), 'alipay', 'h-ali')
+
+  const accounts = [
+    { id: 'icbc', name: '工商银行(6218)', kind: 'bank', preset: 'bank_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false },
+    { id: 'cmb', name: '招商银行(1234)', kind: 'bank', preset: 'bank_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false },
+    { id: 'ali', name: '支付宝余额', kind: 'wallet', preset: 'alipay_balance', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false },
+    { id: 'hb', name: '花呗', kind: 'credit', preset: 'huabei', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false },
+  ]
+  const files = [
+    { id: 'f-icbc', fileName: 'icbc.csv', source: 'icbc', statement: { rows: icbcRows, ...summarizeStatement(icbcRows) } },
+    { id: 'f-ali', fileName: 'alipay.csv', source: 'alipay', statement: { rows: alipayRows, ...summarizeStatement(alipayRows) } },
+  ]
+
+  const assigned = autoAssignAccountSources(accounts, files)
+  const icbcStreams = assigned.get('icbc') || []
+  assert.equal(icbcStreams.length, 2)
+  assert.equal(icbcStreams.find(s => s.source === 'icbc')?.selected, true)
+  const aliForIcbc = icbcStreams.find(s => s.source === 'alipay')
+  assert.equal(aliForIcbc?.selected, false)
+  assert.ok(aliForIcbc?.autoExcludedReason)
+
+  assert.equal(statementCoverage(['icbc'], 'bank_card'), 'full')
+  assert.equal(statementCoverage(['alipay'], 'bank_card'), 'partial')
+  assert.equal(statementCoverage(['alipay'], 'huabei'), 'full')
+  assert.equal((assigned.get('cmb') || []).filter(s => s.selected).length, 1)
+  assert.equal((assigned.get('ali') || []).filter(s => s.selected).length, 1)
+  assert.equal((assigned.get('hb') || []).filter(s => s.selected).length, 1)
+})
+
+test('四阶段双向比对识别已核平、一致待关联、手工错记、漏记与系统多记', () => {
+  const billMatched = {
+    row: 1, reference: 'r1', date: '2026-12-01', time: '10:00:00', kind: 'expense', currency: 'CNY',
+    amountMinor: 2000, note: '已核平', funding: '卡', direction: 'out', key: 'k-matched', digest: 'd-matched',
+  }
+  const billUnlinked = {
+    row: 2, reference: 'r2', date: '2026-12-03', time: '12:00:00', kind: 'expense', currency: 'CNY',
+    amountMinor: 1500, note: '午餐', funding: '卡', direction: 'out', key: 'k-unlinked', digest: 'd-unlinked',
+  }
+  const billWrongAmt = {
+    row: 3, reference: 'r3', date: '2026-12-09', time: '18:00:00', kind: 'expense', currency: 'CNY',
+    amountMinor: 3550, note: '盒马', funding: '卡', direction: 'out', key: 'k-wrong', digest: 'd-wrong',
+  }
+  const billMissing = {
+    row: 4, reference: 'r4', date: '2026-12-11', time: '09:00:00', kind: 'expense', currency: 'CNY',
+    amountMinor: 1890, note: '咖啡', funding: '卡', direction: 'out', key: 'k-missing', digest: 'd-missing',
+  }
+
+  const snapshot = {
+    book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-13', currentMonth: '2026-12' },
+    account: { id: 'acc-1', name: '工行卡', kind: 'bank', preset: 'bank_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 100000, archived: false },
+    startDate: '2026-12-01',
+    endDate: '2026-12-13',
+    openingBalanceMinor: 100000,
+    closingBalanceMinor: 92400,
+    transactions: [
+      { id: 'tx-1', kind: 'expense', date: '2026-12-01', amountMinor: 2000, accountId: 'acc-1', categoryId: 'c1', note: '', version: 1, createdAt: '', importReferences: { 'k-matched': 'd-matched' }, reconciled: true, hasRefunds: false, inRange: true },
+      { id: 'tx-2', kind: 'expense', date: '2026-12-04', amountMinor: 1500, accountId: 'acc-1', categoryId: 'c1', note: '手工午餐', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+      { id: 'tx-3', kind: 'expense', date: '2026-12-09', amountMinor: 3500, accountId: 'acc-1', categoryId: 'c1', note: '手工盒马', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+      { id: 'tx-4', kind: 'expense', date: '2026-12-06', amountMinor: 600, accountId: 'acc-1', categoryId: 'c1', note: '多记地铁', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+    ],
+  }
+
+  const fullDiff = reconcileAccountStatement([billMatched, billUnlinked, billWrongAmt, billMissing], snapshot, 'full')
+  assert.equal(fullDiff.matched.length, 1)
+  assert.equal(fullDiff.matchedUnlinked.length, 1)
+  assert.equal(fullDiff.matchedUnlinked[0].system.id, 'tx-2')
+  assert.equal(fullDiff.discrepancies.length, 1)
+  assert.equal(fullDiff.discrepancies[0].system.id, 'tx-3')
+  assert.equal(fullDiff.discrepancies[0].diffMinor, -50)
+  assert.equal(fullDiff.missingInSystem.length, 1)
+  assert.equal(fullDiff.missingInSystem[0].key, 'k-missing')
+  assert.equal(fullDiff.extraInSystem.length, 1)
+  assert.equal(fullDiff.extraInSystem[0].id, 'tx-4')
+
+  // 部分渠道核对模式不应把 tx-4 判为系统多记，而归入 otherChannel
+  const partialDiff = reconcileAccountStatement([billMatched, billUnlinked, billWrongAmt, billMissing], snapshot, 'partial')
+  assert.equal(partialDiff.extraInSystem.length, 0)
+  assert.equal(partialDiff.otherChannel.length, 1)
+  assert.equal(partialDiff.otherChannel[0].id, 'tx-4')
+})
+
+test('外币信用卡还款双侧动账口径与跨账户联动转账检测', () => {
+  const foreignRepay = {
+    id: 'tx-fx', kind: 'transfer', date: '2026-12-10', amountMinor: 6000, debitAmountMinor: 43200,
+    fromAccountId: 'cny-bank', toAccountId: 'usd-card', currency: 'USD', exchangeRate: '7.2', note: '', version: 1, createdAt: '',
+  }
+  assert.equal(accountSignedDelta(foreignRepay, 'cny-bank'), -43200)
+  assert.equal(accountSignedDelta(foreignRepay, 'usd-card'), 6000)
+
+  const diffs = new Map([
+    ['bank', {
+      accountId: 'bank', scope: 'full', matched: [], matchedUnlinked: [], discrepancies: [], extraInSystem: [], otherChannel: [], skippedBill: [],
+      missingInSystem: [{
+        row: 1, reference: 'r-out', date: '2026-12-10', time: '09:00:00', kind: 'transfer', currency: 'CNY',
+        amountMinor: 120000, note: '花呗还款', funding: '工行', direction: 'out', key: 'k-out', digest: 'd-out',
+      }],
+    }],
+    ['huabei', {
+      accountId: 'huabei', scope: 'full', matched: [], matchedUnlinked: [], discrepancies: [], extraInSystem: [], otherChannel: [], skippedBill: [],
+      missingInSystem: [{
+        row: 2, reference: 'r-in', date: '2026-12-10', time: '09:00:05', kind: 'transfer', currency: 'CNY',
+        amountMinor: 120000, note: '自动还款到账', funding: '花呗', direction: 'in', key: 'k-in', digest: 'd-in',
+      }],
+    }],
+  ])
+  const pairs = detectCrossAccountTransferPairs(diffs)
+  assert.equal(pairs.length, 1)
+  assert.equal(pairs[0].fromAccountId, 'bank')
+  assert.equal(pairs[0].toAccountId, 'huabei')
+  assert.equal(pairs[0].amountMinor, 120000)
+})

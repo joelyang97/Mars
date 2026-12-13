@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- 记账新增 `/ledger/reconcile` 账户对账，复用账单解析与入账内核，支持多选账户、多份外部账单合并去重、跨渠道防重与跨账户转账协同，标出漏记、错记与系统多记并核对期末余额；无出入确认时不更新余额，有出入确认后入账并更新余额，同时沉淀对账历史与账户级「已对账」标记。
+
 ### Fixed
 
 - 会话达到绝对过期上限后停止重复写库和续发 Cookie，登出直接删除有效会话。

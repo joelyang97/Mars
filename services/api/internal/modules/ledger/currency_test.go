@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -161,7 +162,7 @@ func TestLedgerForeignCreditCard(t *testing.T) {
 	request("POST", "/transactions", post, http.StatusCreated, &saved)
 	post.ExchangeRate = "07.2000"
 	request("POST", "/transactions", post, http.StatusCreated, &retried)
-	if saved.Transaction != retried.Transaction || saved.Transaction.ExchangeRate != "7.2" || saved.Transaction.DebitAmountMinor != 43200 {
+	if !reflect.DeepEqual(saved.Transaction, retried.Transaction) || saved.Transaction.ExchangeRate != "7.2" || saved.Transaction.DebitAmountMinor != 43200 {
 		t.Fatalf("还款汇率、金额或重试错误: %+v / %+v", saved, retried)
 	}
 	path := "/transactions/" + saved.Transaction.ID

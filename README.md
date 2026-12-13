@@ -4,7 +4,7 @@
 
 功能按“纵向切片”逐条添加，现有**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**和**记账**。
 
-记账入口为 `/ledger`，支持录入与补记、转账、信用账户还款和关联退款。`/ledger/accounts` 提供账户和收支分类管理。信用欠款账户提供信用卡、支付宝花呗、京东白条和个人欠账预设，结清后可归档。新建个人欠账时，可补录已有欠款，也可选择银行卡、支付余额或现金账户记录本次借款到账。信用卡可按人民币、美元、欧元或日元分别建账，外币还款按手填汇率计算人民币扣款。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供按币种查看的月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。`/ledger/import` 支持支付宝、微信、京东金融、工商银行和交通银行五个渠道的账单导入。详见[记账模块接口契约](docs/记账模块接口契约.md)。
+记账入口为 `/ledger`，支持录入与补记、转账、信用账户还款和关联退款。`/ledger/accounts` 提供账户和收支分类管理。信用欠款账户提供信用卡、支付宝花呗、京东白条和个人欠账预设，结清后可归档。新建个人欠账时，可补录已有欠款，也可选择银行卡、支付余额或现金账户记录本次借款到账。信用卡可按人民币、美元、欧元或日元分别建账，外币还款按手填汇率计算人民币扣款。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供按币种查看的月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。`/ledger/import` 支持支付宝、微信、京东金融、工商银行和交通银行五个渠道的账单导入；`/ledger/reconcile` 复用账单解析与入账内核，支持多选账户与多份账单文件的双向对账、期末余额核对、对账历史沉淀及已对账状态标记。详见[记账模块接口契约](docs/记账模块接口契约.md)。
 
 ## 目录
 
@@ -82,6 +82,7 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | ledger | GET / POST / PATCH / DELETE | `/api/ledger/transactions` | requireUser | 查询与维护收支、转账、还款和退款，详情、编辑和删除使用 `/{id}` |
 | ledger | POST | `/api/ledger/transactions/preview` | requireUser | 预览支出对分类预算的影响，以及信用账户还款后的待还欠款与可抵扣额 |
 | ledger | POST | `/api/ledger/imports/preview`、`/api/ledger/imports/commit` | requireUser | 核对账单候选、预览账户余额并分批确认入账 |
+| ledger | GET / POST | `/api/ledger/reconciliations`、`/snapshot`、`/preview`、`/commit` | requireUser | 查询对账历史与区间快照、预览并确认多账户双向对账 |
 | ledger | GET | `/api/ledger/budget` | requireUser | 查询月度预算、待分配资金和分类可用额 |
 | ledger | POST | `/api/ledger/budget/movements` | requireUser | 拨款、挪款、退回或覆盖当前月超支 |
 | ledger | GET | `/api/ledger/budget/categories/{id}/activity` | requireUser | 分页查询分类预算扣减及退款明细 |

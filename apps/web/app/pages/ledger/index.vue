@@ -128,6 +128,7 @@ async function saved(accountId?: string, expense?: { month: string; categoryId: 
     <template #action>
       <div class="ledger-actions">
         <NuxtLink class="ledger-button" :to="{ path: '/ledger/import', query: { ...filters, reportMonth } }">导入账单</NuxtLink>
+        <NuxtLink class="ledger-button" :to="{ path: '/ledger/reconcile', query: filters.accountId ? { accountId: filters.accountId } : undefined }">对账</NuxtLink>
         <button class="ledger-button ledger-button-primary ledger-quick" type="button" :disabled="!book || Boolean(optionsError)" @click="add()">＋ 记一笔</button>
       </div>
     </template>
@@ -210,7 +211,10 @@ async function saved(accountId?: string, expense?: { month: string; categoryId: 
           <li v-for="item in items" :key="item.id">
             <button class="ledger-row" type="button" :disabled="pending || Boolean(listError || optionsError)" @click="openTransaction(item.id)">
               <span>
-                <strong>{{ ledgerTransactionLabel(item, categories, accounts) }}</strong>
+                <strong>
+                  {{ ledgerTransactionLabel(item, categories, accounts) }}
+                  <span v-if="item.reconciledAccountIds?.length" class="reconciled-pill">已对账</span>
+                </strong>
                 <small>{{ ledgerTransactionAccounts(item, accounts) }}<template v-if="item.note"> · {{ item.note }}</template></small>
               </span>
               <strong class="ledger-amount" :class="item.kind === 'refund' ? 'ledger-income' : `ledger-${item.kind}`">{{ ledgerTransactionMoney(item) }}</strong>
@@ -284,6 +288,18 @@ async function saved(accountId?: string, expense?: { month: string; categoryId: 
   font-size: 0.84rem;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.reconciled-pill {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: 5px;
+  background: #e7f3ed;
+  color: var(--success);
+  font-size: 0.75rem;
+  font-weight: 600;
+  vertical-align: middle;
 }
 
 @media (max-width: 650px) {
