@@ -87,6 +87,53 @@ a {
   margin-inline: auto;
 }
 
+.mars-brand {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-family: var(--font-brand);
+  font-size: 1.52rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.mars-brand:hover {
+  color: var(--accent-deep);
+}
+
+.dashboard-panel {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-raised);
+}
+
+.dashboard-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  margin-bottom: 12px;
+}
+
+.dashboard-heading h2 {
+  margin: 0;
+  font-size: 1.3125rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+@media (max-width: 560px) {
+  .dashboard-panel {
+    padding: 12px;
+  }
+}
+
 .mars-kicker {
   margin: 0;
   color: var(--muted);

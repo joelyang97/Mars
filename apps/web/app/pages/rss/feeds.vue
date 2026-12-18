@@ -14,9 +14,11 @@ const { feeds, loading, loadError, createFeed, deleteFeed, refreshFeed, refreshA
 const url = ref('')
 const submitting = ref(false)
 const formError = ref('')
-const busyFeedId = ref('')
+const deletingFeedId = ref('')
+const refreshingFeedId = ref('')
 const pendingDeleteId = ref('')
 const refreshingAll = ref(false)
+const feedActionPending = computed(() => Boolean(deletingFeedId.value || refreshingFeedId.value || refreshingAll.value))
 const lastResults = ref<RssRefreshResult[]>([])
 const now = useRelativeNow()
 
@@ -61,8 +63,8 @@ function cancelDelete(): void {
 }
 
 async function confirmDelete(id: string): Promise<void> {
-  if (!canManage.value || busyFeedId.value) return
-  busyFeedId.value = id
+  if (!canManage.value || feedActionPending.value) return
+  deletingFeedId.value = id
   formError.value = ''
   try {
     await deleteFeed(id)
@@ -70,25 +72,25 @@ async function confirmDelete(id: string): Promise<void> {
   } catch (error: unknown) {
     formError.value = rssErrorMessage(error, '删除失败，请稍后重试')
   } finally {
-    busyFeedId.value = ''
+    deletingFeedId.value = ''
   }
 }
 
 async function refreshOne(id: string): Promise<void> {
-  if (!canManage.value || busyFeedId.value) return
-  busyFeedId.value = id
+  if (!canManage.value || feedActionPending.value) return
+  refreshingFeedId.value = id
   formError.value = ''
   try {
     lastResults.value = [await refreshFeed(id)]
   } catch (error: unknown) {
     formError.value = rssErrorMessage(error, '刷新失败，请稍后重试')
   } finally {
-    busyFeedId.value = ''
+    refreshingFeedId.value = ''
   }
 }
 
 async function refreshAllNow(): Promise<void> {
-  if (!canManage.value || refreshingAll.value) return
+  if (!canManage.value || feedActionPending.value) return
   refreshingAll.value = true
   formError.value = ''
   try {
@@ -106,7 +108,7 @@ async function refreshAllNow(): Promise<void> {
     <div class="mars-shell">
       <header class="topbar">
         <div class="identity">
-          <span class="brand">MARS</span>
+          <NuxtLink class="mars-brand" to="/" aria-label="MARS 主页">MARS</NuxtLink>
           <span class="topbar-rule" aria-hidden="true"></span>
         </div>
         <nav class="actions" aria-label="页面导航">
@@ -149,7 +151,7 @@ async function refreshAllNow(): Promise<void> {
             v-if="canManage"
             type="button"
             class="refresh-all"
-            :disabled="refreshingAll || feeds.length === 0"
+            :disabled="feedActionPending || feeds.length === 0"
             @click="refreshAllNow"
           >
             {{ refreshingAll ? '刷新中…' : '全量刷新' }}
@@ -190,26 +192,26 @@ async function refreshAllNow(): Promise<void> {
               <button
                 type="button"
                 class="op"
-                :disabled="Boolean(busyFeedId) || refreshingAll"
+                :disabled="feedActionPending"
                 @click="refreshOne(feed.id)"
               >
-                {{ busyFeedId === feed.id ? '刷新中…' : '刷新' }}
+                {{ refreshingFeedId === feed.id ? '刷新中…' : '刷新' }}
               </button>
 
               <template v-if="pendingDeleteId === feed.id">
                 <button
                   type="button"
                   class="op danger"
-                  :disabled="Boolean(busyFeedId)"
+                  :disabled="feedActionPending"
                   @click="confirmDelete(feed.id)"
-                >确认删除</button>
-                <button type="button" class="op" :disabled="Boolean(busyFeedId)" @click="cancelDelete">取消</button>
+                >{{ deletingFeedId === feed.id ? '删除中…' : '确认删除' }}</button>
+                <button type="button" class="op" :disabled="Boolean(deletingFeedId)" @click="cancelDelete">取消</button>
               </template>
               <button
                 v-else
                 type="button"
                 class="op"
-                :disabled="Boolean(busyFeedId)"
+                :disabled="feedActionPending"
                 @click="askDelete(feed.id)"
               >删除</button>
             </div>
@@ -241,13 +243,6 @@ async function refreshAllNow(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 0.9rem;
-}
-
-.brand {
-  font-family: var(--font-brand);
-  font-size: 1.52rem;
-  letter-spacing: 0.2em;
-  line-height: 1;
 }
 
 .topbar-rule {

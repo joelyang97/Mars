@@ -20,9 +20,10 @@
 | 后端编译/单测/检查 | `go build ./... && go test ./... && go vet ./...` | 改 Go 后必跑 |
 | 启动后端 / 迁移 | `go run ./services/api/cmd/api migrate` / `serve` | 监听 `:8080` |
 | 本地联动启动前后端 | `pnpm dev`（或 `scripts/dev.ps1`） | 同时启动 Go API（`:8080`）与 Nuxt Web（`:3000`），支持 `-ApiPort` / `-WebPort` / `-Migrate` / `-DisableRssPoll` |
-| 数据库回归测试 | `go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger` | 需先设置 `MARS_TEST_POSTGRES_URL`；自动建随机 `mars_test_*` schema 并清理 |
+| 数据库回归测试 | `go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/calendar ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger` | 需先设置 `MARS_TEST_POSTGRES_URL`；自动建随机 `mars_test_*` schema 并清理 |
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
-| 反代 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理头、64 KiB 限制、超时与 SSR Cookie 续期 |
+| Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理头、64 KiB 限制、超时与断连、记账导入与金额处理，以及 SSR Cookie 续期 |
+| Web 类型检查 | `pnpm --filter @mars/web typecheck` | CI 与前端构建均执行 Nuxt / Vue 严格类型检查 |
 | 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关 RSS 轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
 
 **PowerShell 与编码**：本机默认策略为 `RemoteSigned`，运行 `.ps1` 必须显式带 `-ExecutionPolicy Bypass`。脚本兼容 Windows PowerShell 5.1 与 pwsh 7，修改 `.ps1` 须保持 **UTF-8 BOM + LF**（5.1 无 BOM 会按 ANSI 误解析中文注释）。
@@ -36,7 +37,7 @@
 
 ## 3. 架构红线
 
-1. **单向依赖与扁平平台包**：`internal/app → internal/modules/* → 顶层平台包`（`config` / `logger` / `db` / `httpx` / `errs` / `authn` / `ratelimit` / `buildinfo`）；平台包永不 import `modules`，**不设 `internal/platform/` 聚合目录**。
+1. **单向依赖与扁平平台包**：`internal/app → internal/modules/* → 顶层平台包`（`config` / `logger` / `db` / `httpx` / `errs` / `authn` / `ratelimit` / `buildinfo`，以及仅用于测试的 `testdb`）；平台包永不 import `modules`，**不设 `internal/platform/` 聚合目录**。
 2. **接口归属与克制**：平台层定义接口、模块实现接口（如 `authn.Authenticator`）；单实现不写 interface。不引入事件总线、消息队列、微服务、k8s、通用 CRUD 引擎。
 3. **模块表隔离**：模块拥有自己的表，禁止跨模块 SQL/JOIN（跨模块外键允许）；跨模块数据需求通过调用对方 service 或维护本模块 read model 解决。
 4. **唯一组装点**：`services/api/internal/app/app.go` 负责全部路由、依赖注入、后台任务与中间件接线，模块不 init 全局状态。中间件顺序固定为：`RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux`。
@@ -69,7 +70,7 @@
 
 ### 安全不变量（细则与设计理由见 ADR 0001 / 0002）
 
-- **会话与 Cookie**：数据库仅存 token 的 SHA-256（`sessions.token_hash`）；Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/`，生产强制 `Secure` 与 `__Host-` 前缀并由 `config.Load()` 启动校验；仅在实际续期时下发 `Set-Cookie`。
+- **会话与 Cookie**：数据库仅存 token 的 SHA-256（`sessions.token_hash`）；Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/`，生产强制 `Secure` 与 `__Host-` 前缀并由 `config.Load()` 启动校验；仅在剩余时间不足滑动窗口的一半、且过期时间实际延长时续发 `Set-Cookie`。绝对过期时间是续期上限。
 - **代理与跨站**：Go `TRUSTED_PROXIES` 与 Nuxt `NUXT_TRUSTED_PROXIES` 分别只采信各自直接对端；`httpx.SameOriginOnly` 按协议、主机、有效端口比较完整来源。改动代理或同源逻辑须核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
 - **密码与改密**：Argon2id 参数随 PHC 字符串存储，改参数必须保留 `VerifyPassword` 的 rehash 路径；账号不存在须执行 `authn.VerifyDummy` 且返回统一失败文案；改密默认同事务吊销全部会话（`--keep-sessions` 除外），与登录签发/rehash 通过用户行锁协调。
 - **登录限流**：判定顺序固定为**账号维度在前、IP 维度在后**，账号采用 `ratelimit.Reserve` 预约与幂等退还；保持 `Allow(key) (bool, time.Duration)` 签名以便多实例替换。
@@ -96,7 +97,7 @@
 
 1. Go 改动：`go build ./...`、`go test ./...`、`go vet ./...` 全通过。
 2. 鉴权 / 会话 / 中间件改动：`scripts/smoke.ps1` 18/18 通过；涉及改密原子性、RSS 幂等或数量上限时，另跑 `MARS_TEST_POSTGRES_URL` 对应模块测试。
-3. 反代 / 前端改动：`pnpm test:web`、`pnpm --filter @mars/web test:ssr` 通过，并在**普通终端**跑通 `pnpm dev:web` 确认 `/login` → 登录 → 首页 SSR 无闪烁。
+3. 反代 / 前端改动：`pnpm --filter @mars/web typecheck`、`pnpm test:web`、`pnpm --filter @mars/web test:ssr` 通过，并在**普通终端**跑通 `pnpm dev:web` 确认 `/login` → 登录 → 首页 SSR 无闪烁。
 4. 容器部署改动：校验改动的 Bash 脚本语法，并按[容器发布文档](docs/container-publishing.md)执行适用的容器验收。
 5. 仓库卫生：`git status` 确认无 `.env*`、`.cache/`、`node_modules/` 等不应提交的文件。
 6. 分支与发布：`dev` 受 Ruleset `protect-dev` 保护（Bypass list 留空，禁止直推），日常改动落在 `feature/*`，经 PR（Merge commit）通过 `Go checks` / `Web checks` 合入 `dev`；`main` 仅接受 `release/*`、`hotfix/*` 合并。发布时确保 `CHANGELOG.md`、`release/X.Y.Z`、`git tag vX.Y.Z` 与 `api version` 一致，回灌 `dev` 同样走 PR。

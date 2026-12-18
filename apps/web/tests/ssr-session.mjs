@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 
-test('login and SSR preserve authentication and renewed cookies', async context => {
+test('login and SSR preserve sessions, dashboard previews and home links', async context => {
   const renewedCookie = `mars_sid=fixture; HttpOnly; SameSite=Lax; Path=/; Expires=${new Date(Date.now() + 86400_000).toUTCString()}`
   const user = { id: 'fixture', email: 'ssr@example.com', displayName: 'SSR', role: 'owner' }
   const upstream = createServer((incoming, response) => {
@@ -23,10 +23,14 @@ test('login and SSR preserve authentication and renewed cookies', async context 
     response.setHeader('set-cookie', renewedCookie)
     if (incoming.url === '/api/auth/me') {
       response.end(JSON.stringify({ user }))
+    } else if (incoming.url === '/api/rss/feeds') {
+      response.end(JSON.stringify({ feeds: [] }))
     } else if (incoming.url.startsWith('/api/rss/items')) {
       response.end(JSON.stringify({ items: [], total: 0 }))
     } else if (incoming.url === '/api/world-clock/zones') {
-      response.end(JSON.stringify({ zones: [] }))
+      const zones = ['Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York', 'Europe/Paris']
+        .map((timezone, index) => ({ id: String(index), timezone }))
+      response.end(JSON.stringify({ zones }))
     } else {
       response.statusCode = 503
       response.end(JSON.stringify({ error: { code: 'internal', message: 'fixture' }, requestId: '' }))
@@ -93,8 +97,19 @@ test('login and SSR preserve authentication and renewed cookies', async context 
   })
   assert.equal(login.status, 200)
   assert.ok(login.headers.getSetCookie().includes(renewedCookie))
-  const home = await fetch(origin + '/', { headers: { cookie: 'mars_sid=fixture' }, redirect: 'manual' })
+  const authenticated = { headers: { cookie: 'mars_sid=fixture' }, redirect: 'manual' }
+  const home = await fetch(origin + '/', authenticated)
   assert.equal(home.status, 200, output)
   assert.ok(home.headers.getSetCookie().includes(renewedCookie), 'SSR 必须把续期 Cookie 送回浏览器')
-  assert.match(await home.text(), /ssr@example\.com/)
+  const homeHTML = await home.text()
+  assert.match(homeHTML, /ssr@example\.com/)
+  const brandLink = /<a\b(?=[^>]*\bhref="\/")(?=[^>]*\baria-label="MARS 主页")[^>]*>MARS<\/a>/
+  assert.match(homeHTML, brandLink)
+  assert.equal(homeHTML.match(/aria-label="移除 [^"]+ 时区"/g)?.length, 4)
+  assert.match(homeHTML, /展开全部（5）/)
+  for (const path of ['/rss', '/rss/feeds']) {
+    const page = await fetch(origin + path, authenticated)
+    assert.equal(page.status, 200, path)
+    assert.match(await page.text(), brandLink, path + ' 的品牌链接应返回主页')
+  }
 })

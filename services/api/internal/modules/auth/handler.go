@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/joelabx/mars/services/api/internal/authn"
@@ -47,16 +48,21 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(h.cookie.Name); err == nil && c.Value != "" {
-		if err := h.svc.Logout(r.Context(), c.Value); err != nil {
-			httpx.WriteError(w, r, err)
-			return
-		}
+	c, err := r.Cookie(h.cookie.Name)
+	if err != nil || c.Value == "" {
+		authn.ClearSessionCookie(w, h.cookie)
+		httpx.WriteError(w, r, errSessionExpired)
+		return
 	}
-	// 即便本次请求刚好触发中间件续期，登出响应也只能下发清除 Cookie，避免双 Set-Cookie。
-	w.Header().Del("Set-Cookie")
+	if err := h.svc.Logout(r.Context(), c.Value); err != nil {
+		if errors.Is(err, errSessionExpired) {
+			authn.ClearSessionCookie(w, h.cookie)
+		}
+		httpx.WriteError(w, r, err)
+		return
+	}
 	authn.ClearSessionCookie(w, h.cookie)
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {

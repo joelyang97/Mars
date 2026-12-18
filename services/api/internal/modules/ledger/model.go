@@ -13,15 +13,16 @@ type Book struct {
 }
 
 type Account struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Kind               string `json:"kind"`
-	Preset             string `json:"preset"`
-	Currency           string `json:"currency"`
-	OpeningDate        string `json:"openingDate"`
-	OpeningAmountMinor int64  `json:"openingAmountMinor"`
-	BalanceMinor       int64  `json:"balanceMinor"`
-	Archived           bool   `json:"archived"`
+	ID                 string  `json:"id"`
+	Name               string  `json:"name"`
+	Kind               string  `json:"kind"`
+	Preset             string  `json:"preset"`
+	Currency           string  `json:"currency"`
+	OpeningDate        string  `json:"openingDate"`
+	OpeningAmountMinor int64   `json:"openingAmountMinor"`
+	BalanceMinor       int64   `json:"balanceMinor"`
+	Archived           bool    `json:"archived"`
+	LastReconciledDate *string `json:"lastReconciledDate,omitempty"`
 }
 
 type AccountInput struct {
@@ -91,10 +92,11 @@ type TransactionInput struct {
 type Transaction struct {
 	ID string `json:"id"`
 	TransactionInput
-	Version          int64     `json:"version"`
-	CreatedAt        time.Time `json:"createdAt"`
-	Currency         string    `json:"currency,omitempty"`
-	DebitAmountMinor int64     `json:"debitAmountMinor,omitempty"`
+	Version              int64     `json:"version"`
+	CreatedAt            time.Time `json:"createdAt"`
+	Currency             string    `json:"currency,omitempty"`
+	DebitAmountMinor     int64     `json:"debitAmountMinor,omitempty"`
+	ReconciledAccountIDs []string  `json:"reconciledAccountIds,omitempty"`
 }
 
 type TransactionDetail struct {

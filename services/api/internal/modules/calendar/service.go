@@ -198,6 +198,9 @@ func (s *Service) CreateEvent(ctx context.Context, userID string, in EventInput)
 		return Event{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "标题长度必须在 1–100 个字符之间")
 	}
 	note := strings.TrimSpace(in.Note)
+	if strings.ContainsRune(title, '\x00') || strings.ContainsRune(note, '\x00') {
+		return Event{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "标题或备注含无效字符")
+	}
 	if utf8.RuneCountInString(note) > maxNoteRune {
 		return Event{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "备注不能超过 500 个字符")
 	}

@@ -35,7 +35,7 @@ export function rssErrorMessage(error: unknown, fallback: string): string {
   // validation/conflict 的具体原因由后端 message 给出（重复源、数量上限、刷新忙等），
   // 直接展示比在前端猜测更准确。
   return formatApiErrorMessage(error, fallback, {
-    passthroughCodes: ['validation_failed', 'conflict'],
+    passthroughCodes: ['validation_failed', 'conflict', 'rss_refresh_timeout'],
     overrides: { not_found: '订阅源不存在，可能已被删除' },
   })
 }

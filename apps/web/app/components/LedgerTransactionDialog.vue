@@ -20,6 +20,7 @@ const refundOrigin = shallowRef<LedgerTransaction>()
 const refunds = shallowRef<LedgerTransaction[]>([])
 const mode = ref<'create' | 'detail' | 'edit' | 'refund'>(props.transactionId ? 'detail' : 'create')
 const deleting = ref(false)
+const reconcileConfirmed = ref(false)
 const loading = ref(Boolean(props.transactionId))
 const saving = ref(false)
 const accountBusy = ref(false)
@@ -78,6 +79,18 @@ const title = computed(() => {
 })
 const busy = computed(() => saving.value || accountBusy.value)
 const refundedMinor = computed(() => refunds.value.reduce((total, entry) => total + entry.amountMinor, 0))
+const reconciledAccountNames = computed(() => (detail.value?.reconciledAccountIds ?? []).map(id => accounts.value.find(a => a.id === id)?.name ?? '账户'))
+const financialFieldsChanged = computed(() => {
+  const prev = previous.value
+  if (!prev) return false
+  if (date.value !== prev.date) return true
+  if (minorAmount.value !== prev.amountMinor) return true
+  if (prev.kind === 'transfer') {
+    return fromAccountId.value !== prev.fromAccountId || toAccountId.value !== prev.toAccountId || (exchangeRate.value.trim() || '') !== (prev.exchangeRate || '')
+  }
+  return accountId.value !== prev.accountId
+})
+const needsReconcileEditWarning = computed(() => mode.value === 'edit' && reconciledAccountNames.value.length > 0 && financialFieldsChanged.value)
 
 watch([usableAccounts, kind], ([choices, selectedKind]) => {
   if (selectedKind !== 'transfer' && !choices.some(a => a.id === accountId.value)) {
@@ -190,6 +203,7 @@ function startEditing(t: LedgerTransaction): void {
   }
   note.value = t.note
   deleting.value = false
+  reconcileConfirmed.value = false
   errorMessage.value = ''
   changed.value = false
 }
@@ -317,7 +331,12 @@ async function remove(): Promise<void> {
             </dd>
           </template>
           <template v-if="detail.note"><dt>备注</dt><dd>{{ detail.note }}</dd></template>
+          <template v-if="reconciledAccountNames.length"><dt>对账状态</dt><dd>已在 {{ reconciledAccountNames.join('、') }} 完成对账</dd></template>
         </dl>
+        <div v-if="deleting && reconciledAccountNames.length" class="reconcile-warn" role="alert">
+          <strong>此流水已在「{{ reconciledAccountNames.join('、') }}」完成对账</strong>
+          <p>删除后会影响已核平余额，确认继续删除吗？</p>
+        </div>
         <div class="ledger-actions">
           <template v-if="deleting">
             <button class="ledger-button" type="button" :disabled="busy" @click="deleting = false">取消删除</button>
@@ -437,9 +456,17 @@ async function remove(): Promise<void> {
           备注（可选）
           <textarea v-model="note" rows="2" :disabled="busy"></textarea>
         </label>
+        <div v-if="needsReconcileEditWarning" class="reconcile-warn ledger-span" role="alert">
+          <strong>此流水已在「{{ reconciledAccountNames.join('、') }}」完成对账</strong>
+          <p>修改金额、日期、账户或汇率后，系统会清除受影响账户的「已对账」标记以便下次复核（仅修改备注或分类不受影响）。</p>
+          <label class="reconcile-warn-check">
+            <input v-model="reconcileConfirmed" type="checkbox" :disabled="busy">
+            <span>我已了解，确认保存修改</span>
+          </label>
+        </div>
         <div class="ledger-actions ledger-span">
           <button v-if="mode === 'edit' || mode === 'refund'" class="ledger-button" type="button" :disabled="busy" @click="mode = 'detail'; errorMessage = ''">返回详情</button>
-          <button class="ledger-button ledger-button-primary" type="submit" :disabled="busy || (kind === 'transfer' ? !fromAccountId || !toAccountId : !usableAccounts.length)">
+          <button class="ledger-button ledger-button-primary" type="submit" :disabled="busy || (needsReconcileEditWarning && !reconcileConfirmed) || (kind === 'transfer' ? !fromAccountId || !toAccountId : !usableAccounts.length)">
             {{ saving ? '保存中…' : kind === 'refund' ? '保存退款' : repaymentAccountId || isForeignRepayment ? '保存还款' : '保存流水' }}
           </button>
         </div>
@@ -490,5 +517,31 @@ async function remove(): Promise<void> {
 .refund-history h3 {
   margin: 0.75rem 0 0.25rem;
   font-size: 0.95rem;
+}
+
+.reconcile-warn {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #e6d1a8;
+  border-radius: 8px;
+  background: #faf1e1;
+  color: var(--warning);
+  font-size: 0.88rem;
+}
+
+.reconcile-warn p {
+  margin: 0.25rem 0 0;
+}
+
+.reconcile-warn-check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.reconcile-warn-check input {
+  accent-color: var(--warning);
 }
 </style>

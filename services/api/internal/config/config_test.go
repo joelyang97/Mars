@@ -148,3 +148,17 @@ func TestLoadAllowsSecureOverrideInDev(t *testing.T) {
 		t.Fatal("COOKIE_SECURE=true 应生效")
 	}
 }
+
+func TestExplicitEmptyProxyAndOriginLists(t *testing.T) {
+	clearEnv(t)
+	withDefaults, err := Load()
+	if err != nil || len(withDefaults.TrustedProxies) == 0 || len(withDefaults.AllowedOrigins) == 0 {
+		t.Fatalf("默认配置未启用: %v", err)
+	}
+	t.Setenv("TRUSTED_PROXIES", "")
+	t.Setenv("ALLOWED_ORIGINS", "")
+	empty, err := Load()
+	if err != nil || len(empty.TrustedProxies) != 0 || len(empty.AllowedOrigins) != 0 {
+		t.Fatalf("显式空列表应覆盖默认配置: %v", err)
+	}
+}

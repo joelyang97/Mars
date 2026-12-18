@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -115,6 +116,13 @@ func validDay(value string) bool {
 
 func validName(value string) bool {
 	return value != "" && !strings.ContainsRune(value, '\x00')
+}
+
+func validateNameLength(name string) error {
+	if utf8.RuneCountInString(name) > 100 {
+		return validation("账户或分类名称不能超过 100 个字符")
+	}
+	return nil
 }
 
 func isCategoryKind(kind string) bool { return kind == "income" || kind == "expense" }
@@ -235,6 +243,9 @@ func (s *Service) CreateAccount(ctx context.Context, userID string, in AccountIn
 	}
 	a := Account{ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Preset: in.Preset, Currency: currency,
 		Kind: accountKind(in.Preset), OpeningDate: in.OpeningDate, OpeningAmountMinor: *in.OpeningAmountMinor}
+	if err := validateNameLength(a.Name); err != nil {
+		return Account{}, err
+	}
 	balance, err := openingBalance(a, s.book().Today)
 	if err != nil {
 		return Account{}, err
@@ -321,7 +332,13 @@ func (s *Service) UpdateAccount(ctx context.Context, userID, rawID string, in Ac
 			return Account{}, err
 		}
 		if in.Name != nil {
-			a.Name = strings.TrimSpace(*in.Name)
+			name := strings.TrimSpace(*in.Name)
+			if name != a.Name {
+				if err := validateNameLength(name); err != nil {
+					return Account{}, err
+				}
+			}
+			a.Name = name
 		}
 		if in.OpeningDate != nil {
 			a.OpeningDate = *in.OpeningDate
@@ -385,6 +402,9 @@ func (s *Service) Categories(ctx context.Context, userID, kind string, includeAr
 
 func (s *Service) CreateCategory(ctx context.Context, userID, name, kind string) (Category, error) {
 	c := Category{ID: uuid.NewString(), Name: strings.TrimSpace(name), Kind: kind}
+	if err := validateNameLength(c.Name); err != nil {
+		return Category{}, err
+	}
 	if !validName(c.Name) || !isCategoryKind(c.Kind) {
 		return Category{}, validation("请填写分类名称并选择收入或支出")
 	}
@@ -407,7 +427,13 @@ func (s *Service) UpdateCategory(ctx context.Context, userID, rawID string, in C
 			return Category{}, err
 		}
 		if in.Name != nil {
-			c.Name = strings.TrimSpace(*in.Name)
+			name := strings.TrimSpace(*in.Name)
+			if name != c.Name {
+				if err := validateNameLength(name); err != nil {
+					return Category{}, err
+				}
+			}
+			c.Name = name
 			if !validName(c.Name) {
 				return Category{}, validation("请填写分类名称")
 			}
@@ -594,6 +620,9 @@ func (s *Service) CreateTransaction(ctx context.Context, userID, rawOperationID 
 	}
 	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (Transaction, error) {
 		result, err := runBookOperation(ctx, tx, bookID, operationID, in, func() (Transaction, error) {
+			if err := validateNoteLength(in.Note); err != nil {
+				return Transaction{}, err
+			}
 			entry := Transaction{ID: uuid.NewString(), TransactionInput: in}
 			if err := validateTransactionRefs(ctx, tx, bookID, &entry, Transaction{}); err != nil {
 				return Transaction{}, err
@@ -673,6 +702,11 @@ func (s *Service) UpdateTransaction(ctx context.Context, userID, rawID string, e
 		entry, err := prepareTransactionUpdate(ctx, tx, bookID, old, in)
 		if err != nil {
 			return Transaction{}, err
+		}
+		if !equalImportPosting(old, entry) {
+			if err := clearTransactionReconciliations(ctx, tx, bookID, old.ID, touchedAccountIDs(old, entry)); err != nil {
+				return Transaction{}, err
+			}
 		}
 		t, err := updateTransaction(ctx, tx, bookID, entry)
 		if err != nil {

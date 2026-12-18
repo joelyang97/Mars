@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { LedgerAccount, LedgerAccountKind, LedgerCategory, LedgerCategoryKind } from '~/utils/ledger'
 import { ledgerError, ledgerForeignDebts, ledgerKindLabels, ledgerMoney, ledgerPresets } from '~/utils/ledger'
+import type { LedgerReconciliation } from '~/utils/ledger-reconcile'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '账户与分类 · Mars' })
@@ -24,6 +25,8 @@ const viewedAccount = computed(() => data.value?.accounts.find(a => a.id === vie
 const repaymentAccount = ref<LedgerAccount>()
 const archiveError = ref('')
 const accountBusy = ref(false)
+const recentReconciliations = shallowRef<LedgerReconciliation[]>([])
+const loadingReconciliations = ref(false)
 const categoryDialog = ref<{ category?: LedgerCategory }>()
 const categoryName = ref('')
 const categoryKind = ref<LedgerCategoryKind>('expense')
@@ -82,9 +85,19 @@ async function savedAccount(): Promise<void> {
   await refresh()
 }
 
-function viewAccount(account: LedgerAccount): void {
+async function viewAccount(account: LedgerAccount): Promise<void> {
   archiveError.value = ''
   viewedAccountID.value = account.id
+  recentReconciliations.value = []
+  loadingReconciliations.value = true
+  try {
+    const res = await api.reconciliations({ accountId: account.id, limit: 5 })
+    if (viewedAccountID.value === account.id) recentReconciliations.value = res.reconciliations
+  } catch {
+    if (viewedAccountID.value === account.id) recentReconciliations.value = []
+  } finally {
+    if (viewedAccountID.value === account.id) loadingReconciliations.value = false
+  }
 }
 
 function repay(account: LedgerAccount): void {
@@ -130,7 +143,10 @@ function presetLabel(account: LedgerAccount): string {
 <template>
   <LedgerShell title="账户与分类">
     <template #action>
-      <button class="ledger-button ledger-button-primary" type="button" :disabled="!data" @click="accountDialog = {}">＋ 新建账户</button>
+      <div class="ledger-actions">
+        <NuxtLink class="ledger-button" to="/ledger/reconcile">批量对账</NuxtLink>
+        <button class="ledger-button ledger-button-primary" type="button" :disabled="!data" @click="accountDialog = {}">＋ 新建账户</button>
+      </div>
     </template>
 
     <div class="ledger-stack" :aria-busy="pending">
@@ -161,12 +177,13 @@ function presetLabel(account: LedgerAccount): string {
             <li v-for="account in group.accounts" :key="account.id" class="ledger-row">
               <div>
                 <strong>{{ account.name }}</strong>
-                <small>{{ presetLabel(account) }}</small>
+                <small>{{ presetLabel(account) }}<template v-if="account.lastReconciledDate"> · 上次对账至 {{ account.lastReconciledDate }}</template></small>
               </div>
               <div class="account-row-end">
                 <strong class="ledger-amount" :class="{ 'ledger-expense': account.kind === 'credit' && account.balanceMinor < 0 }">{{ balanceLabel(account) }}</strong>
                 <div class="row-actions">
                   <NuxtLink class="ledger-button" :to="accountFlow(account)">流水</NuxtLink>
+                  <NuxtLink class="ledger-button" :to="{ path: '/ledger/reconcile', query: { accountId: account.id } }">对账</NuxtLink>
                   <button class="ledger-button" type="button" :aria-label="`账户详情 ${account.name}`" @click="viewAccount(account)">详情</button>
                   <button class="ledger-button" type="button" :aria-label="`编辑账户 ${account.name}`" @click="accountDialog = { account }">编辑</button>
                 </div>
@@ -214,15 +231,36 @@ function presetLabel(account: LedgerAccount): string {
         <div>
           <p class="ledger-muted account-detail-meta">{{ presetLabel(viewedAccount) }}<template v-if="viewedAccount.archived"> · 已归档</template></p>
           <p class="ledger-amount account-detail-balance">{{ balanceLabel(viewedAccount) }}</p>
-          <p class="ledger-muted account-detail-meta">期初日期 {{ viewedAccount.openingDate }}</p>
+          <p class="ledger-muted account-detail-meta">
+            期初日期 {{ viewedAccount.openingDate }}
+            <template v-if="viewedAccount.lastReconciledDate"> · 上次全量对账至 {{ viewedAccount.lastReconciledDate }}</template>
+          </p>
         </div>
         <p v-if="archiveError" class="ledger-error" role="alert">{{ archiveError }}</p>
         <div class="ledger-actions">
           <NuxtLink class="ledger-button" :to="accountFlow(viewedAccount)">查看流水</NuxtLink>
+          <NuxtLink v-if="!viewedAccount.archived" class="ledger-button" :to="{ path: '/ledger/reconcile', query: { accountId: viewedAccount.id } }">对账</NuxtLink>
           <button class="ledger-button" type="button" :disabled="accountBusy || (!viewedAccount.archived && viewedAccount.balanceMinor !== 0)" @click="changeArchive(viewedAccount)">{{ viewedAccount.archived ? '恢复账户' : '归档账户' }}</button>
           <button v-if="viewedAccount.kind === 'credit' && !viewedAccount.archived" class="ledger-button ledger-button-primary" type="button" :disabled="accountBusy" @click="repay(viewedAccount)">还款</button>
         </div>
         <p v-if="!viewedAccount.archived && viewedAccount.balanceMinor !== 0" class="ledger-muted account-detail-meta">余额归零后可归档。</p>
+        <section v-if="loadingReconciliations || recentReconciliations.length" class="reconcile-history">
+          <h3>最近对账记录</h3>
+          <p v-if="loadingReconciliations" class="ledger-muted account-detail-meta">正在读取对账记录…</p>
+          <ul v-else class="ledger-list">
+            <li v-for="rec in recentReconciliations" :key="rec.id" class="ledger-row">
+              <div>
+                <strong>{{ rec.startDate }} ~ {{ rec.endDate }} · {{ rec.scope === 'full' ? '全量对账' : '渠道核对' }}</strong>
+                <small>
+                  <template v-if="rec.createdCount + rec.updatedCount + rec.deletedCount === 0">无出入 · 余额未变动</template>
+                  <template v-else>新增 {{ rec.createdCount }} · 修正 {{ rec.updatedCount }} · 删除 {{ rec.deletedCount }}</template>
+                  <template v-if="rec.statementBalanceMinor !== undefined"> · {{ rec.differenceMinor === 0 ? '已平账' : '差额 ' + ledgerMoney(rec.differenceMinor, viewedAccount.currency) }}</template>
+                </small>
+              </div>
+              <strong class="ledger-amount">{{ ledgerMoney(rec.bookBalanceMinor, viewedAccount.currency) }}</strong>
+            </li>
+          </ul>
+        </section>
       </div>
     </LedgerDialog>
 
@@ -328,6 +366,16 @@ function presetLabel(account: LedgerAccount): string {
 
 .account-detail-balance {
   font-size: 1.45rem;
+}
+
+.reconcile-history {
+  border-top: 1px solid var(--line);
+  padding-top: 0.7rem;
+}
+
+.reconcile-history h3 {
+  margin: 0 0 0.35rem;
+  font-size: 0.92rem;
 }
 
 .category-columns {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { identifyStatement, importChunks, importMoney, parseImportCSV, parseStatementTable } from '../app/utils/ledger-import.ts'
+import { identifyStatement, importChunks, importMoney, parseImportCSV, parseStatementTable } from '../app/utils/ledger-statement.ts'
 
 const channels = [
   ['alipay', '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n2026-11-23 12:34:56,餐饮,小店,"午饭,两人",支出,20.00,余额,交易成功,ali0000001', 2000],

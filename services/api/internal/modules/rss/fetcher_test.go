@@ -246,6 +246,8 @@ func TestFetchRejectsInternalAddresses(t *testing.T) {
 		{"私有网段 10/8", "http://10.0.0.1:1/feed.xml"},
 		{"私有网段 192.168/16", "http://192.168.1.1:1/feed.xml"},
 		{"未指定地址", "http://0.0.0.0:1/feed.xml"},
+		{"6to4", "http://[2002::1]:1/feed.xml"},
+		{"IPv4-translated", "http://[::ffff:0:192.0.2.1]:1/feed.xml"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -309,7 +311,7 @@ func TestCheckIPAllowed(t *testing.T) {
 func TestRedirectTargetValidation(t *testing.T) {
 	f := NewFetcher(2 * time.Second) // 零值 allowLoopback = 生产口径
 
-	for _, host := range []string{"127.0.0.1", "::1", "169.254.169.254", "10.0.0.1", "0.0.0.0"} {
+	for _, host := range []string{"127.0.0.1", "::1", "169.254.169.254", "10.0.0.1", "0.0.0.0", "2002::1", "::ffff:0:192.0.2.1"} {
 		if err := f.checkHostAllowed(host); !errors.Is(err, errBlockedAddr) {
 			t.Fatalf("跳转目标 %s 应被拒，实际 %v", host, err)
 		}

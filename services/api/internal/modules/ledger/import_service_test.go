@@ -185,3 +185,80 @@ func TestLedgerImportRoundTrip(t *testing.T) {
 	}
 	commit(batch, p.Token, uuid.NewString(), ImportResult{Linked: 1})
 }
+
+func TestImportRefundUsesUpdatedExpense(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, userID+"@mars.test", "test-hash", "", "editor"); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC) }
+	opening := int64(0)
+	bank, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "借记卡", Preset: "bank_card", OpeningDate: "2026-11-10", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cats, err := svc.Categories(ctx, userID, "expense", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := func(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+	for _, tc := range []struct {
+		name, refundDate string
+		amount           int64
+		wantReady        bool
+		useID            bool
+	}{
+		{"updated amount", "2026-11-23", 150, true, false},
+		{"updated date", "2026-11-21", 50, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := ImportRow{Key: hash(tc.name), Digest: hash("before"), Currency: cny, Selected: true, Action: "create",
+				Input: TransactionInput{Kind: "expense", Date: "2026-11-20", AmountMinor: 100, AccountID: bank.ID,
+					CategoryID: cats.Categories[0].ID}}
+			initial := ImportBatch{Rows: []ImportRow{row}}
+			p, err := svc.PreviewImport(ctx, userID, initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.CommitImport(ctx, userID, uuid.NewString(), p.Token, initial); err != nil {
+				t.Fatal(err)
+			}
+
+			row.Digest, row.Input.Date, row.Input.AmountMinor = hash("after"), "2026-11-22", 200
+			row.Action = ""
+			batch := ImportBatch{Rows: []ImportRow{row}}
+			p, err = svc.PreviewImport(ctx, userID, batch)
+			if err != nil || p.Rows[0].Existing == nil {
+				t.Fatalf("预览待更新原单: %+v, %v", p, err)
+			}
+			existing := p.Rows[0].Existing
+			row.Action, row.TargetID, row.ExpectedVersion = "update", existing.ID, existing.Version
+
+			refund := ImportRow{Key: hash(tc.name + " refund"), Digest: hash("refund"), Currency: cny,
+				Selected: true, OriginalKey: row.Key, Input: TransactionInput{
+					Kind: "refund", Date: tc.refundDate, AccountID: bank.ID, AmountMinor: tc.amount,
+				}}
+			if tc.useID {
+				refund.OriginalKey, refund.Input.OriginalExpenseID = "", existing.ID
+			}
+			batch.Rows = []ImportRow{refund, row}
+			p, err = svc.PreviewImport(ctx, userID, batch)
+			if err != nil || p.Rows[0].Ready != tc.wantReady || !p.Rows[1].Ready {
+				t.Fatalf("退款应使用同批原单更新，预览 %+v, %v", p, err)
+			}
+			result, err := svc.CommitImport(ctx, userID, uuid.NewString(), p.Token, batch)
+			want := ImportResult{Updated: 1}
+			if tc.wantReady {
+				want.Created = 1
+			}
+			if err != nil || result != want {
+				t.Fatalf("提交 %+v, %v，期望 %+v", result, err, want)
+			}
+		})
+	}
+}

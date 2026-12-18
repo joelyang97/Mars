@@ -27,6 +27,7 @@ function httpStatus(error: unknown): number {
 export function useAuth() {
   // useState 而不是 Pinia：跨页面共享的客户端状态目前只有“当前用户”一项
   const user = useState<AuthUser | null>('auth:user', () => null)
+  const requestFetch = useSessionFetch()
 
   // SSR 时必须用 useRequestFetch，它会带上浏览器发来的 Cookie；
   // 用普通 $fetch 会渲染成未登录，客户端再闪一下——Nuxt 鉴权最经典的 bug。
@@ -34,7 +35,6 @@ export function useAuth() {
   // 只有 401 才代表“这个人没登录”。5xx 与网络错误原样抛出，
   // 否则后端挂掉会被伪装成未登录，用户永远搞不清是密码错了还是服务没起来。
   async function fetchMe(): Promise<AuthUser | null> {
-    const requestFetch = useSessionFetch()
     try {
       const res = await requestFetch<{ user: AuthUser }>('/api/auth/me')
       user.value = res.user
@@ -80,7 +80,7 @@ export function useAuth() {
  */
 export function useAuthorizedFetch() {
   const requestFetch = useSessionFetch()
-  const { user } = useAuth()
+  const user = useState<AuthUser | null>('auth:user', () => null)
   const route = useRoute()
 
   return async function authorizedFetch<T>(path: string, options?: SessionFetchOptions): Promise<T> {

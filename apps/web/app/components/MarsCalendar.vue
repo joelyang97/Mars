@@ -147,16 +147,16 @@ async function shift(delta: number): Promise<void> {
 
 async function toToday(): Promise<void> {
   formError.value = ''
+  const today = days.value.find(day => day.isToday)
+  if (today) select(today)
   await props.goToday()
 }
 </script>
 
 <template>
-  <section class="card">
-    <header class="head">
-      <div class="title-block">
-        <h2>日历</h2>
-      </div>
+  <section class="dashboard-panel calendar">
+    <header class="dashboard-heading">
+      <h2>日历</h2>
       <div class="nav">
         <button type="button" class="icon" aria-label="上一月" :disabled="atMinMonth" @click="shift(-1)">‹</button>
         <span class="view">{{ viewLabel }}</span>
@@ -195,8 +195,8 @@ async function toToday(): Promise<void> {
             <span v-if="day.jieQi" class="jieqi">{{ day.jieQi }}</span>
             <span v-else :class="lunarClass(day)">{{ day.lunarLabel }}</span>
             <span v-if="day.events.length" class="day-events">
-              <span v-for="item in day.events.slice(0, 2)" :key="item.id" class="day-event">{{ item.title }}</span>
-              <span v-if="day.events.length > 2" class="day-event more">+{{ day.events.length - 2 }}</span>
+              <span class="day-event">{{ day.events[0]?.title }}</span>
+              <span v-if="day.events.length > 1" class="more">+{{ day.events.length - 1 }}</span>
             </span>
           </button>
         </div>
@@ -209,9 +209,12 @@ async function toToday(): Promise<void> {
           <div class="selected-date">
             <span class="selected-number">{{ dayNumber(selectedDay.date) }}</span>
             <div class="selected-copy">
-              <h3>{{ selectedDay.date }}</h3>
+              <h3 :title="selectedDay.date">
+                <template v-if="!selectedDay.inMonth">{{ Number(selectedDay.date.slice(5, 7)) }} 月 · </template>
+                {{ weekdayLabel(selectedDay.date) }}
+              </h3>
               <p class="detail-sub">
-                {{ weekdayLabel(selectedDay.date) }} · {{ selectedDay.lunarLabel }}<template v-if="selectedDay.jieQi && selectedDay.jieQi !== selectedDay.lunarLabel"> · {{ selectedDay.jieQi }}</template>
+                {{ selectedDay.lunarLabel }}<template v-if="selectedDay.jieQi && selectedDay.jieQi !== selectedDay.lunarLabel"> · {{ selectedDay.jieQi }}</template>
               </p>
             </div>
           </div>
@@ -228,10 +231,11 @@ async function toToday(): Promise<void> {
               <button
                 type="button"
                 class="del"
+                :aria-label="'删除事件 ' + event.title"
                 :disabled="deletingId === event.id"
                 @click="removeEvent(event)"
               >
-                {{ deletingId === event.id ? '删除中…' : '删除' }}
+                {{ deletingId === event.id ? '…' : '×' }}
               </button>
             </li>
           </ul>
@@ -266,33 +270,8 @@ async function toToday(): Promise<void> {
 </template>
 
 <style scoped>
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 1.15rem;
-  padding: clamp(16px, 1.8vw, 26px);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper-raised);
-}
-
-.head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-bottom: 0.95rem;
-  border-bottom: 1px solid var(--line);
-  flex-wrap: wrap;
-}
-
-h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(1.7rem, 2.2vw, 2.1rem);
-  font-weight: 400;
-  letter-spacing: -0.035em;
-  line-height: 1;
+.calendar {
+  align-self: start;
 }
 
 .nav {
@@ -305,9 +284,9 @@ h2 {
   width: 32px;
   height: 32px;
   font: inherit;
-  font-size: 1rem;
+  font-size: 1.4rem;
   line-height: 1;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-soft);
@@ -330,18 +309,17 @@ h2 {
 }
 
 .view {
-  min-width: 7.3rem;
-  color: var(--ink-soft);
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
+  min-width: 7rem;
+  font-size: 1rem;
+  font-weight: 600;
   text-align: center;
 }
 
 .today {
   margin-left: 0.25rem;
-  padding: 0.43rem 0.72rem;
+  padding: 4px 14px;
   font: inherit;
-  font-size: 0.66rem;
+  font-size: 0.875rem;
   font-weight: 600;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -362,8 +340,8 @@ h2 {
 
 .body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr) clamp(184px, 29%, 220px);
+  gap: 10px;
 }
 
 .body.busy {
@@ -378,15 +356,15 @@ h2 {
 .weekdays {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  margin-bottom: 0.35rem;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 
 .weekdays span {
-  padding: 0.35rem 0;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.59rem;
-  letter-spacing: 0.08em;
+  padding: 5px 0;
+  font-size: 0.8125rem;
   text-align: center;
 }
 
@@ -397,7 +375,7 @@ h2 {
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
   background: var(--line);
 }
 
@@ -405,9 +383,9 @@ h2 {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 0.08rem;
-  min-height: 70px;
-  padding: 0.42rem 0.48rem;
+  min-width: 0;
+  min-height: 54px;
+  padding: 4px clamp(3px, 0.45vw, 7px);
   font: inherit;
   text-align: left;
   border: 0;
@@ -426,10 +404,14 @@ h2 {
 
 .day.is-out {
   background: var(--paper);
-  opacity: 0.38;
+  color: var(--muted);
 }
 
-.day.is-weekend .num {
+.day.is-out .num {
+  color: var(--muted);
+}
+
+.day.is-weekend:not(.is-out) .num {
   color: #6a8793;
 }
 
@@ -468,7 +450,7 @@ h2 {
 .num {
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 0.78rem;
+  font-size: 0.875rem;
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.2;
@@ -476,9 +458,9 @@ h2 {
 }
 
 .mark {
-  padding: 0.08rem 0.22rem;
+  padding: 0 2px;
   border-radius: 2px;
-  font-size: 0.53rem;
+  font-size: 0.625rem;
   line-height: 1.25;
 }
 
@@ -494,59 +476,50 @@ h2 {
   color: var(--success);
 }
 
-.lunar {
+.lunar,
+.jieqi {
   max-width: 100%;
   overflow: hidden;
-  color: var(--muted);
-  font-size: 0.58rem;
-  line-height: 1.4;
+  color: var(--ink-soft);
+  font-size: 0.6875rem;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .lunar-first {
-  color: var(--ink-soft);
   font-weight: 600;
 }
 
 .jieqi {
   color: var(--warning);
-  font-size: 0.57rem;
-  line-height: 1.3;
 }
 
 .day-events {
   display: flex;
-  flex-direction: column;
-  gap: 0.08rem;
+  gap: 2px;
   width: 100%;
-  margin-top: 0.16rem;
+  color: var(--accent-deep);
+  font-size: 0.6875rem;
+  line-height: 1.25;
 }
 
 .day-event {
-  max-width: 100%;
-  padding-left: 0.24rem;
   overflow: hidden;
-  border-left: 1px solid var(--accent);
-  color: var(--accent-deep);
-  font-size: 0.55rem;
-  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.day-event.more {
-  border-left-color: var(--line-strong);
-  color: var(--muted);
+.more {
+  flex: none;
 }
 
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 0.8rem;
-  align-content: start;
-  padding: 1rem;
-  border: 1px solid var(--line);
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
   border-radius: var(--radius-sm);
   background: var(--paper);
 }
@@ -561,10 +534,9 @@ h2 {
 
 .selected-number {
   min-width: 1.5ch;
-  color: var(--accent);
   font-family: var(--font-display);
-  font-size: 2.65rem;
-  font-weight: 400;
+  font-size: 2rem;
+  font-weight: 600;
   letter-spacing: -0.06em;
   line-height: 0.78;
   text-align: center;
@@ -576,17 +548,14 @@ h2 {
 
 .selected-copy h3 {
   margin: 0;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.61rem;
-  font-weight: 400;
-  letter-spacing: 0.08em;
+  font-size: 0.9375rem;
+  font-weight: 600;
 }
 
 .detail-sub {
   margin: 0.2rem 0 0;
   color: var(--ink-soft);
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -595,7 +564,7 @@ h2 {
   margin: 0;
   padding: 0.08rem 0.35rem;
   border-radius: 2px;
-  font-size: 0.58rem;
+  font-size: 0.75rem;
 }
 
 .badge.holiday {
@@ -611,8 +580,7 @@ h2 {
 .events {
   display: flex;
   flex-direction: column;
-  gap: 0;
-  max-height: 190px;
+  max-height: 122px;
   margin: 0;
   padding: 0;
   overflow: auto;
@@ -624,15 +592,20 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
-  padding: 0.55rem 0;
-  border-bottom: 1px solid var(--line);
+  padding: 4px 0;
 }
 
-.events li:last-child {
-  border-bottom: 0;
+.events li::before {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 .event-main {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -640,33 +613,32 @@ h2 {
 
 .event-title {
   color: var(--ink);
-  font-size: 0.74rem;
+  font-size: 0.8125rem;
   line-height: 1.45;
   word-break: break-word;
 }
 
 .event-note {
-  color: var(--muted);
-  font-size: 0.63rem;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
   line-height: 1.5;
   word-break: break-word;
 }
 
 .del {
   flex: none;
-  padding: 0.12rem 0;
-  font: inherit;
-  font-size: 0.61rem;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 1.125rem;
   border: 0;
-  border-bottom: 1px solid transparent;
-  border-radius: 0;
   background: transparent;
-  color: var(--danger);
+  color: var(--ink-soft);
   cursor: pointer;
 }
 
 .del:hover {
-  border-bottom-color: var(--danger);
+  color: var(--danger);
 }
 
 .del:disabled {
@@ -683,9 +655,9 @@ h2 {
 
 .form input {
   width: 100%;
-  padding: 0.55rem 0.65rem;
+  padding: 6px 9px;
   font: inherit;
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--paper-raised);
@@ -702,13 +674,13 @@ h2 {
 }
 
 .form button {
-  padding: 0.58rem 0.7rem;
+  padding: 7px;
   font: inherit;
-  font-size: 0.69rem;
+  font-size: 0.8125rem;
   font-weight: 600;
-  border: 1px solid var(--ink);
+  border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
-  background: var(--ink);
+  background: var(--accent);
   color: var(--paper-raised);
   cursor: pointer;
   transition:
@@ -717,87 +689,75 @@ h2 {
 }
 
 .form button:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--accent-deep);
+  background: var(--accent-deep);
 }
 
 .form button:disabled {
-  opacity: 0.5;
+  opacity: 0.7;
   cursor: default;
 }
 
 .empty {
   margin: 0;
   color: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.8125rem;
 }
 
 .notice {
   margin: 0.55rem 0 0;
   color: var(--muted);
-  font-size: 0.63rem;
+  font-size: 0.75rem;
 }
 
 .state {
   margin: 0;
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: 0.8125rem;
 }
 
 .error {
   margin: 0;
   color: var(--danger);
-  font-size: 0.7rem;
+  font-size: 0.8125rem;
   line-height: 1.55;
 }
 
-@media (max-width: 980px) {
+@media (max-width: 767px) {
   .body {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .events {
+    max-height: 190px;
+  }
 }
 
-@media (max-width: 620px) {
-  .card {
-    padding: 14px;
-  }
-
-  .head {
-    align-items: flex-start;
-  }
-
+@media (max-width: 480px) {
   .nav {
     width: 100%;
+    gap: 2px;
   }
 
   .view {
     flex: 1;
   }
 
-  .today {
-    margin-left: auto;
-  }
-
   .day {
-    min-height: 58px;
-    padding: 0.3rem 0.34rem;
+    padding: 5px 2px;
   }
 
-  .day-events {
-    display: none;
+  .top {
+    gap: 0;
   }
 
   .num {
-    font-size: 0.7rem;
+    font-size: 0.8125rem;
   }
 
-  .lunar,
-  .jieqi {
-    font-size: 0.52rem;
-  }
-
-  .detail {
-    padding: 0.85rem;
+  .mark {
+    padding: 0;
+    border: 0;
   }
 }
 </style>

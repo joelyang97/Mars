@@ -118,7 +118,7 @@ function clockFormatter(timezone: string): Intl.DateTimeFormat {
 
 /**
  * 用 Intl 而不是自己加减 UTC 偏移：夏令时切换当天，固定偏移会算错一小时。
- * 返回格式按产品约定：YYYY-MM-DD HH-mm-ss。
+ * 返回格式按产品约定：YYYY-MM-DD HH:mm:ss。
  */
 export function readClock(at: Date, timezone: string): ClockReading | null {
   try {
@@ -136,12 +136,12 @@ export function readClock(at: Date, timezone: string): ClockReading | null {
       return null
     }
     const date = year + '-' + month + '-' + day
-    const time = [hour, minute, second].map(value => String(value).padStart(2, '0')).join('-')
+    const time = [hour, minute, second].map(value => String(value).padStart(2, '0')).join(':')
     return {
       date,
       time,
       display: date + ' ' + time,
-      timestamp: date + 'T' + time.replace(/-/g, ':'),
+      timestamp: date + 'T' + time,
       hour,
       minute,
       second,

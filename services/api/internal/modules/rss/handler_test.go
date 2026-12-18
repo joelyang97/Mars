@@ -57,3 +57,16 @@ func TestRequirePrincipalDoesNotTouchService(t *testing.T) {
 		t.Fatal("无认证主体时应返回 false")
 	}
 }
+
+func TestExplicitZeroItemLimitIsRejected(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/rss/items?limit=0", nil)
+	if _, err := queryLimit(req); !isValidation(err) {
+		t.Fatalf("显式 limit=0 应返回 validation_failed，实际 %v", err)
+	}
+}
+
+func TestRejectFeedURLWithUserInfo(t *testing.T) {
+	if _, err := normalizeFeedURL("https://user@example.test/feed"); !isValidation(err) {
+		t.Fatalf("URL 中的用户信息应被拒绝，实际 %v", err)
+	}
+}
