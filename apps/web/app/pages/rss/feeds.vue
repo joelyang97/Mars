@@ -108,7 +108,7 @@ async function refreshAllNow(): Promise<void> {
     <div class="mars-shell">
       <header class="topbar">
         <div class="identity">
-          <span class="brand">MARS</span>
+          <NuxtLink class="mars-brand" to="/" aria-label="MARS 主页">MARS</NuxtLink>
           <span class="topbar-rule" aria-hidden="true"></span>
         </div>
         <nav class="actions" aria-label="页面导航">
@@ -243,13 +243,6 @@ async function refreshAllNow(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 0.9rem;
-}
-
-.brand {
-  font-family: var(--font-brand);
-  font-size: 1.52rem;
-  letter-spacing: 0.2em;
-  line-height: 1;
 }
 
 .topbar-rule {
