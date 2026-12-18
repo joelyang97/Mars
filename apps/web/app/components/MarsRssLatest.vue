@@ -13,11 +13,9 @@ const now = useRelativeNow()
 </script>
 
 <template>
-  <section class="card">
-    <header class="head">
-      <div class="title-block">
-        <h2>最新订阅</h2>
-      </div>
+  <section class="dashboard-panel latest">
+    <header class="dashboard-heading">
+      <h2>最新订阅</h2>
       <NuxtLink class="more" to="/rss">全部 ↗</NuxtLink>
     </header>
 
@@ -33,7 +31,7 @@ const now = useRelativeNow()
     <ul v-else class="list">
       <li v-for="(item, index) in props.items" :key="item.id" class="row">
         <span class="row-index">{{ String(index + 1).padStart(2, '0') }}</span>
-        <div class="row-content">
+        <div class="row-content" :title="item.title">
           <a
             v-if="isSafeExternalLink(item.link)"
             class="title"
@@ -54,155 +52,123 @@ const now = useRelativeNow()
 </template>
 
 <style scoped>
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.95rem;
-  padding: clamp(16px, 1.8vw, 26px);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--paper-raised);
+.latest {
+  grid-column: 1 / -1;
 }
 
-.head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-bottom: 0.95rem;
-  border-bottom: 1px solid var(--line);
-}
-
-h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: clamp(1.5rem, 2vw, 1.85rem);
-  font-weight: 400;
-  letter-spacing: -0.03em;
-  line-height: 1;
-}
-
-.more {
-  padding-bottom: 0.08rem;
-  border-bottom: 1px solid transparent;
-  color: var(--muted);
-  font-size: 0.67rem;
+.more,
+.cta {
+  font-size: 0.875rem;
+  color: var(--accent-deep);
   text-decoration: none;
-  white-space: nowrap;
-  transition:
-    color 160ms ease,
-    border-color 160ms ease;
 }
 
-.more:hover {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
+.more:hover,
+.cta:hover,
+a.title:hover {
+  color: var(--accent-deep);
+  text-decoration: underline;
 }
 
 .list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+.row,
+.row-content,
+.meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
 .row {
-  display: grid;
-  grid-template-columns: 1.5rem minmax(0, 1fr);
-  gap: 0.55rem;
-  padding: 0.78rem 0;
+  gap: 14px;
+  padding: 8px 0;
   border-bottom: 1px solid var(--line);
 }
 
 .row:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
+  border-bottom: none;
 }
 
 .row-index {
-  padding-top: 0.1rem;
-  color: var(--accent);
+  color: var(--accent-deep);
   font-family: var(--font-mono);
-  font-size: 0.55rem;
-  letter-spacing: 0.04em;
+  font-size: 0.8125rem;
 }
 
 .row-content {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  min-width: 0;
+  flex: 1;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.title {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--ink);
-  font-size: 0.79rem;
-  line-height: 1.5;
-  text-decoration: none;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-a.title:hover {
-  color: var(--accent);
-}
-
-.meta {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  margin: 0;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.54rem;
-  letter-spacing: 0.02em;
-}
-
+.title,
 .feed {
   overflow: hidden;
-  color: var(--ink-soft);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dot {
-  color: var(--line-strong);
-}
-
-.state,
-.empty p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.7rem;
-}
-
-.empty {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.cta {
-  align-self: flex-start;
-  padding-bottom: 0.08rem;
-  border-bottom: 1px solid var(--accent);
-  color: var(--accent);
-  font-size: 0.68rem;
+.title {
+  max-width: 100%;
+  font-size: 0.9375rem;
   text-decoration: none;
 }
 
-.cta:hover {
-  color: var(--accent-deep);
+.meta {
+  flex: none;
+  max-width: 44%;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.state,
+.empty p,
+.error {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--ink-soft);
 }
 
 .error {
-  margin: 0;
   color: var(--danger);
-  font-size: 0.7rem;
-  line-height: 1.55;
+}
+
+@media (min-width: 768px) {
+  .list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(5, auto);
+    grid-auto-flow: column;
+    column-gap: 48px;
+  }
+
+  .row:nth-child(5) {
+    border-bottom: none;
+  }
+
+  .list:has(.row:nth-child(6)) {
+    background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat;
+  }
+}
+
+@media (max-width: 1099px) {
+  .row-content {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .meta {
+    max-width: 100%;
+  }
 }
 </style>

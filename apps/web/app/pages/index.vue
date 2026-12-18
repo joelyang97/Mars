@@ -25,7 +25,7 @@ async function signOut(): Promise<void> {
     <div class="mars-shell">
       <header class="topbar">
         <div class="identity">
-          <span class="brand">MARS</span>
+          <NuxtLink class="mars-brand" to="/" aria-label="MARS 主页">MARS</NuxtLink>
           <span class="topbar-rule" aria-hidden="true"></span>
         </div>
 
@@ -36,11 +36,8 @@ async function signOut(): Promise<void> {
         </nav>
 
         <div class="account">
-          <span class="account-state">
-            <span class="status-dot" aria-hidden="true"></span>
-            Signed in
-          </span>
-          <span class="email">{{ user?.email ?? '未登录' }}</span>
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="email" :title="user?.email">{{ user?.email ?? '未登录' }}</span>
           <button type="button" class="logout" @click="signOut">退出 ↗</button>
         </div>
       </header>
@@ -58,9 +55,8 @@ async function signOut(): Promise<void> {
           :delete-event="deleteEvent"
         />
 
-        <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
-
         <MarsWorldClock />
+        <MarsRssLatest :items="latestItems" :loading="latestLoading" :error="latestError" />
       </main>
     </div>
   </div>
@@ -69,155 +65,144 @@ async function signOut(): Promise<void> {
 <style scoped>
 .page {
   min-height: 100dvh;
-  padding: clamp(20px, 3.8vw, 52px) clamp(16px, 4vw, 56px) 36px;
+  padding: 16px clamp(16px, 3vw, 48px) 32px;
 }
 
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  padding-bottom: 1.1rem;
-  border-bottom: 1px solid var(--line);
-  flex-wrap: wrap;
-}
-
+.topbar,
 .identity,
 .topnav,
 .account {
   display: flex;
   align-items: center;
-  gap: 0.9rem;
 }
 
-.topnav {
-  gap: 1rem;
-  margin-left: auto;
+.topbar {
+  gap: 28px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
 }
 
-.topnav-link {
-  padding: 0.35rem 0;
-  border-bottom: 1px solid transparent;
-  color: var(--ink-soft);
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-decoration: none;
-  transition:
-    color 160ms ease,
-    border-color 160ms ease;
-}
-
-.topnav-link:hover {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
-}
-
-.brand {
-  font-family: var(--font-brand);
-  font-size: 1.52rem;
-  letter-spacing: 0.2em;
-  line-height: 1;
+.identity {
+  gap: 14px;
 }
 
 .topbar-rule {
-  width: 3.5rem;
+  width: 42px;
   height: 1px;
   background: var(--line-strong);
 }
 
-.account {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.7rem 1.1rem;
+.topnav {
+  margin-left: auto;
+  gap: 24px;
 }
 
-.account-state,
-.email {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.account-state {
+.topnav-link,
+.logout {
   display: inline-flex;
   align-items: center;
-  gap: 0.42rem;
+  min-height: 44px;
+  padding: 0 3px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: 1rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.topnav-link:hover,
+.logout:hover {
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+.account {
+  gap: 10px;
+  min-width: 0;
+  font-size: 0.875rem;
+}
+
+.account::before {
+  content: '';
+  height: 20px;
+  margin-right: 14px;
+  border-left: 1px solid var(--line-strong);
 }
 
 .status-dot {
-  width: 0.38rem;
-  height: 0.38rem;
+  flex: none;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--success);
-  box-shadow: 0 0 0 3px rgba(47, 118, 87, 0.12);
 }
 
 .email {
   max-width: 18rem;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-transform: none;
   white-space: nowrap;
 }
 
 .logout {
-  padding: 0.35rem 0;
-  border: 0;
-  border-bottom: 1px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 0.72rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.logout:hover {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
+  flex: none;
+  margin-left: 8px;
+  font-size: inherit;
 }
 
 .signout-error {
-  margin: 0.7rem 0 0;
   color: var(--danger);
-  font-size: 0.72rem;
 }
 
-/* 日历 : 订阅摘要 ≈ 7 : 3；minmax(0, …) 防止长标题把列撑破 */
 .board {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.75fr);
-  gap: clamp(14px, 1.6vw, 22px);
-  align-items: start;
-  padding-top: clamp(1.4rem, 3vw, 2.4rem);
+  grid-template-columns: minmax(0, 62fr) minmax(0, 38fr);
+  gap: 20px;
+  padding-top: 20px;
 }
 
-/* 窄屏放不下 3:1，退回单列，日历在上、订阅在下 */
-@media (max-width: 1100px) {
+@media (max-width: 1099px) {
   .board {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 767px) {
   .page {
-    padding-inline: 14px;
+    padding: 8px 10px 24px;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 12px;
+    padding-bottom: 0;
   }
 
   .topbar-rule,
-  .account-state {
+  .account::before {
     display: none;
+  }
+
+  .account {
+    flex: 1;
+    justify-content: flex-end;
+    gap: 6px;
   }
 
   .topnav {
     order: 3;
     width: 100%;
-    margin-left: 0;
-    padding-top: 0.4rem;
+    justify-content: space-around;
+    gap: 0;
     border-top: 1px solid var(--line);
   }
 
+  .board {
+    gap: 14px;
+    padding-top: 14px;
+  }
 }
 </style>
