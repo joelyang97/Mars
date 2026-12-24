@@ -29,6 +29,10 @@ func loadBudgetHistory(ctx context.Context, tx pgx.Tx, bookID string, budget Bud
 		return h, err
 	}
 	h.movements, err = budgetMovements(ctx, tx, bookID, budget.Month)
+	if err != nil {
+		return h, err
+	}
+	h.linkOverrides, err = budgetLinkOverrides(ctx, tx, bookID)
 	return h, err
 }
 

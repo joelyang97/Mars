@@ -52,14 +52,14 @@ const accountDelta = `SELECT sum(CASE
 	FROM ledger_transactions t WHERE t.book_id = a.book_id AND ` + accountTransactionMatch
 
 const accountColumns = `
-	a.id::text, a.name, a.preset, a.currency, to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
+	a.id::text, a.name, a.preset, a.currency, a.institution, to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
 	(a.opening_balance_minor + COALESCE((` + accountDelta + `), 0))::bigint,
 	(SELECT to_char(max(r.end_date), 'YYYY-MM-DD') FROM ledger_reconciliations r
 		WHERE r.book_id = a.book_id AND r.account_id = a.id AND r.scope = 'full')`
 
 func scanAccount(row pgx.Row) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Name, &a.Preset, &a.Currency, &a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor, &a.LastReconciledDate)
+	err := row.Scan(&a.ID, &a.Name, &a.Preset, &a.Currency, &a.Institution, &a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor, &a.LastReconciledDate)
 	a.Kind = accountKind(a.Preset)
 	if a.Kind == "credit" {
 		a.OpeningAmountMinor = -a.OpeningAmountMinor
@@ -125,15 +125,15 @@ func foreignDebtsOn(ctx context.Context, tx pgx.Tx, bookID, day string) (map[str
 }
 
 func insertAccount(ctx context.Context, tx pgx.Tx, bookID string, a Account, openingBalance int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO ledger_accounts (id, book_id, name, preset, opening_date, opening_balance_minor, currency)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::date, $6, $7)`,
-		a.ID, bookID, a.Name, a.Preset, a.OpeningDate, openingBalance, a.Currency)
+	_, err := tx.Exec(ctx, `INSERT INTO ledger_accounts (id, book_id, name, preset, opening_date, opening_balance_minor, currency, institution)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5::text::date, $6, $7, $8)`,
+		a.ID, bookID, a.Name, a.Preset, a.OpeningDate, openingBalance, a.Currency, a.Institution)
 	return err
 }
 
 func updateAccount(ctx context.Context, tx pgx.Tx, bookID string, a Account, openingBalance int64) error {
-	_, err := tx.Exec(ctx, `UPDATE ledger_accounts SET name = $3, opening_date = $4::text::date, opening_balance_minor = $5, archived = $6
-		WHERE book_id = $1::uuid AND id = $2::uuid`, bookID, a.ID, a.Name, a.OpeningDate, openingBalance, a.Archived)
+	_, err := tx.Exec(ctx, `UPDATE ledger_accounts SET name = $3, institution = $4, opening_date = $5::text::date, opening_balance_minor = $6, archived = $7
+		WHERE book_id = $1::uuid AND id = $2::uuid`, bookID, a.ID, a.Name, a.Institution, a.OpeningDate, openingBalance, a.Archived)
 	return err
 }
 
@@ -252,22 +252,27 @@ type transactionSums struct {
 	income, expense, refund int64
 }
 
+const transactionBusinessJoin = `
+	LEFT JOIN ledger_tx_business_links l ON l.book_id = t.book_id AND l.transaction_id = t.id
+	LEFT JOIN ledger_loan_repayments lr ON lr.book_id = t.book_id AND l.business_type = 'loan_repayment' AND lr.id = l.business_id`
+
 const transactionSumColumns = `
-	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'income'), 0)::bigint,
-	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'expense'), 0)::bigint,
-	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'refund'), 0)::bigint`
+	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'income' AND l.transaction_id IS NULL), 0)::bigint,
+	COALESCE(sum(CASE WHEN l.business_type = 'loan_repayment' THEN COALESCE(lr.interest_minor, 0) ELSE t.amount_minor END)
+		FILTER (WHERE t.kind = 'expense' AND (l.transaction_id IS NULL OR l.business_type = 'loan_repayment')), 0)::bigint,
+	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'refund' AND l.transaction_id IS NULL), 0)::bigint`
 
 func sumTransactions(ctx context.Context, tx pgx.Tx, bookID string, f TransactionFilter) (transactionSums, error) {
 	var s transactionSums
 	err := tx.QueryRow(ctx, `SELECT `+transactionSumColumns+`
-		FROM ledger_transactions t WHERE `+filterTransactions,
+		FROM ledger_transactions t `+transactionBusinessJoin+` WHERE `+filterTransactions,
 		bookID, f.Month+"-01", f.AccountID, f.CategoryID, f.Kind, f.Currency).Scan(&s.income, &s.expense, &s.refund)
 	return s, err
 }
 
 func reportMonthSums(ctx context.Context, tx pgx.Tx, bookID, firstMonth, lastMonth, currency string) (map[string]transactionSums, error) {
 	rows, err := tx.Query(ctx, `SELECT to_char(t.day, 'YYYY-MM'), `+transactionSumColumns+`
-		FROM ledger_transactions t
+		FROM ledger_transactions t `+transactionBusinessJoin+`
 		WHERE t.book_id = $1::uuid AND t.day >= $2::text::date AND t.day < ($3::text::date + interval '1 month')
 			AND t.currency = $4 AND t.kind <> 'transfer'
 		GROUP BY 1`, bookID, firstMonth+"-01", lastMonth+"-01", currency)
@@ -294,7 +299,8 @@ type expenseCategorySums struct {
 
 func reportCategorySums(ctx context.Context, tx pgx.Tx, bookID, month, currency string) ([]expenseCategorySums, error) {
 	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, `+transactionSumColumns+`
-		FROM ledger_transactions t JOIN ledger_categories c ON c.book_id = t.book_id AND c.id = `+transactionCategory+`
+		FROM ledger_transactions t `+transactionBusinessJoin+`
+		JOIN ledger_categories c ON c.book_id = t.book_id AND c.id = `+transactionCategory+`
 		WHERE `+filterTransactionMonth+` AND t.kind IN ('expense', 'refund') AND t.currency = $3
 		GROUP BY c.id, c.name`, bookID, month+"-01", currency)
 	if err != nil {

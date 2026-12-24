@@ -102,7 +102,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 		Handler: h,
 		StartBackground: func(ctx context.Context) func() {
 			var wg sync.WaitGroup
-			wg.Add(2)
+			wg.Add(3)
 			go func() {
 				defer wg.Done()
 				poller.Run(ctx)
@@ -110,6 +110,10 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 			go func() {
 				defer wg.Done()
 				runSessionCleanup(ctx, authSvc, log, sessionCleanupInterval)
+			}()
+			go func() {
+				defer wg.Done()
+				ledger.RunFXPoller(ctx, ledgerSvc, log, 12*time.Hour)
 			}()
 			return wg.Wait
 		},
