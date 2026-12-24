@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-25
+
+### Added
+
+- 记账新增个人资产管理模块 `/ledger/assets`（含资产概览、借贷与应收款、多币种汇率、投资账户、实物资产与财务健康页面，配套迁移 `0013_ledger_assets.sql`）。支持按报表日查看资产负债表、净资产变动与趋势、按账户类型/机构/币种分布，管理贷款本息还款与应收款收回，维护多币种汇率，记录投资估值或持仓及实物资产估值/折旧，并展示九项财务健康指标。
+
 ## [0.3.6] - 2026-12-18
 
 ### Added
