@@ -18,6 +18,7 @@ type Account struct {
 	Kind               string  `json:"kind"`
 	Preset             string  `json:"preset"`
 	Currency           string  `json:"currency"`
+	Institution        string  `json:"institution"`
 	OpeningDate        string  `json:"openingDate"`
 	OpeningAmountMinor int64   `json:"openingAmountMinor"`
 	BalanceMinor       int64   `json:"balanceMinor"`
@@ -29,6 +30,7 @@ type AccountInput struct {
 	Name               string                 `json:"name"`
 	Preset             string                 `json:"preset"`
 	Currency           string                 `json:"currency,omitempty"`
+	Institution        string                 `json:"institution,omitempty"`
 	OpeningDate        string                 `json:"openingDate"`
 	OpeningAmountMinor *int64                 `json:"openingAmountMinor"`
 	Borrowing          *AccountBorrowingInput `json:"borrowing,omitempty"`
@@ -42,6 +44,7 @@ type AccountBorrowingInput struct {
 
 type AccountPatch struct {
 	Name               *string `json:"name"`
+	Institution        *string `json:"institution"`
 	OpeningDate        *string `json:"openingDate"`
 	OpeningAmountMinor *int64  `json:"openingAmountMinor"`
 	Archived           *bool   `json:"archived"`

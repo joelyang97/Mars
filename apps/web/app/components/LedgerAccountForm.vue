@@ -12,6 +12,7 @@ const props = defineProps<{
 const emit = defineEmits<{ saved: [account: LedgerAccount]; cancel: []; busy: [value: boolean] }>()
 const api = useLedger()
 const name = ref(props.account?.name ?? '')
+const institution = ref(props.account?.institution ?? '')
 const preset = ref<LedgerPreset>(props.account?.preset ?? 'cash')
 const currency = ref<LedgerCurrency>(props.account?.currency ?? 'CNY')
 const accountCurrency = computed(() => preset.value === 'credit_card' ? currency.value : 'CNY')
@@ -55,6 +56,7 @@ async function save(): Promise<void> {
   }
   const input: Omit<LedgerAccountInput, 'preset'> = {
     name: name.value.trim() || ledgerPresets[preset.value].label,
+    institution: institution.value.trim(),
     openingDate: openingDate.value,
     openingAmountMinor: isFunded.value ? 0 : minor,
   }
@@ -97,6 +99,10 @@ async function save(): Promise<void> {
     <label class="ledger-field" :class="{ 'ledger-span': account }">
       账户名称
       <input v-model="name" type="text" :placeholder="ledgerPresets[preset].label" :disabled="busy">
+    </label>
+    <label class="ledger-field ledger-span">
+      所属机构（可选，留空归入「未指定」）
+      <input v-model="institution" type="text" placeholder="例如：招商银行、支付宝" :disabled="busy">
     </label>
     <fieldset v-if="!account && preset === 'credit_card'" class="funding-mode ledger-span" :disabled="busy">
       <legend>账户币种</legend>

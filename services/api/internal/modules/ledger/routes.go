@@ -25,4 +25,46 @@ func (h *Handler) Register(mux *http.ServeMux, requireUser func(http.Handler) ht
 	mux.Handle("POST /api/ledger/budget/movements", requireUser(ledgerUser(h.createBudgetMovement)))
 	mux.Handle("GET /api/ledger/budget/categories/{id}/activity", requireUser(ledgerUser(h.budgetActivity)))
 	mux.Handle("GET /api/ledger/reports", requireUser(ledgerUser(h.reports)))
+
+	// Personal Assets Management (P0 - P2)
+	mux.Handle("GET /api/ledger/assets/overview", requireUser(ledgerUser(h.assetOverview)))
+	mux.Handle("GET /api/ledger/assets/trend", requireUser(ledgerUser(h.assetTrend)))
+	mux.Handle("GET /api/ledger/assets/net-worth-change", requireUser(ledgerUser(h.netWorthChange)))
+	mux.Handle("GET /api/ledger/assets/health", requireUser(ledgerUser(h.financialHealth)))
+	mux.Handle("GET /api/ledger/assets/linkable-transactions", requireUser(ledgerUser(h.linkableTransactions)))
+
+	// P1 FX Rates
+	mux.Handle("GET /api/ledger/assets/fx", requireUser(ledgerUser(h.fxRates)))
+	mux.Handle("POST /api/ledger/assets/fx/refresh", requireUser(ledgerUser(h.refreshFXRates)))
+	mux.Handle("PUT /api/ledger/assets/fx/override", requireUser(ledgerUser(h.setFXRateOverride)))
+
+	// P1 Loans & Receivables
+	mux.Handle("GET /api/ledger/assets/debts", requireUser(ledgerUser(h.debtsAndReceivables)))
+	mux.Handle("POST /api/ledger/assets/loans", requireUser(ledgerUser(h.createLoan)))
+	mux.Handle("GET /api/ledger/assets/loans/{id}", requireUser(ledgerUser(h.loanDetail)))
+	mux.Handle("POST /api/ledger/assets/loans/{id}/repayments", requireUser(ledgerUser(h.recordLoanRepayment)))
+	mux.Handle("DELETE /api/ledger/assets/loans/{id}/repayments/{repaymentId}", requireUser(ledgerUser(h.deleteLoanRepayment)))
+	mux.Handle("POST /api/ledger/assets/loans/{id}/adjustments", requireUser(ledgerUser(h.adjustLoan)))
+	mux.Handle("POST /api/ledger/assets/receivables", requireUser(ledgerUser(h.createReceivable)))
+	mux.Handle("GET /api/ledger/assets/receivables/{id}", requireUser(ledgerUser(h.receivableDetail)))
+	mux.Handle("POST /api/ledger/assets/receivables/{id}/events", requireUser(ledgerUser(h.recordReceivableEvent)))
+
+	// P2 Investments
+	mux.Handle("GET /api/ledger/assets/investments", requireUser(ledgerUser(h.investments)))
+	mux.Handle("POST /api/ledger/assets/investments", requireUser(ledgerUser(h.createInvestmentAccount)))
+	mux.Handle("GET /api/ledger/assets/investments/{id}", requireUser(ledgerUser(h.investmentAccountDetail)))
+	mux.Handle("POST /api/ledger/assets/investments/{id}/valuations", requireUser(ledgerUser(h.addInvestmentValuation)))
+	mux.Handle("POST /api/ledger/assets/investments/{id}/transfers", requireUser(ledgerUser(h.addInvestmentTransfer)))
+	mux.Handle("POST /api/ledger/assets/investments/{id}/holdings", requireUser(ledgerUser(h.addInvestmentHolding)))
+	mux.Handle("POST /api/ledger/assets/holdings/{holdingId}/trades", requireUser(ledgerUser(h.addInvestmentTrade)))
+	mux.Handle("PUT /api/ledger/assets/holdings/{holdingId}/quote", requireUser(ledgerUser(h.setInvestmentQuote)))
+	mux.Handle("POST /api/ledger/assets/investments/refresh-quotes", requireUser(ledgerUser(h.refreshInvestmentQuotes)))
+
+	// P2 Physical Assets
+	mux.Handle("GET /api/ledger/assets/physical", requireUser(ledgerUser(h.physicalAssets)))
+	mux.Handle("POST /api/ledger/assets/physical", requireUser(ledgerUser(h.createPhysicalAsset)))
+	mux.Handle("GET /api/ledger/assets/physical/{id}", requireUser(ledgerUser(h.physicalAssetDetail)))
+	mux.Handle("POST /api/ledger/assets/physical/{id}/valuations", requireUser(ledgerUser(h.addPhysicalValuation)))
+	mux.Handle("POST /api/ledger/assets/physical/{id}/dispose", requireUser(ledgerUser(h.disposePhysicalAsset)))
+	mux.Handle("POST /api/ledger/assets/physical/{id}/undo-dispose", requireUser(ledgerUser(h.undoPhysicalDisposal)))
 }
