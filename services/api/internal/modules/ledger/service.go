@@ -242,9 +242,12 @@ func (s *Service) CreateAccount(ctx context.Context, userID string, in AccountIn
 		return Account{}, validation("只有信用卡账户可以选择外币")
 	}
 	a := Account{ID: uuid.NewString(), Name: strings.TrimSpace(in.Name), Preset: in.Preset, Currency: currency,
-		Kind: accountKind(in.Preset), OpeningDate: in.OpeningDate, OpeningAmountMinor: *in.OpeningAmountMinor}
+		Institution: strings.TrimSpace(in.Institution), Kind: accountKind(in.Preset), OpeningDate: in.OpeningDate, OpeningAmountMinor: *in.OpeningAmountMinor}
 	if err := validateNameLength(a.Name); err != nil {
 		return Account{}, err
+	}
+	if utf8.RuneCountInString(a.Institution) > 100 || strings.ContainsRune(a.Institution, '\x00') {
+		return Account{}, validation("机构名称无效或超过 100 个字符")
 	}
 	balance, err := openingBalance(a, s.book().Today)
 	if err != nil {
@@ -322,7 +325,7 @@ func (s *Service) UpdateAccount(ctx context.Context, userID, rawID string, in Ac
 	if err != nil {
 		return Account{}, err
 	}
-	if in.Name == nil && in.OpeningDate == nil && in.OpeningAmountMinor == nil && in.Archived == nil {
+	if in.Name == nil && in.Institution == nil && in.OpeningDate == nil && in.OpeningAmountMinor == nil && in.Archived == nil {
 		return Account{}, validation("请提供要修改的账户字段")
 	}
 	today := s.book().Today
@@ -339,6 +342,13 @@ func (s *Service) UpdateAccount(ctx context.Context, userID, rawID string, in Ac
 				}
 			}
 			a.Name = name
+		}
+		if in.Institution != nil {
+			inst := strings.TrimSpace(*in.Institution)
+			if utf8.RuneCountInString(inst) > 100 || strings.ContainsRune(inst, '\x00') {
+				return Account{}, validation("机构名称无效或超过 100 个字符")
+			}
+			a.Institution = inst
 		}
 		if in.OpeningDate != nil {
 			a.OpeningDate = *in.OpeningDate
@@ -731,6 +741,11 @@ func (s *Service) DeleteTransaction(ctx context.Context, userID, rawID string, e
 			return result, err
 		}
 		if err := checkVersion(t.Version, expected); err != nil {
+			return result, err
+		}
+		if _, err := findTxBusinessLink(ctx, tx, bookID, id); err == nil {
+			return result, conflict("ledger_business_link_conflict", "该流水已关联贷款、应收、投资或实物资产，请先在对应资产模块解除关联后再删除")
+		} else if !errors.Is(err, ErrNotFound) {
 			return result, err
 		}
 		if t.Kind == "expense" {

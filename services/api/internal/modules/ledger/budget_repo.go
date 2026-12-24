@@ -79,3 +79,45 @@ func insertBudgetMovement(ctx context.Context, tx pgx.Tx, bookID, id, operationI
 		RETURNING `+movementColumns, id, bookID, operationID, hash, in.Month, in.Kind, in.AmountMinor, in.FromCategoryID, in.ToCategoryID))
 	return m, err
 }
+
+func budgetLinkOverrides(ctx context.Context, tx pgx.Tx, bookID string) (map[string]budgetLinkOverride, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT l.transaction_id::text, l.business_type,
+			COALESCE(
+				lr.category_id::text,
+				rec_create.budget_category_id::text,
+				rec_ev_parent.budget_category_id::text,
+				''
+			)
+		FROM ledger_tx_business_links l
+		LEFT JOIN ledger_loan_repayments lr
+			ON lr.book_id = l.book_id AND l.business_type = 'loan_repayment' AND lr.id = l.business_id
+		LEFT JOIN ledger_receivables rec_create
+			ON rec_create.book_id = l.book_id AND l.business_type = 'receivable_create' AND rec_create.id = l.business_id
+		LEFT JOIN ledger_receivable_events rec_ev
+			ON rec_ev.book_id = l.book_id AND l.business_type = 'receivable_collect' AND rec_ev.id = l.business_id
+		LEFT JOIN ledger_receivables rec_ev_parent
+			ON rec_ev_parent.book_id = l.book_id AND rec_ev_parent.id = rec_ev.receivable_id
+		WHERE l.book_id = $1::uuid`, bookID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]budgetLinkOverride)
+	for rows.Next() {
+		var txID, bType, catID string
+		if err := rows.Scan(&txID, &bType, &catID); err != nil {
+			return nil, err
+		}
+		switch bType {
+		case "loan_repayment":
+			out[txID] = budgetLinkOverride{categoryID: catID, applyUsage: true}
+		case "receivable_create", "receivable_collect":
+			out[txID] = budgetLinkOverride{categoryID: catID, applyUsage: catID != ""}
+		default:
+			// investment transfers & physical purchase/disposal adjust unassigned funds only
+			out[txID] = budgetLinkOverride{categoryID: "", applyUsage: false}
+		}
+	}
+	return out, rows.Err()
+}

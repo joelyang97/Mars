@@ -84,11 +84,17 @@ func budgetMonth(book Book, month string) (Budget, error) {
 	return result, nil
 }
 
+type budgetLinkOverride struct {
+	categoryID string
+	applyUsage bool
+}
+
 type budgetHistory struct {
-	openings     []budgetOpening
-	categories   []Category
-	transactions []Transaction
-	movements    []BudgetMovement
+	openings      []budgetOpening
+	categories    []Category
+	transactions  []Transaction
+	movements     []BudgetMovement
+	linkOverrides map[string]budgetLinkOverride
 }
 
 type budgetOpening struct {
@@ -232,13 +238,21 @@ func (h budgetHistory) calculate(result Budget, activityCategoryID string) (Budg
 			if err != nil {
 				return Budget{}, nil, err
 			}
-			if used != 0 && (t.Kind == "expense" || t.Kind == "refund") {
-				row := rows[t.CategoryID]
+			applyUsage := t.Kind == "expense" || t.Kind == "refund"
+			catID := t.CategoryID
+			if ov, linked := h.linkOverrides[t.ID]; linked {
+				applyUsage = ov.applyUsage
+				if ov.categoryID != "" {
+					catID = ov.categoryID
+				}
+			}
+			if used != 0 && applyUsage && catID != "" {
+				row := rows[catID]
 				if err := addBudgetAmount(&row.NetUsedMinor, used); err != nil {
 					return Budget{}, nil, err
 				}
-				rows[t.CategoryID] = row
-				if month == result.Month && t.CategoryID == activityCategoryID {
+				rows[catID] = row
+				if month == result.Month && catID == activityCategoryID {
 					entries = append(entries, budgetActivityEntry{t, BudgetEntry{t.ID, t.Date, t.Kind, t.AmountMinor, used}})
 				}
 			}

@@ -31,6 +31,7 @@ export interface LedgerBook {
 export interface LedgerAccountInput {
   name: string
   preset: LedgerPreset
+  institution?: string
   openingDate: string
   openingAmountMinor: number
 }

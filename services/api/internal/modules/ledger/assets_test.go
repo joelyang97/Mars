@@ -1,0 +1,417 @@
+package ledger
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/joelabx/mars/services/api/internal/modules/auth"
+	"github.com/joelabx/mars/services/api/internal/testdb"
+)
+
+func TestClassifyAccountForBalanceSheet(t *testing.T) {
+	// Design doc P0 example:
+	// Bank 10,000, Wallet -200, Credit A +300 (deductible), Credit B -1,000
+	// => Assets = 10,300, Liabilities = 1,200, Net Worth = 9,100
+	snaps := []AccountSnapshot{
+		{Account: Account{ID: "1", Name: "银行卡", Kind: "bank", Currency: "CNY"}, BalanceMinor: 1000000},
+		{Account: Account{ID: "2", Name: "钱包", Kind: "wallet", Currency: "CNY"}, BalanceMinor: -20000},
+		{Account: Account{ID: "3", Name: "信用卡A", Kind: "credit", Currency: "CNY"}, BalanceMinor: 30000},
+		{Account: Account{ID: "4", Name: "信用卡B", Kind: "credit", Currency: "CNY"}, BalanceMinor: -100000},
+	}
+	var assets, liabilities int64
+	for _, s := range snaps {
+		item := ClassifyAccountForBalanceSheet(s, "2026-12-01")
+		if item.Side == "asset" {
+			assets += item.OriginalMinor
+		} else {
+			liabilities += item.OriginalMinor
+		}
+		if s.Account.ID == "3" && item.SubLabel != "可抵扣" {
+			t.Fatalf("expected credit positive to be marked 可抵扣, got %q", item.SubLabel)
+		}
+		if s.Account.ID == "2" && item.SubLabel != "普通账户负余额" {
+			t.Fatalf("expected normal negative to be marked 普通账户负余额, got %q", item.SubLabel)
+		}
+	}
+	if assets != 1030000 || liabilities != 120000 || assets-liabilities != 910000 {
+		t.Fatalf("unexpected totals: assets=%d liab=%d net=%d", assets, liabilities, assets-liabilities)
+	}
+}
+
+func TestFXStalenessRule7Days(t *testing.T) {
+	rates := []FXRate{
+		{Currency: "USD", RateDate: "2026-11-27", AutoRate: "7.20", AutoSource: "ecb"},
+	}
+	// Day 7 (2026-12-04): valid, staleDays = 7, expired = false
+	r7 := resolveFXForDate(rates, "2026-12-04")["USD"]
+	if r7.Missing || r7.Expired || r7.StaleDays != 7 || r7.EffectiveRate != "7.20" {
+		t.Fatalf("expected valid 7-day stale rate, got %+v", r7)
+	}
+	// Day 8 (2026-12-05): expired = true
+	r8 := resolveFXForDate(rates, "2026-12-05")["USD"]
+	if !r8.Expired || r8.StaleDays != 8 {
+		t.Fatalf("expected expired on day 8, got %+v", r8)
+	}
+	// Manual override takes priority over auto rate
+	ratesWithManual := []FXRate{
+		{Currency: "USD", RateDate: "2026-12-05", AutoRate: "7.20", AutoSource: "ecb", ManualRate: "7.25"},
+	}
+	rm := resolveFXForDate(ratesWithManual, "2026-12-05")["USD"]
+	if rm.EffectiveRate != "7.25" || rm.Source != "manual" || rm.Expired {
+		t.Fatalf("expected manual override 7.25, got %+v", rm)
+	}
+}
+
+func TestParseECBDailyXML(t *testing.T) {
+	xmlData := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01" xmlns="http://www.ecb.int/vocabulary/2002-08-01/eurofxref">
+  <Cube>
+    <Cube time="2026-12-01">
+      <Cube currency="USD" rate="1.0500"/>
+      <Cube currency="JPY" rate="160.00"/>
+      <Cube currency="HKD" rate="8.1600"/>
+      <Cube currency="CNY" rate="7.5600"/>
+    </Cube>
+  </Cube>
+</gesmes:Envelope>`)
+	parsed, err := ParseECBDailyXML(xmlData)
+	if err != nil {
+		t.Fatalf("ParseECBDailyXML error: %v", err)
+	}
+	if parsed.Date != "2026-12-01" {
+		t.Fatalf("unexpected date: %s", parsed.Date)
+	}
+	if parsed.Rates["EUR"] != "7.56" {
+		t.Fatalf("expected EUR=7.56, got %s", parsed.Rates["EUR"])
+	}
+	if parsed.Rates["USD"] != "7.2" {
+		t.Fatalf("expected USD=7.2, got %s", parsed.Rates["USD"])
+	}
+}
+
+func TestReplayHoldingTradesMovingAverageAndSplit(t *testing.T) {
+	// Design doc P2 example:
+	// Buy 100 @ 10 + fee 2 => cost 1002
+	// Buy 100 @ 12 + fee 2 => cost 2204 (avg 11.02)
+	// Sell 50 @ 13 - fee 1 => net 649, cost out 551, remaining 150 cost 1653, realized 98
+	trades := []InvestmentTrade{
+		{ID: "1", Kind: "buy", Date: "2026-01-01", Quantity: "100", Price: "10", AmountMinor: 100000, FeeMinor: 200},
+		{ID: "2", Kind: "buy", Date: "2026-02-01", Quantity: "100", Price: "12", AmountMinor: 120000, FeeMinor: 200},
+		{ID: "3", Kind: "sell", Date: "2026-03-01", Quantity: "50", Price: "13", AmountMinor: 65000, FeeMinor: 100},
+	}
+	pos, err := ReplayHoldingTrades(trades, "2026-12-31")
+	if err != nil {
+		t.Fatalf("ReplayHoldingTrades failed: %v", err)
+	}
+	if formatDecimalRat(pos.Quantity, 2) != "150" {
+		t.Fatalf("expected qty 150, got %s", formatDecimalRat(pos.Quantity, 2))
+	}
+	if pos.CostBasisMinor != 165300 {
+		t.Fatalf("expected remaining cost 165300, got %d", pos.CostBasisMinor)
+	}
+	if pos.RealizedPnLMinor != 9800 {
+		t.Fatalf("expected realized PnL 9800, got %d", pos.RealizedPnLMinor)
+	}
+
+	// Split 2-for-1: qty doubles to 300, total cost unchanged at 165300
+	trades = append(trades, InvestmentTrade{ID: "4", Kind: "split", Date: "2026-04-01", Quantity: "2"})
+	posSplit, err := ReplayHoldingTrades(trades, "2026-12-31")
+	if err != nil {
+		t.Fatalf("split failed: %v", err)
+	}
+	if formatDecimalRat(posSplit.Quantity, 2) != "300" || posSplit.CostBasisMinor != 165300 {
+		t.Fatalf("unexpected post-split: qty=%s cost=%d", formatDecimalRat(posSplit.Quantity, 2), posSplit.CostBasisMinor)
+	}
+
+	// Oversell should be rejected
+	oversell := append(trades, InvestmentTrade{ID: "5", Kind: "sell", Date: "2026-05-01", Quantity: "301", AmountMinor: 100000})
+	if _, err := ReplayHoldingTrades(oversell, "2026-12-31"); err == nil {
+		t.Fatalf("expected oversell error, got nil")
+	}
+}
+
+func TestPhysicalDepreciationAndDisposal(t *testing.T) {
+	// Design doc P2 car example:
+	// 120,000 -> residual 30,000 over 60 months => 1,500/month
+	// After 12 months: 102,000
+	car := PhysicalAsset{
+		ID:                 "car-1",
+		AcquiredDate:       "2026-01-01",
+		OwnershipRatioBps:  10000,
+		ValuationMode:      "depreciation",
+		InitialValueMinor:  12000000,
+		ResidualValueMinor: 3000000,
+		DepreciationMonths: 60,
+	}
+	full, owned, _, src, active := ComputePhysicalValue(car, nil, "2027-01-01")
+	if !active || src != "depreciation" || full != 10200000 || owned != 10200000 {
+		t.Fatalf("expected 10200000 after 12m, got full=%d owned=%d src=%s active=%v", full, owned, src, active)
+	}
+	// Disposed on 2026-07-01 => inactive on 2026-07-01 and later
+	disp := "2026-07-01"
+	car.DisposalDate = &disp
+	_, _, _, _, activeAfter := ComputePhysicalValue(car, nil, "2026-07-01")
+	if activeAfter {
+		t.Fatalf("expected disposed asset to be inactive on disposal date")
+	}
+}
+
+func TestLoanSchedulePrepayment(t *testing.T) {
+	// Design doc P1 example: 600,000 principal, 180 periods, 3% annual rate
+	// Monthly payment ~ 4,143.49
+	due := "2026-01-15"
+	loan := Loan{
+		ID:                    "loan-1",
+		Mode:                  "auto",
+		RepaymentMethod:       "equal_installment",
+		StartDate:             "2026-01-01",
+		InitialPrincipalMinor: 60000000,
+		AnnualRate:            "3",
+		TotalPeriods:          180,
+		NextDueDate:           &due,
+	}
+	sched := BuildLoanSchedule(loan, nil, nil)
+	if len(sched) != 180 {
+		t.Fatalf("expected 180 periods, got %d", len(sched))
+	}
+	// First payment should be ~414349 fen
+	if sched[0].TotalMinor < 414300 || sched[0].TotalMinor > 414400 {
+		t.Fatalf("expected monthly payment ~414349, got %d", sched[0].TotalMinor)
+	}
+
+	// Prepayment of 100,000 with shorten_term
+	reps := []LoanRepayment{
+		{ID: "p1", LoanID: "loan-1", Date: "2026-01-15", IsPrepayment: true, PrincipalMinor: 10000000, TotalMinor: 10000000},
+	}
+	adjs := []LoanAdjustment{
+		{ID: "a1", LoanID: "loan-1", EffectiveDate: "2026-01-15", Kind: "prepayment", Strategy: "shorten_term", PrepaymentMinor: 10000000},
+	}
+	shortSched := BuildLoanSchedule(loan, reps, adjs)
+	if len(shortSched) < 140 || len(shortSched) > 150 {
+		t.Fatalf("expected shortened term ~144 periods, got %d", len(shortSched))
+	}
+}
+
+func TestSameDayTradeOrderByCreatedAt(t *testing.T) {
+	// S04: Sell UUID "0000..." sorts before Buy UUID "ffff...", but CreatedAt puts Buy first.
+	t0 := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	trades := []InvestmentTrade{
+		{ID: "00000000-0000-0000-0000-000000000001", Kind: "sell", Date: "2026-12-01", Quantity: "50", AmountMinor: 55000, CreatedAt: t0.Add(time.Minute)},
+		{ID: "ffffffff-ffff-ffff-ffff-ffffffffffff", Kind: "buy", Date: "2026-12-01", Quantity: "100", AmountMinor: 100000, CreatedAt: t0},
+	}
+	pos, err := ReplayHoldingTrades(trades, "2026-12-01")
+	if err != nil {
+		t.Fatalf("expected same-day buy then sell to succeed, got %v", err)
+	}
+	if formatDecimalRat(pos.Quantity, 2) != "50" || pos.CostBasisMinor != 50000 || pos.RealizedPnLMinor != 5000 {
+		t.Fatalf("unexpected pos: qty=%s cost=%d realized=%d", formatDecimalRat(pos.Quantity, 2), pos.CostBasisMinor, pos.RealizedPnLMinor)
+	}
+}
+
+func TestComputeInvestmentTWR(t *testing.T) {
+	// F06 design doc example:
+	// Start 10,000 -> grows to 11,000 (+2,000 inflow at end of seg 1 => end value 13,000) -> grows to 14,300
+	// Two segments of +10% each => 1.10 * 1.10 - 1 = 21%
+	pct, ok := ComputeInvestmentTWR([]TWRSegment{
+		{StartValueMinor: 1000000, EndValueMinor: 1300000, NetFlowEndMinor: 200000},
+		{StartValueMinor: 1300000, EndValueMinor: 1430000, NetFlowEndMinor: 0},
+	})
+	if !ok || pct != 21.0 {
+		t.Fatalf("expected TWR 21.0%%, got %.2f%% (ok=%v)", pct, ok)
+	}
+}
+
+func TestAssetsReviewFixesIntegration(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := context.Background()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "assets_review_user", "Assets Review", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	user := struct{ ID string }{ID: userID}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	// 1. Setup bank account (100,000 CNY) and loan category
+	opening := int64(10000000)
+	bank, err := svc.CreateAccount(ctx, user.ID, AccountInput{
+		Name: "工资卡", Preset: "bank_card", Institution: "招商银行",
+		OpeningDate: "2026-10-01", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatalf("create bank: %v", err)
+	}
+	loanCat, err := svc.CreateCategory(ctx, user.ID, "房贷", "expense")
+	if err != nil {
+		t.Fatalf("create loan cat: %v", err)
+	}
+	incCat, err := svc.CreateCategory(ctx, user.ID, "奖金", "income")
+	if err != nil {
+		t.Fatalf("create inc cat: %v", err)
+	}
+
+	// 2. Imported 5,000 expense + 5,000 income
+	expTx, err := svc.CreateTransaction(ctx, user.ID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 500000,
+		AccountID: bank.ID, CategoryID: loanCat.ID, Note: "房贷扣款",
+	})
+	if err != nil {
+		t.Fatalf("create expense tx: %v", err)
+	}
+	incTx, err := svc.CreateTransaction(ctx, user.ID, uuid.NewString(), TransactionInput{
+		Kind: "income", Date: "2026-12-10", AmountMinor: 500000,
+		AccountID: bank.ID, CategoryID: incCat.ID, Note: "工资",
+	})
+	if err != nil {
+		t.Fatalf("create income tx: %v", err)
+	}
+
+	// Create Loan A and Loan B
+	due := "2026-12-10"
+	loanA, err := svc.CreateLoan(ctx, user.ID, LoanInput{
+		Name: "房贷A", Mode: "auto", RepaymentMethod: "equal_installment",
+		StartDate: "2026-11-01", InitialPrincipalMinor: 60000000, AnnualRate: "3.0",
+		TotalPeriods: 180, NextDueDate: &due, CategoryID: &loanCat.ID,
+	})
+	if err != nil {
+		t.Fatalf("create loan A: %v", err)
+	}
+	loanB, err := svc.CreateLoan(ctx, user.ID, LoanInput{
+		Name: "车贷B", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 10000000,
+	})
+	if err != nil {
+		t.Fatalf("create loan B: %v", err)
+	}
+
+	// S02: Linking an income tx to loan repayment must fail (direction mismatch)
+	if _, err := svc.RecordLoanRepayment(ctx, user.ID, loanA.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PeriodNo: 1, PrincipalMinor: 350000, InterestMinor: 150000,
+		AccountID: bank.ID, CategoryID: loanCat.ID, TransactionID: incTx.ID, TransactionVersion: incTx.Version,
+	}); err == nil {
+		t.Fatalf("S02 failed: expected direction mismatch error when linking income tx to loan repayment")
+	}
+
+	// F01 & S03: Link existing 5,000 expense to Loan A period 1 (3,500 principal + 1,500 interest)
+	detA, err := svc.RecordLoanRepayment(ctx, user.ID, loanA.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PeriodNo: 1, PrincipalMinor: 350000, InterestMinor: 150000,
+		AccountID: bank.ID, CategoryID: loanCat.ID, TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	})
+	if err != nil {
+		t.Fatalf("link repayment: %v", err)
+	}
+	if len(detA.Repayments) != 1 || detA.Loan.RemainingMinor != 59650000 {
+		t.Fatalf("unexpected loan A after repayment: %+v", detA.Loan)
+	}
+	// F07: Duplicate confirmation of period 1 must fail
+	if _, err := svc.RecordLoanRepayment(ctx, user.ID, loanA.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PeriodNo: 1, PrincipalMinor: 350000, InterestMinor: 150000,
+		AccountID: bank.ID, CategoryID: loanCat.ID,
+	}); err == nil {
+		t.Fatalf("F07 failed: expected duplicate period error")
+	}
+	// S01: Deleting Loan A's repayment via Loan B's ID must fail and preserve Loan A's repayment
+	if _, err := svc.DeleteLoanRepayment(ctx, user.ID, loanB.ID, detA.Repayments[0].ID); err == nil {
+		t.Fatalf("S01 failed: expected error when deleting Loan A repayment via Loan B ID")
+	}
+	// S03: Reports must count only 1,500 interest as expense, while Budget counts full 5,000!
+	rep, err := svc.Reports(ctx, user.ID, "2026-12", "CNY")
+	if err != nil {
+		t.Fatalf("reports: %v", err)
+	}
+	if rep.Summary.NetExpenseMinor != 150000 {
+		t.Fatalf("S03 failed: expected report net expense 150000 (interest only), got %d", rep.Summary.NetExpenseMinor)
+	}
+	bud, err := svc.Budget(ctx, user.ID, "2026-12")
+	if err != nil {
+		t.Fatalf("budget: %v", err)
+	}
+	if catRow, ok := bud.category(loanCat.ID); !ok || catRow.NetUsedMinor != 500000 {
+		t.Fatalf("expected loan category budget used 500000, got %+v (ok=%v)", catRow, ok)
+	}
+	// S06: Deleting a linked bank transaction directly must return conflict (not 500)
+	if err := svc.DeleteTransaction(ctx, user.ID, expTx.ID, expTx.Version); err == nil {
+		t.Fatalf("S06 failed: expected conflict when deleting linked transaction")
+	}
+
+	// F02 & S07: Receivable from expense category, partial collection restores same category, and historical date excludes future receivable
+	recCat, err := svc.CreateCategory(ctx, user.ID, "押金预算", "expense")
+	if err != nil {
+		t.Fatalf("create rec cat: %v", err)
+	}
+	rec, err := svc.CreateReceivable(ctx, user.ID, ReceivableInput{
+		Counterparty: "房东押金", Kind: "deposit", Currency: "CNY",
+		PrincipalMinor: 200000, StartDate: "2026-12-05", AccountID: bank.ID, BudgetCategoryID: recCat.ID,
+	})
+	if err != nil {
+		t.Fatalf("create receivable: %v", err)
+	}
+	// S07: Querying debts on 2026-11-30 must NOT include 2026-12-05 receivable
+	novDebts, err := svc.DebtsAndReceivables(ctx, user.ID, "2026-11-30")
+	if err != nil {
+		t.Fatalf("nov debts: %v", err)
+	}
+	if len(novDebts.Receivables) != 0 {
+		t.Fatalf("S07 failed: expected 0 receivables on 2026-11-30, got %d", len(novDebts.Receivables))
+	}
+	// Collect 1,800 and writeoff 200 -> budget category netUsed should be 2,000 - 1,800 = 200
+	if _, err := svc.RecordReceivableEvent(ctx, user.ID, rec.ID, ReceivableEventInput{
+		Kind: "collect", Date: "2026-12-15", AmountMinor: 180000, AccountID: bank.ID,
+	}); err != nil {
+		t.Fatalf("collect receivable: %v", err)
+	}
+	if _, err := svc.RecordReceivableEvent(ctx, user.ID, rec.ID, ReceivableEventInput{
+		Kind: "writeoff", Date: "2026-12-15", AmountMinor: 20000, LossCategoryID: recCat.ID,
+	}); err != nil {
+		t.Fatalf("writeoff receivable: %v", err)
+	}
+	budAfterRec, err := svc.Budget(ctx, user.ID, "2026-12")
+	if err != nil {
+		t.Fatalf("budget after rec: %v", err)
+	}
+	if catRow, ok := budAfterRec.category(recCat.ID); !ok || catRow.NetUsedMinor != 20000 {
+		t.Fatalf("F02 failed: expected rec category netUsed 20000 (2000 out - 1800 restored), got %+v", catRow)
+	}
+
+	// F05: Physical asset purchase with downPayment 50,000 on 200,000 car only deducts 50,000 from bank
+	accountsBefore, _ := svc.Accounts(ctx, user.ID, true)
+	var bankBalBefore int64
+	for _, a := range accountsBefore.Accounts {
+		if a.ID == bank.ID {
+			bankBalBefore = a.BalanceMinor
+		}
+	}
+	downPay := int64(5000000)
+	if _, err := svc.CreatePhysicalAsset(ctx, user.ID, PhysicalAssetInput{
+		Name: "家用车", Category: "vehicle", Currency: "CNY", AcquisitionMode: "purchase",
+		AcquiredDate: "2026-12-18", OwnershipRatioBps: 10000, ValuationMode: "manual",
+		InitialValueMinor: 20000000, DownPaymentMinor: &downPay, PurchaseAccountID: bank.ID,
+	}); err != nil {
+		t.Fatalf("create car: %v", err)
+	}
+	accountsAfter, _ := svc.Accounts(ctx, user.ID, true)
+	var bankBalAfter int64
+	for _, a := range accountsAfter.Accounts {
+		if a.ID == bank.ID {
+			bankBalAfter = a.BalanceMinor
+		}
+	}
+	if bankBalBefore-bankBalAfter != downPay {
+		t.Fatalf("F05 failed: expected bank deducted by %d (down payment), got %d", downPay, bankBalBefore-bankBalAfter)
+	}
+
+	// S05: Cross-currency holding inside CNY investment account must be rejected
+	invAcc, err := svc.CreateInvestmentAccount(ctx, user.ID, InvestmentAccountInput{
+		Name: "A股账户", Mode: "detailed", Currency: "CNY", OpeningDate: "2026-12-01",
+	})
+	if err != nil {
+		t.Fatalf("create inv acc: %v", err)
+	}
+	if _, err := svc.AddInvestmentHolding(ctx, user.ID, invAcc.ID, InvestmentHoldingInput{
+		AssetClass: "us_stock", Symbol: "AAPL", Name: "Apple", Currency: "USD", Unit: "股",
+	}); err == nil {
+		t.Fatalf("S05 failed: expected error when adding USD holding to CNY investment account")
+	}
+}
