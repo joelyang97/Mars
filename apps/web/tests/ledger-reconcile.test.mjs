@@ -14,6 +14,7 @@ import {
   accountSignedDelta,
   detectCrossAccountTransferPairs,
   reconcileAccountStatement,
+  reconciliationFitsRequest,
 } from '../app/utils/ledger-reconcile.ts'
 
 test('自动识别表头渠道并合并多月重叠银行账单去重', async () => {
@@ -179,4 +180,35 @@ test('外币信用卡还款双侧动账口径与跨账户联动转账检测', ()
   assert.equal(pairs[0].fromAccountId, 'bank')
   assert.equal(pairs[0].toAccountId, 'huabei')
   assert.equal(pairs[0].amountMinor, 120000)
+})
+
+test('账单来源相同时仍核对流水的当前金额', () => {
+  const bill = { key: 'ref', digest: 'same', date: '2026-12-01', amountMinor: 10000, kind: 'expense', direction: 'out', currency: 'CNY' }
+  const tx = {
+    id: 'tx', date: bill.date, amountMinor: 20000, kind: 'expense', accountId: 'bank',
+    currency: 'CNY', importReferences: { ref: 'same' }, inRange: true,
+  }
+  const diff = reconcileAccountStatement([bill], { account: { id: 'bank' }, transactions: [tx] }, 'full')
+  assert.equal(diff.matched.length, 0)
+  assert.equal(diff.discrepancies[0]?.reason, 'reference_changed')
+})
+
+test('渠道对账的完整提交包含已匹配编号和确认字段', () => {
+  const reconcileIds = Array.from({ length: 1700 }, (_, i) =>
+    '00000000-0000-4000-a000-' + i.toString(16).padStart(12, '0'))
+  assert.equal(reconciliationFitsRequest({ rows: [], deletes: [], reconcileIds }), false)
+  assert.equal(reconciliationFitsRequest({ rows: [], deletes: [], reconcileIds: reconcileIds.slice(0, 500) }), true)
+})
+
+test('同分候选保留快照中的先后顺序', () => {
+  const bill = { key: 'bill', row: 1, date: '2026-12-02', amountMinor: 1000, kind: 'expense', direction: 'out' }
+  const transaction = { accountId: 'a', inRange: true, kind: 'expense', amountMinor: 1000 }
+  const snapshot = {
+    account: { id: 'a' },
+    transactions: [
+      { ...transaction, id: 'later', date: '2026-12-03' },
+      { ...transaction, id: 'earlier', date: '2026-12-01' },
+    ],
+  }
+  assert.equal(reconcileAccountStatement([bill], snapshot, 'partial').matchedUnlinked[0]?.system.id, 'later')
 })

@@ -176,13 +176,9 @@ func reviewStatementRow(
 ) (p ImportRowPreview, change *statementChange, err error) {
 	p.Key = row.Key
 	p.Status = "blocked"
-	old, digest, err := findImportReference(ctx, tx, bookID, row.Key)
+	old, _, err := findImportReference(ctx, tx, bookID, row.Key)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return p, nil, err
-	}
-	if old.ID != "" && digest == row.Digest {
-		p.Status, p.Existing = "duplicate", &old
-		return p, nil, nil
 	}
 	if old.ID != "" && old.Kind != row.Input.Kind {
 		p.Existing, p.Issue = &old, "kind_changed"
@@ -267,7 +263,7 @@ func reviewStatementRow(
 		if id == "" {
 			continue
 		}
-		a, err := findAccount(ctx, tx, bookID, id)
+		a, err := findAccountMetadata(ctx, tx, bookID, id)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				p.Issue = "invalid_fields"
@@ -510,18 +506,23 @@ func applyStatementChanges(ctx context.Context, tx pgx.Tx, bookID string, book B
 			recordTouched(change.old)
 		}
 	}
-	if result.Deleted > 0 {
-		if err := validateBalances(ctx, tx, bookID); err != nil {
-			return result, err
-		}
+	if result.Deleted == 0 && len(written) == 0 {
+		return result, nil
 	}
+	if err := validateBalances(ctx, tx, bookID); err != nil {
+		return result, err
+	}
+	type monthCurrency struct{ month, currency string }
+	checked := make(map[monthCurrency]bool)
 	for _, entry := range written {
-		if err := validateTransactionAmounts(ctx, tx, bookID, entry); err != nil {
+		key := monthCurrency{entry.Date[:7], entry.Currency}
+		if entry.Kind == "transfer" || checked[key] {
+			continue
+		}
+		if err := validateMonthAmounts(ctx, tx, bookID, key.month, key.currency); err != nil {
 			return result, err
 		}
+		checked[key] = true
 	}
-	if result.Deleted > 0 || len(written) > 0 {
-		return result, validateBudget(ctx, tx, bookID, book)
-	}
-	return result, nil
+	return result, validateBudget(ctx, tx, bookID, book)
 }

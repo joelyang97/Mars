@@ -7,71 +7,168 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// --- Historical Account Snapshots ---
+type assetRows[T any] struct {
+	sql  string
+	args []any
+	scan pgx.RowToFunc[T]
+}
 
-func accountSnapshotsOn(ctx context.Context, tx pgx.Tx, bookID, asOfDate string) ([]AccountSnapshot, error) {
-	rows, err := tx.Query(ctx, `SELECT
-		a.id::text, a.name, a.preset, a.currency, a.institution,
-		to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
-		(a.opening_balance_minor + COALESCE((`+accountDelta+` AND t.day <= $2::text::date), 0))::bigint
-		FROM ledger_accounts a
-		WHERE a.book_id = $1::uuid AND a.opening_date <= $2::text::date
-		ORDER BY a.created_at, a.id`, bookID, asOfDate)
+func (q assetRows[T]) read(ctx context.Context, tx pgx.Tx) ([]T, error) {
+	rows, err := tx.Query(ctx, q.sql, q.args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]AccountSnapshot, 0)
-	for rows.Next() {
-		var a Account
-		var bal int64
-		if err := rows.Scan(&a.ID, &a.Name, &a.Preset, &a.Currency, &a.Institution,
-			&a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &bal); err != nil {
-			return nil, err
-		}
-		a.Kind = accountKind(a.Preset)
-		if a.Kind == "credit" {
-			a.OpeningAmountMinor = -a.OpeningAmountMinor
-		}
-		a.BalanceMinor = bal
-		out = append(out, AccountSnapshot{Account: a, BalanceMinor: bal})
-	}
-	return out, rows.Err()
+	return pgx.CollectRows(rows, q.scan)
 }
 
-func earliestAccountOpeningDate(ctx context.Context, tx pgx.Tx, bookID string) (string, bool, error) {
-	var date *string
-	err := tx.QueryRow(ctx, `SELECT to_char(min(opening_date), 'YYYY-MM-DD') FROM ledger_accounts WHERE book_id = $1::uuid`, bookID).Scan(&date)
-	if err != nil {
-		return "", false, err
+func (q assetRows[T]) queue(batch *pgx.Batch, result *[]T) {
+	batch.Queue(q.sql, q.args...).Query(func(rows pgx.Rows) error {
+		var err error
+		*result, err = pgx.CollectRows(rows, q.scan)
+		return err
+	})
+}
+
+type bookAssetData struct {
+	fxRates             []FXRate
+	loans               []Loan
+	loanRepayments      []LoanRepayment
+	loanAdjustments     []LoanAdjustment
+	receivables         []Receivable
+	receivableEvents    []ReceivableEvent
+	invAccounts         []InvestmentAccount
+	invValuations       []InvestmentValuation
+	invTransfers        []InvestmentTransfer
+	invHoldings         []InvestmentHolding
+	invTrades           []InvestmentTrade
+	invQuotes           []investmentQuoteRow
+	physicalAssets      []PhysicalAsset
+	physicalVals        []PhysicalValuation
+	earliestOpeningDate string
+	accountSnapshots    map[string][]AccountSnapshot
+	investmentHistory   investmentHistory
+}
+
+// Load independent reads in one batch on the caller's transaction snapshot.
+func loadBookAssetData(ctx context.Context, tx pgx.Tx, bookID string, dates ...string) (bookAssetData, error) {
+	var data bookAssetData
+	var batch pgx.Batch
+	fxRatesQuery(bookID).queue(&batch, &data.fxRates)
+	loansQuery(bookID).queue(&batch, &data.loans)
+	loanRepaymentsQuery(bookID, "").queue(&batch, &data.loanRepayments)
+	loanAdjustmentsQuery(bookID).queue(&batch, &data.loanAdjustments)
+	receivablesQuery(bookID).queue(&batch, &data.receivables)
+	receivableEventsQuery(bookID, "").queue(&batch, &data.receivableEvents)
+	data.queueInvestments(&batch, bookID)
+	data.queuePhysicalAssets(&batch, bookID)
+	if len(dates) > 0 {
+		data.accountSnapshots = make(map[string][]AccountSnapshot, len(dates))
+		queueAccountSnapshots(&batch, bookID, dates, &data)
 	}
-	if date == nil {
-		return "", false, nil
+	err := tx.SendBatch(ctx, &batch).Close()
+	if err == nil {
+		data.indexInvestments()
 	}
-	return *date, true, nil
+	return data, err
+}
+
+func (data *bookAssetData) queueInvestments(batch *pgx.Batch, bookID string) {
+	investmentAccountsQuery(bookID).queue(batch, &data.invAccounts)
+	investmentValuationsQuery(bookID, "").queue(batch, &data.invValuations)
+	investmentTransfersQuery(bookID, "").queue(batch, &data.invTransfers)
+	investmentHoldingsQuery(bookID, "").queue(batch, &data.invHoldings)
+	investmentTradesQuery(bookID, "", "").queue(batch, &data.invTrades)
+	investmentQuotesQuery(bookID, "").queue(batch, &data.invQuotes)
+}
+
+func (data *bookAssetData) queuePhysicalAssets(batch *pgx.Batch, bookID string) {
+	physicalAssetsQuery(bookID).queue(batch, &data.physicalAssets)
+	physicalValuationsQuery(bookID, "").queue(batch, &data.physicalVals)
+}
+
+func (data *bookAssetData) indexInvestments() {
+	data.investmentHistory = indexInvestmentHistory(data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+}
+
+func queueAccountSnapshots(batch *pgx.Batch, bookID string, dates []string, data *bookAssetData) {
+	batch.Queue(`SELECT COALESCE(to_char(min(opening_date), 'YYYY-MM-DD'), '')
+		FROM ledger_accounts WHERE book_id = $1::uuid`, bookID).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&data.earliestOpeningDate)
+	})
+	// A comparison date can fall before year 1, before any supported account opening date.
+	batch.Queue(`WITH requested_dates AS (
+			SELECT DISTINCT day::date AS day FROM unnest($2::text[]) AS dates(day)
+			WHERE day >= '0001-01-01'
+		), bounds AS (
+			SELECT min(day) AS first, max(day) AS last FROM requested_dates
+		), deltas AS (
+			SELECT GREATEST(t.day, b.first) AS day, p.account_id, sum(p.amount) AS delta
+			FROM ledger_transactions t
+			CROSS JOIN bounds b
+			CROSS JOIN LATERAL (VALUES
+				(t.account_id, CASE WHEN t.kind = 'expense' THEN -t.amount_minor ELSE t.amount_minor END),
+				(t.from_account_id, -COALESCE(NULLIF(t.debit_amount_minor, 0), t.amount_minor)),
+				(t.to_account_id, t.amount_minor)
+			) p(account_id, amount)
+			WHERE t.book_id = $1::uuid AND t.day <= b.last AND p.account_id IS NOT NULL
+			GROUP BY 1, 2
+		), timeline AS (
+			SELECT day, account_id, delta, false AS snapshot FROM deltas
+			UNION ALL
+			SELECT d.day, a.id, 0, true
+			FROM requested_dates d JOIN ledger_accounts a ON a.book_id = $1::uuid AND a.opening_date <= d.day
+		), balances AS (
+			SELECT day, account_id, snapshot, sum(delta) OVER (
+				PARTITION BY account_id ORDER BY day, snapshot ROWS UNBOUNDED PRECEDING
+			) AS delta
+			FROM timeline
+		)
+		SELECT to_char(b.day, 'YYYY-MM-DD'), a.id::text, a.name, a.preset, a.currency, a.institution,
+			to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
+			(a.opening_balance_minor + b.delta)::bigint
+		FROM balances b
+		JOIN ledger_accounts a ON a.book_id = $1::uuid AND a.id = b.account_id
+		WHERE b.snapshot
+		ORDER BY b.day, a.created_at, a.id`, bookID, dates).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var day string
+			var a Account
+			if err := rows.Scan(&day, &a.ID, &a.Name, &a.Preset, &a.Currency, &a.Institution,
+				&a.OpeningDate, &a.OpeningAmountMinor, &a.Archived, &a.BalanceMinor); err != nil {
+				return err
+			}
+			a.Kind = accountKind(a.Preset)
+			if a.Kind == "credit" {
+				a.OpeningAmountMinor = -a.OpeningAmountMinor
+			}
+			data.accountSnapshots[day] = append(data.accountSnapshots[day], AccountSnapshot{Account: a, BalanceMinor: a.BalanceMinor})
+		}
+		return rows.Err()
+	})
 }
 
 // --- FX Rates ---
 
 func listFXRates(ctx context.Context, tx pgx.Tx, bookID string) ([]FXRate, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, currency, to_char(rate_date, 'YYYY-MM-DD'),
-		auto_rate, auto_source, manual_rate, updated_at
-		FROM ledger_fx_rates WHERE book_id = $1::uuid
-		ORDER BY rate_date DESC, currency ASC`, bookID)
-	if err != nil {
-		return nil, err
+	return fxRatesQuery(bookID).read(ctx, tx)
+}
+
+func fxRatesQuery(bookID string) assetRows[FXRate] {
+	return assetRows[FXRate]{
+		sql: `SELECT id::text, currency, to_char(rate_date, 'YYYY-MM-DD'),
+			auto_rate, auto_source, manual_rate, updated_at
+			FROM ledger_fx_rates WHERE book_id = $1::uuid
+			ORDER BY rate_date DESC, currency ASC`,
+		args: []any{bookID},
+		scan: func(row pgx.CollectableRow) (FXRate, error) {
+			var r FXRate
+			if err := row.Scan(&r.ID, &r.Currency, &r.RateDate, &r.AutoRate, &r.AutoSource, &r.ManualRate, &r.UpdatedAt); err != nil {
+				return r, err
+			}
+			r.Effective, r.Source = effectiveFXRate(r)
+			return r, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]FXRate, 0)
-	for rows.Next() {
-		var r FXRate
-		if err := rows.Scan(&r.ID, &r.Currency, &r.RateDate, &r.AutoRate, &r.AutoSource, &r.ManualRate, &r.UpdatedAt); err != nil {
-			return nil, err
-		}
-		r.Effective, r.Source = effectiveFXRate(r)
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 func upsertAutoFXRate(ctx context.Context, tx pgx.Tx, bookID, id, currency, rateDate, autoRate, source string) error {
@@ -168,25 +265,26 @@ func hasRefundsForTransaction(ctx context.Context, tx pgx.Tx, bookID, txID strin
 // --- Loans ---
 
 func listLoans(ctx context.Context, tx pgx.Tx, bookID string) ([]Loan, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, name, institution, currency, mode, repayment_method,
-		to_char(start_date, 'YYYY-MM-DD'), initial_principal_minor, annual_rate, total_periods,
-		to_char(next_due_date, 'YYYY-MM-DD'), category_id::text, archived
-		FROM ledger_loans WHERE book_id = $1::uuid ORDER BY created_at, id`, bookID)
-	if err != nil {
-		return nil, err
+	return loansQuery(bookID).read(ctx, tx)
+}
+
+func loansQuery(bookID string) assetRows[Loan] {
+	return assetRows[Loan]{
+		sql: `SELECT id::text, name, institution, currency, mode, repayment_method,
+			to_char(start_date, 'YYYY-MM-DD'), initial_principal_minor, annual_rate, total_periods,
+			to_char(next_due_date, 'YYYY-MM-DD'), category_id::text, archived
+			FROM ledger_loans WHERE book_id = $1::uuid ORDER BY created_at, id`,
+		args: []any{bookID},
+		scan: func(row pgx.CollectableRow) (Loan, error) {
+			var l Loan
+			if err := row.Scan(&l.ID, &l.Name, &l.Institution, &l.Currency, &l.Mode, &l.RepaymentMethod,
+				&l.StartDate, &l.InitialPrincipalMinor, &l.AnnualRate, &l.TotalPeriods,
+				&l.NextDueDate, &l.CategoryID, &l.Archived); err != nil {
+				return l, err
+			}
+			return l, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]Loan, 0)
-	for rows.Next() {
-		var l Loan
-		if err := rows.Scan(&l.ID, &l.Name, &l.Institution, &l.Currency, &l.Mode, &l.RepaymentMethod,
-			&l.StartDate, &l.InitialPrincipalMinor, &l.AnnualRate, &l.TotalPeriods,
-			&l.NextDueDate, &l.CategoryID, &l.Archived); err != nil {
-			return nil, err
-		}
-		out = append(out, l)
-	}
-	return out, rows.Err()
 }
 
 func findLoan(ctx context.Context, tx pgx.Tx, bookID, id string) (Loan, error) {
@@ -212,6 +310,10 @@ func insertLoan(ctx context.Context, tx pgx.Tx, bookID string, l Loan) error {
 }
 
 func listLoanRepayments(ctx context.Context, tx pgx.Tx, bookID, loanID string) ([]LoanRepayment, error) {
+	return loanRepaymentsQuery(bookID, loanID).read(ctx, tx)
+}
+
+func loanRepaymentsQuery(bookID, loanID string) assetRows[LoanRepayment] {
 	q := `SELECT r.id::text, r.loan_id::text, to_char(r.day, 'YYYY-MM-DD'), r.period_no, r.is_prepayment,
 		r.principal_minor, r.interest_minor, r.total_minor, r.account_id::text, r.category_id::text,
 		r.transaction_id::text, r.note,
@@ -225,22 +327,19 @@ func listLoanRepayments(ctx context.Context, tx pgx.Tx, bookID, loanID string) (
 		args = append(args, loanID)
 	}
 	q += ` ORDER BY r.day ASC, r.created_at ASC, r.id ASC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[LoanRepayment]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (LoanRepayment, error) {
+			var r LoanRepayment
+			if err := row.Scan(&r.ID, &r.LoanID, &r.Date, &r.PeriodNo, &r.IsPrepayment,
+				&r.PrincipalMinor, &r.InterestMinor, &r.TotalMinor, &r.AccountID, &r.CategoryID,
+				&r.TransactionID, &r.Note, &r.NeedsReview); err != nil {
+				return r, err
+			}
+			return r, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]LoanRepayment, 0)
-	for rows.Next() {
-		var r LoanRepayment
-		if err := rows.Scan(&r.ID, &r.LoanID, &r.Date, &r.PeriodNo, &r.IsPrepayment,
-			&r.PrincipalMinor, &r.InterestMinor, &r.TotalMinor, &r.AccountID, &r.CategoryID,
-			&r.TransactionID, &r.Note, &r.NeedsReview); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 func insertLoanRepayment(ctx context.Context, tx pgx.Tx, bookID string, r LoanRepayment) error {
@@ -265,25 +364,22 @@ func deleteLoanRepayment(ctx context.Context, tx pgx.Tx, bookID, loanID, repayme
 	return nil
 }
 
-func listAllLoanAdjustments(ctx context.Context, tx pgx.Tx, bookID string) ([]LoanAdjustment, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, loan_id::text, to_char(effective_date, 'YYYY-MM-DD'),
-		kind, strategy, new_annual_rate, new_remaining_periods, prepayment_minor, note
-		FROM ledger_loan_adjustments WHERE book_id = $1::uuid
-		ORDER BY effective_date ASC, created_at ASC`, bookID)
-	if err != nil {
-		return nil, err
+func loanAdjustmentsQuery(bookID string) assetRows[LoanAdjustment] {
+	return assetRows[LoanAdjustment]{
+		sql: `SELECT id::text, loan_id::text, to_char(effective_date, 'YYYY-MM-DD'),
+			kind, strategy, new_annual_rate, new_remaining_periods, prepayment_minor, note
+			FROM ledger_loan_adjustments WHERE book_id = $1::uuid
+			ORDER BY effective_date ASC, created_at ASC`,
+		args: []any{bookID},
+		scan: func(row pgx.CollectableRow) (LoanAdjustment, error) {
+			var a LoanAdjustment
+			if err := row.Scan(&a.ID, &a.LoanID, &a.EffectiveDate, &a.Kind, &a.Strategy,
+				&a.NewAnnualRate, &a.NewRemainingPeriods, &a.PrepaymentMinor, &a.Note); err != nil {
+				return a, err
+			}
+			return a, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]LoanAdjustment, 0)
-	for rows.Next() {
-		var a LoanAdjustment
-		if err := rows.Scan(&a.ID, &a.LoanID, &a.EffectiveDate, &a.Kind, &a.Strategy,
-			&a.NewAnnualRate, &a.NewRemainingPeriods, &a.PrepaymentMinor, &a.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
 }
 
 func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID, kind, accountID, currency string) ([]LinkableTransaction, error) {
@@ -372,24 +468,25 @@ func insertLoanAdjustment(ctx context.Context, tx pgx.Tx, bookID string, a LoanA
 // --- Receivables ---
 
 func listReceivables(ctx context.Context, tx pgx.Tx, bookID string) ([]Receivable, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, counterparty, kind, currency, principal_minor,
-		to_char(start_date, 'YYYY-MM-DD'), to_char(due_date, 'YYYY-MM-DD'), is_opening,
-		account_id::text, budget_category_id::text, transaction_id::text, note
-		FROM ledger_receivables WHERE book_id = $1::uuid ORDER BY start_date DESC, created_at DESC`, bookID)
-	if err != nil {
-		return nil, err
+	return receivablesQuery(bookID).read(ctx, tx)
+}
+
+func receivablesQuery(bookID string) assetRows[Receivable] {
+	return assetRows[Receivable]{
+		sql: `SELECT id::text, counterparty, kind, currency, principal_minor,
+			to_char(start_date, 'YYYY-MM-DD'), to_char(due_date, 'YYYY-MM-DD'), is_opening,
+			account_id::text, budget_category_id::text, transaction_id::text, note
+			FROM ledger_receivables WHERE book_id = $1::uuid ORDER BY start_date DESC, created_at DESC`,
+		args: []any{bookID},
+		scan: func(row pgx.CollectableRow) (Receivable, error) {
+			var r Receivable
+			if err := row.Scan(&r.ID, &r.Counterparty, &r.Kind, &r.Currency, &r.PrincipalMinor,
+				&r.StartDate, &r.DueDate, &r.IsOpening, &r.AccountID, &r.BudgetCategoryID, &r.TransactionID, &r.Note); err != nil {
+				return r, err
+			}
+			return r, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]Receivable, 0)
-	for rows.Next() {
-		var r Receivable
-		if err := rows.Scan(&r.ID, &r.Counterparty, &r.Kind, &r.Currency, &r.PrincipalMinor,
-			&r.StartDate, &r.DueDate, &r.IsOpening, &r.AccountID, &r.BudgetCategoryID, &r.TransactionID, &r.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 func findReceivable(ctx context.Context, tx pgx.Tx, bookID, id string) (Receivable, error) {
@@ -414,6 +511,10 @@ func insertReceivable(ctx context.Context, tx pgx.Tx, bookID string, r Receivabl
 }
 
 func listReceivableEvents(ctx context.Context, tx pgx.Tx, bookID, receivableID string) ([]ReceivableEvent, error) {
+	return receivableEventsQuery(bookID, receivableID).read(ctx, tx)
+}
+
+func receivableEventsQuery(bookID, receivableID string) assetRows[ReceivableEvent] {
 	q := `SELECT id::text, receivable_id::text, kind, to_char(day, 'YYYY-MM-DD'), amount_minor,
 		account_id::text, loss_category_id::text, transaction_id::text, note
 		FROM ledger_receivable_events WHERE book_id = $1::uuid`
@@ -423,21 +524,18 @@ func listReceivableEvents(ctx context.Context, tx pgx.Tx, bookID, receivableID s
 		args = append(args, receivableID)
 	}
 	q += ` ORDER BY day ASC, created_at ASC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[ReceivableEvent]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (ReceivableEvent, error) {
+			var e ReceivableEvent
+			if err := row.Scan(&e.ID, &e.ReceivableID, &e.Kind, &e.Date, &e.AmountMinor,
+				&e.AccountID, &e.LossCategoryID, &e.TransactionID, &e.Note); err != nil {
+				return e, err
+			}
+			return e, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]ReceivableEvent, 0)
-	for rows.Next() {
-		var e ReceivableEvent
-		if err := rows.Scan(&e.ID, &e.ReceivableID, &e.Kind, &e.Date, &e.AmountMinor,
-			&e.AccountID, &e.LossCategoryID, &e.TransactionID, &e.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
 }
 
 func insertReceivableEvent(ctx context.Context, tx pgx.Tx, bookID string, e ReceivableEvent) error {
@@ -450,24 +548,21 @@ func insertReceivableEvent(ctx context.Context, tx pgx.Tx, bookID string, e Rece
 
 // --- Investments ---
 
-func listInvestmentAccounts(ctx context.Context, tx pgx.Tx, bookID string) ([]InvestmentAccount, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, name, institution, mode, currency,
-		to_char(opening_date, 'YYYY-MM-DD'), opening_cash_minor, liquid_within_30d, archived
-		FROM ledger_investment_accounts WHERE book_id = $1::uuid ORDER BY created_at, id`, bookID)
-	if err != nil {
-		return nil, err
+func investmentAccountsQuery(bookID string) assetRows[InvestmentAccount] {
+	return assetRows[InvestmentAccount]{
+		sql: `SELECT id::text, name, institution, mode, currency,
+			to_char(opening_date, 'YYYY-MM-DD'), opening_cash_minor, liquid_within_30d, archived
+			FROM ledger_investment_accounts WHERE book_id = $1::uuid ORDER BY created_at, id`,
+		args: []any{bookID},
+		scan: func(row pgx.CollectableRow) (InvestmentAccount, error) {
+			var a InvestmentAccount
+			if err := row.Scan(&a.ID, &a.Name, &a.Institution, &a.Mode, &a.Currency,
+				&a.OpeningDate, &a.OpeningCashMinor, &a.LiquidWithin30d, &a.Archived); err != nil {
+				return a, err
+			}
+			return a, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]InvestmentAccount, 0)
-	for rows.Next() {
-		var a InvestmentAccount
-		if err := rows.Scan(&a.ID, &a.Name, &a.Institution, &a.Mode, &a.Currency,
-			&a.OpeningDate, &a.OpeningCashMinor, &a.LiquidWithin30d, &a.Archived); err != nil {
-			return nil, err
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
 }
 
 func findInvestmentAccount(ctx context.Context, tx pgx.Tx, bookID, id string) (InvestmentAccount, error) {
@@ -489,6 +584,10 @@ func insertInvestmentAccount(ctx context.Context, tx pgx.Tx, bookID string, a In
 }
 
 func listInvestmentValuations(ctx context.Context, tx pgx.Tx, bookID, accountID string) ([]InvestmentValuation, error) {
+	return investmentValuationsQuery(bookID, accountID).read(ctx, tx)
+}
+
+func investmentValuationsQuery(bookID, accountID string) assetRows[InvestmentValuation] {
 	q := `SELECT id::text, account_id::text, to_char(valuation_date, 'YYYY-MM-DD'), value_minor, included_transfer_ids, note
 		FROM ledger_investment_valuations WHERE book_id = $1::uuid`
 	args := []any{bookID}
@@ -497,23 +596,20 @@ func listInvestmentValuations(ctx context.Context, tx pgx.Tx, bookID, accountID 
 		args = append(args, accountID)
 	}
 	q += ` ORDER BY valuation_date DESC, created_at DESC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[InvestmentValuation]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (InvestmentValuation, error) {
+			var v InvestmentValuation
+			if err := row.Scan(&v.ID, &v.AccountID, &v.ValuationDate, &v.ValueMinor, &v.IncludedTransferIDs, &v.Note); err != nil {
+				return v, err
+			}
+			if v.IncludedTransferIDs == nil {
+				v.IncludedTransferIDs = []string{}
+			}
+			return v, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]InvestmentValuation, 0)
-	for rows.Next() {
-		var v InvestmentValuation
-		if err := rows.Scan(&v.ID, &v.AccountID, &v.ValuationDate, &v.ValueMinor, &v.IncludedTransferIDs, &v.Note); err != nil {
-			return nil, err
-		}
-		if v.IncludedTransferIDs == nil {
-			v.IncludedTransferIDs = []string{}
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 func insertInvestmentValuation(ctx context.Context, tx pgx.Tx, bookID string, v InvestmentValuation) error {
@@ -529,6 +625,10 @@ func insertInvestmentValuation(ctx context.Context, tx pgx.Tx, bookID string, v 
 }
 
 func listInvestmentTransfers(ctx context.Context, tx pgx.Tx, bookID, accountID string) ([]InvestmentTransfer, error) {
+	return investmentTransfersQuery(bookID, accountID).read(ctx, tx)
+}
+
+func investmentTransfersQuery(bookID, accountID string) assetRows[InvestmentTransfer] {
 	q := `SELECT id::text, investment_account_id::text, direction, to_char(day, 'YYYY-MM-DD'),
 		amount_minor, bank_account_id::text, transaction_id::text, note
 		FROM ledger_investment_transfers WHERE book_id = $1::uuid`
@@ -538,21 +638,18 @@ func listInvestmentTransfers(ctx context.Context, tx pgx.Tx, bookID, accountID s
 		args = append(args, accountID)
 	}
 	q += ` ORDER BY day ASC, created_at ASC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[InvestmentTransfer]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (InvestmentTransfer, error) {
+			var t InvestmentTransfer
+			if err := row.Scan(&t.ID, &t.InvestmentAccountID, &t.Direction, &t.Date, &t.AmountMinor,
+				&t.BankAccountID, &t.TransactionID, &t.Note); err != nil {
+				return t, err
+			}
+			return t, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]InvestmentTransfer, 0)
-	for rows.Next() {
-		var t InvestmentTransfer
-		if err := rows.Scan(&t.ID, &t.InvestmentAccountID, &t.Direction, &t.Date, &t.AmountMinor,
-			&t.BankAccountID, &t.TransactionID, &t.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
 }
 
 func insertInvestmentTransfer(ctx context.Context, tx pgx.Tx, bookID string, t InvestmentTransfer) error {
@@ -564,6 +661,10 @@ func insertInvestmentTransfer(ctx context.Context, tx pgx.Tx, bookID string, t I
 }
 
 func listInvestmentHoldings(ctx context.Context, tx pgx.Tx, bookID, accountID string) ([]InvestmentHolding, error) {
+	return investmentHoldingsQuery(bookID, accountID).read(ctx, tx)
+}
+
+func investmentHoldingsQuery(bookID, accountID string) assetRows[InvestmentHolding] {
 	q := `SELECT id::text, account_id::text, asset_class, symbol, name, market, share_class, currency, unit, metadata
 		FROM ledger_investment_holdings WHERE book_id = $1::uuid`
 	args := []any{bookID}
@@ -572,25 +673,22 @@ func listInvestmentHoldings(ctx context.Context, tx pgx.Tx, bookID, accountID st
 		args = append(args, accountID)
 	}
 	q += ` ORDER BY created_at ASC, id ASC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[InvestmentHolding]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (InvestmentHolding, error) {
+			var h InvestmentHolding
+			var rawMeta []byte
+			if err := row.Scan(&h.ID, &h.AccountID, &h.AssetClass, &h.Symbol, &h.Name, &h.Market, &h.ShareClass,
+				&h.Currency, &h.Unit, &rawMeta); err != nil {
+				return h, err
+			}
+			if len(rawMeta) > 0 {
+				_ = json.Unmarshal(rawMeta, &h.Metadata)
+			}
+			return h, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]InvestmentHolding, 0)
-	for rows.Next() {
-		var h InvestmentHolding
-		var rawMeta []byte
-		if err := rows.Scan(&h.ID, &h.AccountID, &h.AssetClass, &h.Symbol, &h.Name, &h.Market, &h.ShareClass,
-			&h.Currency, &h.Unit, &rawMeta); err != nil {
-			return nil, err
-		}
-		if len(rawMeta) > 0 {
-			_ = json.Unmarshal(rawMeta, &h.Metadata)
-		}
-		out = append(out, h)
-	}
-	return out, rows.Err()
 }
 
 func findInvestmentHolding(ctx context.Context, tx pgx.Tx, bookID, holdingID string) (InvestmentHolding, error) {
@@ -624,6 +722,10 @@ func insertInvestmentHolding(ctx context.Context, tx pgx.Tx, bookID string, h In
 }
 
 func listInvestmentTrades(ctx context.Context, tx pgx.Tx, bookID, holdingID string) ([]InvestmentTrade, error) {
+	return investmentTradesQuery(bookID, holdingID, "").read(ctx, tx)
+}
+
+func investmentTradesQuery(bookID, holdingID, accountID string) assetRows[InvestmentTrade] {
 	q := `SELECT id::text, holding_id::text, kind, to_char(day, 'YYYY-MM-DD'), quantity, price, amount_minor, fee_minor, note, created_at
 		FROM ledger_investment_trades WHERE book_id = $1::uuid`
 	args := []any{bookID}
@@ -631,21 +733,22 @@ func listInvestmentTrades(ctx context.Context, tx pgx.Tx, bookID, holdingID stri
 		q += ` AND holding_id = $2::uuid`
 		args = append(args, holdingID)
 	}
+	if accountID != "" {
+		q += ` AND holding_id IN (SELECT id FROM ledger_investment_holdings WHERE book_id = $1::uuid AND account_id = $2::uuid)`
+		args = append(args, accountID)
+	}
 	q += ` ORDER BY day ASC, created_at ASC, id ASC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[InvestmentTrade]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (InvestmentTrade, error) {
+			var t InvestmentTrade
+			if err := row.Scan(&t.ID, &t.HoldingID, &t.Kind, &t.Date, &t.Quantity, &t.Price, &t.AmountMinor, &t.FeeMinor, &t.Note, &t.CreatedAt); err != nil {
+				return t, err
+			}
+			return t, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]InvestmentTrade, 0)
-	for rows.Next() {
-		var t InvestmentTrade
-		if err := rows.Scan(&t.ID, &t.HoldingID, &t.Kind, &t.Date, &t.Quantity, &t.Price, &t.AmountMinor, &t.FeeMinor, &t.Note, &t.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
 }
 
 func insertInvestmentTrade(ctx context.Context, tx pgx.Tx, bookID string, t InvestmentTrade) error {
@@ -665,23 +768,25 @@ type investmentQuoteRow struct {
 	ManualPrice string
 }
 
-func listInvestmentQuotes(ctx context.Context, tx pgx.Tx, bookID string) ([]investmentQuoteRow, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, holding_id::text, to_char(quote_date, 'YYYY-MM-DD'),
-		auto_price, auto_source, manual_price
-		FROM ledger_investment_quotes WHERE book_id = $1::uuid ORDER BY quote_date DESC`, bookID)
-	if err != nil {
-		return nil, err
+func investmentQuotesQuery(bookID, accountID string) assetRows[investmentQuoteRow] {
+	query := `SELECT id::text, holding_id::text, to_char(quote_date, 'YYYY-MM-DD'),
+		auto_price, auto_source, manual_price FROM ledger_investment_quotes WHERE book_id = $1::uuid`
+	args := []any{bookID}
+	if accountID != "" {
+		query += ` AND holding_id IN (SELECT id FROM ledger_investment_holdings WHERE book_id = $1::uuid AND account_id = $2::uuid)`
+		args = append(args, accountID)
 	}
-	defer rows.Close()
-	out := make([]investmentQuoteRow, 0)
-	for rows.Next() {
-		var q investmentQuoteRow
-		if err := rows.Scan(&q.ID, &q.HoldingID, &q.QuoteDate, &q.AutoPrice, &q.AutoSource, &q.ManualPrice); err != nil {
-			return nil, err
-		}
-		out = append(out, q)
+	return assetRows[investmentQuoteRow]{
+		sql:  query + ` ORDER BY quote_date DESC`,
+		args: args,
+		scan: func(row pgx.CollectableRow) (investmentQuoteRow, error) {
+			var q investmentQuoteRow
+			if err := row.Scan(&q.ID, &q.HoldingID, &q.QuoteDate, &q.AutoPrice, &q.AutoSource, &q.ManualPrice); err != nil {
+				return q, err
+			}
+			return q, nil
+		},
 	}
-	return out, rows.Err()
 }
 
 func upsertManualInvestmentQuote(ctx context.Context, tx pgx.Tx, bookID, id, holdingID, quoteDate, manualPrice string) error {
@@ -707,28 +812,25 @@ func upsertManualInvestmentQuote(ctx context.Context, tx pgx.Tx, bookID, id, hol
 
 // --- Physical Assets ---
 
-func listPhysicalAssets(ctx context.Context, tx pgx.Tx, bookID string) ([]PhysicalAsset, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text, name, category, currency, acquisition_mode,
-		to_char(acquired_date, 'YYYY-MM-DD'), ownership_ratio_bps, valuation_mode,
-		initial_value_minor, residual_value_minor, depreciation_months, linked_loan_id::text,
-		disposal_kind, to_char(disposal_date, 'YYYY-MM-DD'), disposal_proceeds_minor, disposal_fee_minor, note
-		FROM ledger_physical_assets WHERE book_id = $1::uuid ORDER BY acquired_date DESC, created_at DESC`, bookID)
-	if err != nil {
-		return nil, err
+func physicalAssetsQuery(bookID string) assetRows[PhysicalAsset] {
+	return assetRows[PhysicalAsset]{
+		sql: `SELECT id::text, name, category, currency, acquisition_mode,
+			to_char(acquired_date, 'YYYY-MM-DD'), ownership_ratio_bps, valuation_mode,
+			initial_value_minor, residual_value_minor, depreciation_months, linked_loan_id::text,
+			disposal_kind, to_char(disposal_date, 'YYYY-MM-DD'), disposal_proceeds_minor, disposal_fee_minor, note
+			FROM ledger_physical_assets WHERE book_id = $1::uuid ORDER BY acquired_date DESC, created_at DESC`,
+		args: []any{bookID},
+		scan: func(row pgx.CollectableRow) (PhysicalAsset, error) {
+			var p PhysicalAsset
+			if err := row.Scan(&p.ID, &p.Name, &p.Category, &p.Currency, &p.AcquisitionMode,
+				&p.AcquiredDate, &p.OwnershipRatioBps, &p.ValuationMode,
+				&p.InitialValueMinor, &p.ResidualValueMinor, &p.DepreciationMonths, &p.LinkedLoanID,
+				&p.DisposalKind, &p.DisposalDate, &p.DisposalProceedsMinor, &p.DisposalFeeMinor, &p.Note); err != nil {
+				return p, err
+			}
+			return p, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]PhysicalAsset, 0)
-	for rows.Next() {
-		var p PhysicalAsset
-		if err := rows.Scan(&p.ID, &p.Name, &p.Category, &p.Currency, &p.AcquisitionMode,
-			&p.AcquiredDate, &p.OwnershipRatioBps, &p.ValuationMode,
-			&p.InitialValueMinor, &p.ResidualValueMinor, &p.DepreciationMonths, &p.LinkedLoanID,
-			&p.DisposalKind, &p.DisposalDate, &p.DisposalProceedsMinor, &p.DisposalFeeMinor, &p.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
 }
 
 func findPhysicalAsset(ctx context.Context, tx pgx.Tx, bookID, id string) (PhysicalAsset, error) {
@@ -767,6 +869,10 @@ func updatePhysicalDisposal(ctx context.Context, tx pgx.Tx, bookID, id, kind str
 }
 
 func listPhysicalValuations(ctx context.Context, tx pgx.Tx, bookID, assetID string) ([]PhysicalValuation, error) {
+	return physicalValuationsQuery(bookID, assetID).read(ctx, tx)
+}
+
+func physicalValuationsQuery(bookID, assetID string) assetRows[PhysicalValuation] {
 	q := `SELECT id::text, asset_id::text, to_char(valuation_date, 'YYYY-MM-DD'), value_minor,
 		residual_value_minor, remaining_months, source, note
 		FROM ledger_physical_valuations WHERE book_id = $1::uuid`
@@ -776,21 +882,18 @@ func listPhysicalValuations(ctx context.Context, tx pgx.Tx, bookID, assetID stri
 		args = append(args, assetID)
 	}
 	q += ` ORDER BY valuation_date ASC, created_at ASC`
-	rows, err := tx.Query(ctx, q, args...)
-	if err != nil {
-		return nil, err
+	return assetRows[PhysicalValuation]{
+		sql:  q,
+		args: args,
+		scan: func(row pgx.CollectableRow) (PhysicalValuation, error) {
+			var v PhysicalValuation
+			if err := row.Scan(&v.ID, &v.AssetID, &v.ValuationDate, &v.ValueMinor,
+				&v.ResidualValueMinor, &v.RemainingMonths, &v.Source, &v.Note); err != nil {
+				return v, err
+			}
+			return v, nil
+		},
 	}
-	defer rows.Close()
-	out := make([]PhysicalValuation, 0)
-	for rows.Next() {
-		var v PhysicalValuation
-		if err := rows.Scan(&v.ID, &v.AssetID, &v.ValuationDate, &v.ValueMinor,
-			&v.ResidualValueMinor, &v.RemainingMonths, &v.Source, &v.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
 }
 
 func insertPhysicalValuation(ctx context.Context, tx pgx.Tx, bookID string, v PhysicalValuation) error {
@@ -803,7 +906,7 @@ func insertPhysicalValuation(ctx context.Context, tx pgx.Tx, bookID string, v Ph
 
 // --- Income/Expense Aggregation for Net Worth Change & Financial Health ---
 
-func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, endDate string) (incomeMinor, expenseMinor int64, err error) {
+func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, endDate string, includeLoanInterest bool) (incomeMinor, expenseMinor int64, err error) {
 	// Sum CNY income and net expense (expense minus refund) in (startDate, endDate]
 	// excluding transactions linked to non-expense business transfers (receivable/investment/physical purchase/disposal)
 	// and replacing linked loan repayments with only their interest_minor!
@@ -820,7 +923,7 @@ func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, en
 			COALESCE(SUM(CASE
 				WHEN t.kind = 'expense' AND l.transaction_id IS NULL THEN t.amount_minor
 				WHEN t.kind = 'refund' AND l.transaction_id IS NULL THEN -t.amount_minor
-				WHEN l.business_type = 'loan_repayment' THEN COALESCE((
+				WHEN $4::boolean AND l.business_type = 'loan_repayment' THEN COALESCE((
 					SELECT r.interest_minor FROM ledger_loan_repayments r
 					WHERE r.book_id = $1::uuid AND r.id = l.business_id
 				), 0)
@@ -830,6 +933,6 @@ func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, en
 		LEFT JOIN linked_tx l ON l.transaction_id = t.id
 		WHERE t.book_id = $1::uuid AND t.currency = 'CNY'
 		  AND t.day > $2::text::date AND t.day <= $3::text::date`,
-		bookID, startDate, endDate).Scan(&incomeMinor, &expenseMinor)
+		bookID, startDate, endDate, includeLoanInterest).Scan(&incomeMinor, &expenseMinor)
 	return incomeMinor, expenseMinor, err
 }

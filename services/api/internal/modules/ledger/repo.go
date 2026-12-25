@@ -90,6 +90,15 @@ func findAccount(ctx context.Context, tx pgx.Tx, bookID, id string) (Account, er
 		FROM ledger_accounts a WHERE a.book_id = $1::uuid AND a.id = $2::uuid`, bookID, id))
 }
 
+func findAccountMetadata(ctx context.Context, tx pgx.Tx, bookID, id string) (Account, error) {
+	var a Account
+	err := tx.QueryRow(ctx, `SELECT id::text, preset, currency, to_char(opening_date, 'YYYY-MM-DD'), archived
+		FROM ledger_accounts WHERE book_id = $1::uuid AND id = $2::uuid`, bookID, id).
+		Scan(&a.ID, &a.Preset, &a.Currency, &a.OpeningDate, &a.Archived)
+	a.Kind = accountKind(a.Preset)
+	return a, rowError(err)
+}
+
 func accountBalanceOn(ctx context.Context, tx pgx.Tx, bookID, id, day string) (*int64, error) {
 	var balance *int64
 	err := tx.QueryRow(ctx, `SELECT CASE WHEN balance BETWEEN -$4::bigint AND $4::bigint THEN balance::bigint END

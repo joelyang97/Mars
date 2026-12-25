@@ -2,9 +2,38 @@
 
 个人站点。前端 Nuxt 4 + TypeScript，后端 Go，数据库 PostgreSQL。
 
-功能按“纵向切片”逐条添加，现有**登录（不含注册）**、**日历**、**RSS 订阅**、**世界时钟**和**记账**。
+## 功能入口
 
-记账入口为 `/ledger`，支持录入与补记、转账、信用账户还款和关联退款。`/ledger/accounts` 提供账户和收支分类管理。信用欠款账户提供信用卡、支付宝花呗、京东白条和个人欠账预设，结清后可归档。新建个人欠账时，可补录已有欠款，也可选择银行卡、支付余额或现金账户记录本次借款到账。信用卡可按人民币、美元、欧元或日元分别建账，外币还款按手填汇率计算人民币扣款。`/ledger/budget` 支持先分配再消费，提供预算拨款、挪款、退回、超支处理及历史月份回看。`/ledger/reports` 提供按币种查看的月度收支、六个月趋势和净支出分类排行，可从分类跳转到同月流水。`/ledger/import` 支持支付宝、微信、京东金融、工商银行和交通银行五个渠道的账单导入；`/ledger/reconcile` 复用账单解析与入账内核，支持多选账户与多份账单文件的双向对账、期末余额核对、对账历史沉淀及已对账状态标记。详见[记账模块接口契约](docs/记账功能/记账模块接口契约.md)。
+| 页面 | 功能 |
+| --- | --- |
+| `/login` | 使用通过 CLI 创建的账号登录 |
+| `/` | 月历、农历与节气、个人日程、世界时钟和最新订阅条目。`/world-clock` 跳转到首页的时钟区块 |
+| `/rss`、`/rss/feeds` | 阅读订阅条目。`owner` 可添加、删除和刷新订阅源 |
+| `/ledger` | 录入与补记收支、转账、信用账户还款和关联退款 |
+| `/ledger/accounts` | 管理账户与收支分类。信用账户支持信用卡、花呗、白条和个人欠账。可补录个人欠账，也可同时记录借款到账 |
+| `/ledger/budget` | 按月拨款、挪款、退回、处理超支和查看历史预算 |
+| `/ledger/reports` | 按币种查看月度收支、六个月趋势和净支出分类排行，支持从分类跳回流水 |
+| `/ledger/import` | 预览并分批确认账单入账 |
+| `/ledger/reconcile` | 多账户、多文件双向对账，核对期末余额并查看对账历史 |
+
+账单文件由浏览器解析，预览与提交通过 Go API 处理。支持支付宝、京东金融和工商银行的 CSV，微信支付的 XLSX / CSV，以及交通银行可复制文字的电子流水 PDF。信用卡账户支持 CNY、USD、EUR 和 JPY，外币还款按该笔交易手填的汇率计算人民币扣款。[账单渠道与格式](apps/web/app/utils/ledger-statement.ts)
+
+### 个人资产
+
+资产管理与记账共用当前用户的账本，按 `Asia/Shanghai` 的报表日计算余额与估值。
+
+| 页面 | 功能 |
+| --- | --- |
+| `/ledger/assets` | 查看资产负债、净资产变动和日 / 月 / 年趋势。按类型、机构或币种分组，可隐藏金额并导出筛选后的 CSV |
+| `/ledger/assets/debts` | 管理应收款收回、核销、追回，以及贷款还款与调整，支持关联账本流水 |
+| `/ledger/assets/investments` | 管理简单估值账户或详细持仓，记录投资转入转出、估值、交易与手工报价 |
+| `/ledger/assets/physical` | 管理实物资产、手动估值、折旧、处置与撤销处置 |
+| `/ledger/assets/health` | 查看财务健康指标、资产分布和异常提示 |
+| `/ledger/assets/fx` | 查看报表日汇率、刷新欧洲央行参考汇率或设置手工修正 |
+
+资产概览通过 SSR 先显示，净资产趋势在浏览器中单独请求并可单独重试。隐藏金额时，导出明文 CSV 需确认。[资产概览页](apps/web/app/pages/ledger/assets/index.vue)
+
+报表支持 CNY、USD、EUR、JPY 和 HKD。汇率取报表日或之前的最近记录，同日手工汇率优先，超过 7 个自然日的汇率停止用于折算。投资报价目前由用户手工录入，刷新行情会返回待手工更新的数量。[汇率计算](services/api/internal/modules/ledger/assets_fx.go) · [投资服务](services/api/internal/modules/ledger/assets_holdings_service.go)
 
 ## 目录
 
@@ -16,32 +45,32 @@ services/api/             Go 后端
   internal/modules/<cap>/ 按能力垂直切分：每条切片自带 handler/service/repo/routes
   internal/               平台能力以顶层平级包存在：config / logger / db / httpx / errs / authn / ratelimit / buildinfo；testdb 仅用于测试
   migrations/             内嵌进二进制的 SQL 迁移
-docs/adr/                 架构决策记录
+scripts/                  开发启动、冒烟、容器发布和部署脚本
+.github/workflows/        CI、容器发布和生产部署
+docs/                     ADR、部署说明、设计资料和历史审查
 ```
 
-平台能力刻意保持扁平（不建 `internal/platform/` 聚合目录），理由见 ADR 0001。
+平台能力使用 `services/api/internal/` 下的平级包。[ADR 0001](docs/adr/0001-modular-monolith.md)
 
 ## 本地开发
 
-前置：Go 1.25.1+、Node `^22.22.3 || ^24.15.0 || >=26.0.0`、pnpm 11、一个可连接的 PostgreSQL。Node 范围与锁定的 Nuxt 依赖一致，根目录 `package.json` 同时声明该范围。
+准备 Go 1.25.1 或更新版本、Node `^22.22.3 || ^24.15.0 || >=26.0.0`、pnpm 和可连接的 PostgreSQL。pnpm 版本以根目录 `packageManager` 为准。[go.mod](go.mod) · [package.json](package.json)
 
 ```bash
 cp .env.example .env.local        # 填 POSTGRES_URL；该文件已被 git 忽略
 go run ./services/api/cmd/api db-create    # 按 URL 里的库名建库（幂等）
 go run ./services/api/cmd/api migrate
 go run ./services/api/cmd/api user-create --email you@example.com
-go run ./services/api/cmd/api serve        # :8080
-
 pnpm install
-pnpm dev                                   # Windows 一键同时启动 Go API (:8080) 与 Nuxt Web (:3000)
-# 如需分终端单独启动前端：pnpm dev:web      # :3000，/api/** 反代到 :8080
 ```
+
+Windows 下可运行 `pnpm dev` 同时启动 Go API 和 Nuxt Web，默认端口分别为 `8080` 和 `3000`。如需在不同终端或其他系统分别启动，在一个终端运行 `go run ./services/api/cmd/api serve`，在另一个终端运行 `pnpm dev:web`。打开 `http://localhost:3000/login`，用刚创建的账号登录。
 
 国内网络建议先配一次 Go 代理：`go env -w GOPROXY=https://goproxy.cn,direct`。
 
-后端另外可调 `RSS_POLL_INTERVAL`（默认 `30m`，`0` 关闭轮询）与 `RSS_FETCH_TIMEOUT`（默认 `8s`），完整清单见 `.env.example`。
+RSS 轮询默认每 30 分钟运行一次，`RSS_POLL_INTERVAL=0` 可关闭。`RSS_FETCH_TIMEOUT` 默认 `8s`。资产汇率有独立后台任务，启动时和随后每 12 小时从欧洲央行同步最新参考汇率，写入已有账本的自动汇率记录并保留手工修正。可用 `FX_POLL_INTERVAL=0` 关闭启动和定时汇率同步。[配置模板](.env.example) · [后台任务组装](services/api/internal/app/app.go)
 
-前端反代目标 `API_ORIGIN` 默认 `http://127.0.0.1:8080`。两种覆盖方式不同：`process.env.API_ORIGIN` **只在构建期求值**，构建完成就固定了；运行期覆盖必须用 Nuxt 的惯例名 **`NUXT_API_ORIGIN`**（容器/进程环境变量）。
+前端默认反代到 `http://127.0.0.1:8080`。Nuxt 读取配置时用 `API_ORIGIN` 作为默认值。部署构建后的 Nitro 服务时，使用进程环境变量 `NUXT_API_ORIGIN` 覆盖反代目标。[Nuxt 配置](apps/web/nuxt.config.ts)
 
 Nuxt 直接对外时使用 socket 客户端地址、实际协议和 Host，覆盖客户端提交的转发头。若前面部署 Caddy 等反代，通过进程环境变量 `NUXT_TRUSTED_PROXIES` 列出其精确 IP（逗号分隔，默认空）；只有这些直接连接方的转发头会被采信。外层代理必须覆盖原始 Host/协议头并向 `X-Forwarded-For` 追加实际对端地址；多层代理的可信 IP 应全部列出。Go 的 `TRUSTED_PROXIES` 则配置直接连接 Go 的 Nitro 地址。两者分别约束两段连接，详见 [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)。
 
@@ -64,7 +93,7 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | 模块 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|---|
 | auth | POST | `/api/auth/login` | 公开 | `{email,password}` → 200 `{user}` + `Set-Cookie`；失败 401，限流 429 |
-| auth | POST | `/api/auth/logout` | requireUser | 204，删除数据库会话并清 cookie |
+| auth | POST | `/api/auth/logout` | 会话 Cookie，由登出处理器校验 | 成功返回 204 并删除会话、清除 Cookie。会话缺失或失效返回 401 并清除 Cookie |
 | auth | GET | `/api/auth/me` | requireUser | 200 `{user}` / 401 |
 | calendar | GET | `/api/calendar/month` | requireUser | 当前用户某月的日历事件 |
 | calendar | POST | `/api/calendar/events` | requireUser | 新建日历事件 |
@@ -78,11 +107,14 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | worldclock | GET | `/api/world-clock/zones` | requireUser | 列出当前用户选择的时区 |
 | worldclock | POST | `/api/world-clock/zones` | requireUser | 添加 IANA 时区；重复或超过 12 个返回 409 |
 | worldclock | DELETE | `/api/world-clock/zones/{id}` | requireUser | 移除当前用户的一个时区 |
-| ledger | GET / POST / PATCH | `/api/ledger/accounts`、`/api/ledger/categories` | requireUser | 查询、新建、编辑、归档或恢复账户及分类，编辑使用 `/{id}` |
-| ledger | GET / POST / PATCH / DELETE | `/api/ledger/transactions` | requireUser | 查询与维护收支、转账、还款和退款，详情、编辑和删除使用 `/{id}` |
+| ledger | GET / POST | `/api/ledger/accounts`、`/api/ledger/categories` | requireUser | 查询或新建账户与分类 |
+| ledger | PATCH | `/api/ledger/accounts/{id}`、`/api/ledger/categories/{id}` | requireUser | 编辑、归档或恢复账户与分类 |
+| ledger | GET / POST | `/api/ledger/transactions` | requireUser | 查询或新增收支、转账、还款和退款 |
+| ledger | GET / PATCH / DELETE | `/api/ledger/transactions/{id}` | requireUser | 查询、编辑或删除指定流水 |
 | ledger | POST | `/api/ledger/transactions/preview` | requireUser | 预览支出对分类预算的影响，以及信用账户还款后的待还欠款与可抵扣额 |
 | ledger | POST | `/api/ledger/imports/preview`、`/api/ledger/imports/commit` | requireUser | 核对账单候选、预览账户余额并分批确认入账 |
-| ledger | GET / POST | `/api/ledger/reconciliations`、`/snapshot`、`/preview`、`/commit` | requireUser | 查询对账历史与区间快照、预览并确认多账户双向对账 |
+| ledger | GET | `/api/ledger/reconciliations`、`/api/ledger/reconciliations/snapshot` | requireUser | 查询对账历史与区间快照 |
+| ledger | POST | `/api/ledger/reconciliations/preview`、`/api/ledger/reconciliations/commit` | requireUser | 预览并确认多账户双向对账 |
 | ledger | GET | `/api/ledger/budget` | requireUser | 查询月度预算、待分配资金和分类可用额 |
 | ledger | POST | `/api/ledger/budget/movements` | requireUser | 拨款、挪款、退回或覆盖当前月超支 |
 | ledger | GET | `/api/ledger/budget/categories/{id}/activity` | requireUser | 分页查询分类预算扣减及退款明细 |
@@ -90,15 +122,45 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | 运维 | GET | `/healthz` | 公开 | 进程存活，返回 `{status, version}` |
 | 运维 | GET | `/readyz` | 公开 | 包含数据库连通性 |
 
-业务端点要求登录，登录入口和 `/healthz`、`/readyz` 运维探针可公开访问。RSS 写端点需要 `owner` 权限。记账端点按当前登录用户隔离数据。
+### 资产接口
 
-错误统一为 `{"error":{"code","message"},"requestId"}`（`requestId` 字段恒在，缺失时为空串），前端只应依赖 `code`。
+以下端点均通过 `requireUser`，按当前登录用户隔离账本。日期参数使用 `YYYY-MM-DD`。接受 `date` 的报表端点省略该参数时取账本当天。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/ledger/assets/overview` | 报表日资产负债、折算结果、较上月末的净资产变动和待办 |
+| GET | `/api/ledger/assets/trend` | `granularity` 可用 `day`、`month` 或 `year`，默认按月。初始化账本返回近 14 日、6 个月或 5 年的报表点 |
+| GET | `/api/ledger/assets/net-worth-change` | 查询 `startDate` 到 `endDate` 的净资产变动。结束日默认当天，起始日默认结束日所在月的上月末 |
+| GET | `/api/ledger/assets/health` | 财务健康指标、资产分布和提醒 |
+| GET | `/api/ledger/assets/linkable-transactions` | 查询可关联的流水，可按 `kind`、`accountId`、`currency` 筛选 |
+| GET | `/api/ledger/assets/fx` | 查询报表日汇率、来源及过期状态 |
+| POST | `/api/ledger/assets/fx/refresh` | 从欧洲央行刷新当前账本的参考汇率 |
+| PUT | `/api/ledger/assets/fx/override` | 设置指定币种、指定日期的手工修正。空汇率撤销该修正 |
+| GET | `/api/ledger/assets/debts` | 查询报表日的贷款及应收款 |
+| POST | `/api/ledger/assets/loans`、`/api/ledger/assets/receivables` | 新建贷款或应收款 |
+| GET | `/api/ledger/assets/loans/{id}`、`/api/ledger/assets/receivables/{id}` | 查询贷款或应收款详情 |
+| POST | `/api/ledger/assets/loans/{id}/repayments`、`/api/ledger/assets/loans/{id}/adjustments` | 登记还款或贷款调整 |
+| DELETE | `/api/ledger/assets/loans/{id}/repayments/{repaymentId}` | 撤销指定还款并更新关联记录 |
+| POST | `/api/ledger/assets/receivables/{id}/events` | 登记应收款收回、核销或追回 |
+| GET / POST | `/api/ledger/assets/investments` | 查询或创建投资账户 |
+| GET | `/api/ledger/assets/investments/{id}` | 查询投资账户详情 |
+| POST | `/api/ledger/assets/investments/{id}/valuations`、`/api/ledger/assets/investments/{id}/transfers`、`/api/ledger/assets/investments/{id}/holdings` | 记录账户估值、投资转账或新增持仓 |
+| POST | `/api/ledger/assets/holdings/{holdingId}/trades` | 记录持仓交易 |
+| PUT | `/api/ledger/assets/holdings/{holdingId}/quote` | 设置或撤销手工报价 |
+| POST | `/api/ledger/assets/investments/refresh-quotes` | 查询缺失或过期报价的待手工更新数量 |
+| GET / POST | `/api/ledger/assets/physical` | 查询或创建实物资产 |
+| GET | `/api/ledger/assets/physical/{id}` | 查询实物资产详情 |
+| POST | `/api/ledger/assets/physical/{id}/valuations`、`/api/ledger/assets/physical/{id}/dispose`、`/api/ledger/assets/physical/{id}/undo-dispose` | 新增估值、登记处置或撤销处置 |
+
+路径、方法和权限由 Go 路由声明，参数和响应以处理器、前端类型及测试为准。[记账与资产路由](services/api/internal/modules/ledger/routes.go) · [资产处理器](services/api/internal/modules/ledger/assets_handler.go) · [前端资产类型](apps/web/app/utils/ledger-assets.ts)
+
+API 错误结构为 `{"error":{"code":"...","message":"..."},"requestId":"..."}`。`requestId` 缺失时返回空串，前端按稳定的 `code` 处理错误。
 
 ## 架构约定
 
 1. **只有 Go 碰数据库**，前端永远走 HTTP。
 2. **模块化单体**：`app → modules → 顶层平台包`，平台包不 import modules；禁止跨模块查询（跨模块外键允许）。
-3. **一个模块一个组装点**：路由、依赖、中间件顺序只在 `internal/app/app.go` 里接线。中间件顺序固定为 `RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux`。
+3. **唯一组装点**在 `services/api/internal/app/app.go`。该文件接线模块依赖、路由、后台任务和中间件。中间件按 `RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux` 执行。
 4. **单实现不写 interface**，等真需要替换时再加。
 5. **迁移只进不退**：schema 变更只通过 `migrations/*.sql`，上线前单独跑 `migrate`。
 6. **同源**：浏览器只和 Nuxt 通信，`/api/**` 由 Nitro 反代（入口 `apps/web/server/routes/api/[...path].js`，实现 `server/utils/apiProxy.js`）。写请求比较协议、主机与有效端口，转发来源只对可信代理生效。反代在读取请求时执行 64 KiB 上限，Go 再独立校验；超过上限均返回 `413 / validation_failed`。向上游发起请求时通过 `AbortSignal` 执行 300s 截止时间。
@@ -124,13 +186,13 @@ go build ./...
 go test ./...
 go vet ./...
 
-# 反代回归与记账单测（账单导入、金额处理）
+# 反代、账单导入与对账、金额处理和资产 CSV 单测
 pnpm test:web
 
 # Nuxt / Vue 严格类型检查
 pnpm --filter @mars/web typecheck
 
-# 构建并用隔离上游验证 Nuxt SSR 会话续期
+# 构建并用隔离上游验证 SSR 会话续期、首页和资产概览
 pnpm --filter @mars/web test:ssr
 ```
 
@@ -165,9 +227,10 @@ curl localhost:8080/healthz   # {"status":"ok","version":"v0.3.0"}
 - `rss_items` 每个源只保留按发布时间排序的最近 50 条，没有按时间的保留期。刷新先合并已存条目与本次内容，再决定插入和删除，在同一事务保存条目与抓取状态；同时间优先保留已存条目。`added` 只统计本次最终保留的新增条目，已裁掉的旧文不会被反复插入。200 个订阅源和每用户 12 个时区的数量检查均与写入在同一事务串行执行。
 - `POST /api/rss/refresh` 是同步接口。默认 200 个源、并发 8、单源超时 8 秒，最坏约 200 秒；Go 侧为该端点放宽写超时到 4 分钟，反代侧给了 300s 硬上限。
 
-## 下一步
+## 相关文档
 
-1. 维护：前端在普通终端跑通 `/login` → 登录 → 首页 SSR，确认无闪烁。
-2. 自动化：把冒烟脚本里的断言迁到 Go 集成测试 + Playwright。
-3. 下一个能力仍照“复制一条切片”的方式加：迁移 + repo/service/handler/routes + 组装点注册 + 前端页面。
-4. 发版：从 `dev` 拉出 `release/x.y.z`，按既定流程合并并打 tag。
+`docs/` 保存设计背景和历史记录。当前行为以路由、前后端实现、迁移和测试为准。
+
+- 开发约束与变更验证见 [AGENTS.md](AGENTS.md)。
+- 记账字段示例与历史决策见 [记账模块接口契约](docs/记账功能/记账模块接口契约.md)。
+- 资产功能设计、原型和历史审查见 [个人资产功能](docs/个人资产功能)。

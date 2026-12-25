@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -224,6 +225,80 @@ func TestComputeInvestmentTWR(t *testing.T) {
 	}
 }
 
+func TestAssetTrendUsesBalanceAsOfEachDate(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := context.Background()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "asset_trend_user", "Asset Trend", "hash", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, shanghai) }
+
+	opening := int64(100000)
+	bank, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "主账户", Preset: "bank_card", OpeningDate: "2026-11-29", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondOpening := int64(10000)
+	if _, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "次账户", Preset: "bank_card", OpeningDate: "2026-12-02", OpeningAmountMinor: &secondOpening,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	category, err := svc.CreateCategory(ctx, userID, "趋势测试支出", "expense")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-01", AmountMinor: 2500, AccountID: bank.ID, CategoryID: category.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	trend, err := svc.AssetTrend(ctx, userID, "day", "2026-12-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		date  string
+		minor int64
+	}{
+		{"2026-11-28", 0},
+		{"2026-11-29", 100000},
+		{"2026-11-30", 100000},
+		{"2026-12-01", 97500},
+		{"2026-12-02", 107500},
+		{"2026-12-03", 107500},
+	}
+	if len(trend.Points) != 14 {
+		t.Fatalf("expected 14 daily points, got %d", len(trend.Points))
+	}
+	for i, day := range want {
+		point := trend.Points[len(trend.Points)-len(want)+i]
+		if point.Date != day.date || point.TotalNetWorthMinor == nil || *point.TotalNetWorthMinor != day.minor {
+			t.Errorf("unexpected trend point for %s: %+v, want %d", day.date, point, day.minor)
+		}
+	}
+	overview, err := svc.AssetOverview(ctx, userID, "2026-12-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overview.TotalNetWorthMinor != 107500 || overview.MonthDeltaMinor == nil || *overview.MonthDeltaMinor != 7500 {
+		t.Fatalf("unexpected current or month-start assets: %+v", overview)
+	}
+
+	firstDay, err := svc.AssetOverview(ctx, userID, "0001-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !firstDay.BeforeEarliestOpening || firstDay.TotalNetWorthMinor != 0 {
+		t.Fatalf("unexpected assets on the first supported date: %+v", firstDay)
+	}
+}
+
 func TestAssetsReviewFixesIntegration(t *testing.T) {
 	pool := testdb.Open(t)
 	ctx := context.Background()
@@ -414,4 +489,147 @@ func TestAssetsReviewFixesIntegration(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("S05 failed: expected error when adding USD holding to CNY investment account")
 	}
+}
+
+func TestInvestmentTransferRemainsConsistentWithLinkedBankPosting(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	user := uuid.NewString()
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(auth.NewRepo(pool).CreateUser(ctx, user, user+"@mars.test", "test-hash", "", "editor"))
+	bank, err := svc.CreateAccount(ctx, user, AccountInput{
+		Name: "人民币银行卡", Preset: "bank_card", OpeningDate: "2026-01-01", OpeningAmountMinor: new(int64),
+	})
+	must(err)
+	cats, err := svc.Categories(ctx, user, "expense", false)
+	must(err)
+	cnyInvestment, err := svc.CreateInvestmentAccount(ctx, user, InvestmentAccountInput{
+		Name: "人民币投资", Mode: "detailed", OpeningDate: "2026-01-01",
+	})
+	must(err)
+	in := TransactionInput{Kind: "expense", Date: "2026-12-09", AmountMinor: 10000, AccountID: bank.ID, CategoryID: cats.Categories[0].ID}
+	bankTx, err := svc.CreateTransaction(ctx, user, uuid.NewString(), in)
+	must(err)
+	_, err = svc.AddInvestmentTransfer(ctx, user, cnyInvestment.ID, InvestmentTransferInput{
+		Date: in.Date, Direction: "in", AmountMinor: in.AmountMinor, BankAccountID: bank.ID,
+		TransactionID: bankTx.ID, TransactionVersion: bankTx.Version,
+	})
+	must(err)
+	in.AmountMinor = 1
+	if _, err := svc.UpdateTransaction(ctx, user, bankTx.ID, bankTx.Version, in); err == nil {
+		t.Fatal("accepted a change to the linked transfer amount")
+	}
+	if _, err := svc.CreateTransaction(ctx, user, uuid.NewString(), TransactionInput{
+		Kind: "refund", Date: in.Date, AmountMinor: 1, AccountID: bank.ID, OriginalExpenseID: bankTx.ID,
+	}); err == nil {
+		t.Fatal("accepted a refund without resolving the existing asset link")
+	}
+	stored, err := svc.Transaction(ctx, user, bankTx.ID)
+	must(err)
+	if stored.Transaction.AmountMinor != 10000 || len(stored.Refunds) != 0 {
+		t.Fatalf("linked posting changed: %+v", stored)
+	}
+
+	_, err = svc.SetFXRateOverride(ctx, user, FXRateOverrideInput{Currency: "USD", RateDate: "2026-12-07", Rate: "7"})
+	must(err)
+	usdInvestment, err := svc.CreateInvestmentAccount(ctx, user, InvestmentAccountInput{
+		Name: "美元投资", Currency: "USD", Mode: "detailed", OpeningDate: "2026-01-01", OpeningCashMinor: 10000,
+	})
+	must(err)
+	_, err = svc.AddInvestmentTransfer(ctx, user, usdInvestment.ID, InvestmentTransferInput{
+		Direction: "in", Date: "2026-12-09", AmountMinor: 10000,
+	})
+	must(err)
+	change, err := svc.NetWorthChange(ctx, user, "2026-12-07", "2026-12-09")
+	must(err)
+	if !change.Complete {
+		t.Fatalf("expected complete attribution: %+v", change)
+	}
+	for _, item := range change.Items {
+		if item.Key == "investment" && item.AmountMinor != 0 {
+			t.Fatalf("a transfer at a constant rate is not investment profit: %+v", item)
+		}
+	}
+}
+
+func TestLoanScheduleClampsShortMonthsToLastDay(t *testing.T) {
+	for _, tc := range []struct{ first, second, third string }{
+		{"2026-01-31", "2026-02-28", "2026-03-31"},
+		{"2028-01-31", "2028-02-29", "2028-03-31"},
+		{"2026-12-31", "2027-01-31", "2027-02-28"},
+	} {
+		schedule := BuildLoanSchedule(Loan{
+			StartDate: tc.first, Mode: "auto", RepaymentMethod: "equal_principal",
+			InitialPrincipalMinor: 30000, TotalPeriods: 3,
+		}, nil, nil)
+		if len(schedule) != 3 || schedule[1].DueDate != tc.second || schedule[2].DueDate != tc.third {
+			t.Errorf("start %s: unexpected schedule %+v", tc.first, schedule)
+		}
+	}
+}
+
+func TestInvestmentAverageCostUsesYenAsMajorUnit(t *testing.T) {
+	account := InvestmentAccount{ID: "a", Mode: "detailed", Currency: "JPY"}
+	holdings := []InvestmentHolding{{ID: "h", AccountID: "a", Currency: "JPY"}}
+	trades := []InvestmentTrade{{HoldingID: "h", Kind: "buy", Date: "2026-12-01", Quantity: "1", AmountMinor: 12000}}
+	_, result := evaluateInvestmentAccountOn(account, "2026-12-01", indexInvestmentHistory(nil, nil, holdings, trades, nil))
+	if len(result) != 1 || result[0].AvgCost != "12000" {
+		t.Fatalf("unexpected JPY average cost: %+v", result)
+	}
+}
+
+func TestFinancialHealthDoesNotSubtractUnlinkedLoanInterestFromDailyExpenses(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	user := uuid.NewString()
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(auth.NewRepo(pool).CreateUser(ctx, user, user+"@mars.test", "test-hash", "", "editor"))
+	account, err := svc.CreateAccount(ctx, user, AccountInput{
+		Name: "银行卡", Preset: "bank_card", OpeningDate: "2026-09-01", OpeningAmountMinor: new(int64),
+	})
+	must(err)
+	for kind, amount := range map[string]int64{"expense": 100000, "income": 300000} {
+		categories, err := svc.Categories(ctx, user, kind, false)
+		must(err)
+		_, err = svc.CreateTransaction(ctx, user, uuid.NewString(), TransactionInput{
+			Kind: kind, Date: "2026-10-01", AmountMinor: amount, AccountID: account.ID, CategoryID: categories.Categories[0].ID,
+		})
+		must(err)
+	}
+	for _, currency := range []string{"CNY", "USD"} {
+		loan, err := svc.CreateLoan(ctx, user, LoanInput{
+			Name: currency, Currency: currency, Mode: "manual", StartDate: "2026-09-01", InitialPrincipalMinor: 100000,
+		})
+		must(err)
+		_, err = svc.RecordLoanRepayment(ctx, user, loan.ID, LoanRepaymentInput{
+			Date: "2026-10-05", PrincipalMinor: 50000, InterestMinor: 10000,
+		})
+		must(err)
+	}
+	health, err := svc.FinancialHealth(ctx, user, "")
+	must(err)
+	for _, metric := range health.Metrics {
+		if metric.Key == "monthly_surplus" {
+			// (3,000 income - 1,000 expense - 600 CNY repayment) / 3 months.
+			if metric.NumericValue == nil || math.Abs(*metric.NumericValue-466.67) > 0.01 {
+				t.Fatalf("unexpected surplus: %+v", metric)
+			}
+			return
+		}
+	}
+	t.Fatal("missing monthly surplus")
 }

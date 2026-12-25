@@ -23,6 +23,7 @@ type Config struct {
 	LoginAccountLimit int
 	LogLevel          slog.Level
 	RSSPollInterval   time.Duration
+	FXPollInterval    time.Duration
 	RSSFetchTimeout   time.Duration
 }
 
@@ -41,6 +42,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	rssPollInterval, err := durationOr("RSS_POLL_INTERVAL", 30*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+	fxPollInterval, err := durationOr("FX_POLL_INTERVAL", 12*time.Hour)
 	if err != nil {
 		return Config{}, err
 	}
@@ -74,6 +79,7 @@ func Load() (Config, error) {
 		LogLevel:          logLevel,
 		// RSS_POLL_INTERVAL=0 表示关闭轮询。
 		RSSPollInterval: rssPollInterval,
+		FXPollInterval:  fxPollInterval,
 		RSSFetchTimeout: rssFetchTimeout,
 	}
 	if c.DatabaseURL == "" {
@@ -87,6 +93,9 @@ func Load() (Config, error) {
 	}
 	if c.RSSPollInterval < 0 {
 		return Config{}, fmt.Errorf("RSS_POLL_INTERVAL 不能为负数")
+	}
+	if c.FXPollInterval < 0 {
+		return Config{}, fmt.Errorf("FX_POLL_INTERVAL 不能为负数")
 	}
 	if c.RSSFetchTimeout <= 0 || c.RSSFetchTimeout > 2*time.Minute {
 		return Config{}, fmt.Errorf("RSS_FETCH_TIMEOUT 必须大于 0 且不超过 2m")

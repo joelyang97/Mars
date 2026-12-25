@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,7 +69,11 @@ func (s *Service) RefreshFXRates(ctx context.Context, userID string) (FXRefreshR
 	book := s.book()
 	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (FXRefreshResult, error) {
 		updated := 0
-		for ccy, rate := range parsed.Rates {
+		for _, ccy := range assetFXCurrencies {
+			rate, ok := parsed.Rates[ccy]
+			if !ok {
+				continue
+			}
 			if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), ccy, parsed.Date, rate, "ecb"); err != nil {
 				return FXRefreshResult{}, err
 			}
@@ -128,80 +133,40 @@ func (s *Service) SetFXRateOverride(ctx context.Context, userID string, in FXRat
 
 // --- Core Snapshot Computation Engine ---
 
-type bookAssetData struct {
-	fxRates          []FXRate
-	loans            []Loan
-	loanRepayments   []LoanRepayment
-	loanAdjustments  []LoanAdjustment
-	receivables      []Receivable
-	receivableEvents []ReceivableEvent
-	invAccounts      []InvestmentAccount
-	invValuations    []InvestmentValuation
-	invTransfers     []InvestmentTransfer
-	invHoldings      []InvestmentHolding
-	invTrades        []InvestmentTrade
-	invQuotes        []investmentQuoteRow
-	physicalAssets   []PhysicalAsset
-	physicalVals     []PhysicalValuation
+type investmentHistory struct {
+	valuations map[string][]InvestmentValuation
+	transfers  map[string][]InvestmentTransfer
+	holdings   map[string][]InvestmentHolding
+	trades     map[string][]InvestmentTrade
+	quotes     map[string][]investmentQuoteRow
 }
 
-func loadBookAssetData(ctx context.Context, tx pgx.Tx, bookID string) (bookAssetData, error) {
-	var d bookAssetData
-	var err error
-	if d.fxRates, err = listFXRates(ctx, tx, bookID); err != nil {
-		return d, err
+func indexInvestmentHistory(valuations []InvestmentValuation, transfers []InvestmentTransfer, holdings []InvestmentHolding,
+	trades []InvestmentTrade, quotes []investmentQuoteRow) investmentHistory {
+	history := investmentHistory{
+		valuations: groupInvestmentRows(valuations, func(row InvestmentValuation) string { return row.AccountID }),
+		transfers:  groupInvestmentRows(transfers, func(row InvestmentTransfer) string { return row.InvestmentAccountID }),
+		holdings:   groupInvestmentRows(holdings, func(row InvestmentHolding) string { return row.AccountID }),
+		trades:     groupInvestmentRows(trades, func(row InvestmentTrade) string { return row.HoldingID }),
+		quotes:     groupInvestmentRows(quotes, func(row investmentQuoteRow) string { return row.HoldingID }),
 	}
-	if d.loans, err = listLoans(ctx, tx, bookID); err != nil {
-		return d, err
+	for _, holdingTrades := range history.trades {
+		sortHoldingTrades(holdingTrades)
 	}
-	if d.loanRepayments, err = listLoanRepayments(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.loanAdjustments, err = listAllLoanAdjustments(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.receivables, err = listReceivables(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.receivableEvents, err = listReceivableEvents(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invAccounts, err = listInvestmentAccounts(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.invValuations, err = listInvestmentValuations(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invTransfers, err = listInvestmentTransfers(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invHoldings, err = listInvestmentHoldings(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invTrades, err = listInvestmentTrades(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invQuotes, err = listInvestmentQuotes(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.physicalAssets, err = listPhysicalAssets(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.physicalVals, err = listPhysicalValuations(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	return d, nil
+	return history
 }
 
-func evaluateInvestmentAccountOn(
-	acc InvestmentAccount,
-	asOfDate string,
-	valuations []InvestmentValuation,
-	transfers []InvestmentTransfer,
-	holdings []InvestmentHolding,
-	trades []InvestmentTrade,
-	quotes []investmentQuoteRow,
-) (InvestmentAccount, []InvestmentHolding) {
+func groupInvestmentRows[T any](rows []T, key func(T) string) map[string][]T {
+	grouped := make(map[string][]T)
+	for _, row := range rows {
+		id := key(row)
+		grouped[id] = append(grouped[id], row)
+	}
+	return grouped
+}
+
+func evaluateInvestmentAccountOn(acc InvestmentAccount, asOfDate string, history investmentHistory) (InvestmentAccount, []InvestmentHolding) {
+	valuations, transfers, holdings := history.valuations[acc.ID], history.transfers[acc.ID], history.holdings[acc.ID]
 	out := acc
 	if acc.OpeningDate > asOfDate {
 		return out, nil
@@ -276,13 +241,9 @@ func evaluateInvestmentAccountOn(
 		if h.AccountID != acc.ID {
 			continue
 		}
-		var hTrades []InvestmentTrade
-		for _, t := range trades {
-			if t.HoldingID == h.ID && t.Date <= asOfDate {
-				hTrades = append(hTrades, t)
-			}
-		}
-		pos, err := ReplayHoldingTrades(hTrades, asOfDate)
+		trades := history.trades[h.ID]
+		end := sort.Search(len(trades), func(i int) bool { return trades[i].Date > asOfDate })
+		pos, err := replaySortedHoldingTrades(trades[:end], h.Currency)
 		if err != nil {
 			continue
 		}
@@ -300,8 +261,7 @@ func evaluateInvestmentAccountOn(
 		var bestQuote *investmentQuoteRow
 		bestPrice := ""
 		bestSource := "none"
-		for i := range quotes {
-			q := quotes[i]
+		for _, q := range history.quotes[h.ID] {
 			if q.HoldingID != h.ID || q.QuoteDate > asOfDate {
 				continue
 			}
@@ -380,14 +340,11 @@ func evaluateInvestmentAccountOn(
 }
 
 func computeOverviewOn(
-	ctx context.Context,
-	tx pgx.Tx,
-	bookID string,
 	book Book,
 	asOfDate string,
 	data bookAssetData,
 	includeTodos bool,
-) (AssetOverview, error) {
+) AssetOverview {
 	res := AssetOverview{
 		Book:        book,
 		AsOfDate:    asOfDate,
@@ -396,12 +353,9 @@ func computeOverviewOn(
 		Todos:       make([]AssetTodo, 0),
 	}
 
-	earliest, hasAny, err := earliestAccountOpeningDate(ctx, tx, bookID)
-	if err != nil {
-		return res, err
-	}
-	if !hasAny && len(data.loans) == 0 && len(data.receivables) == 0 && len(data.invAccounts) == 0 && len(data.physicalAssets) == 0 {
-		return res, nil
+	earliest := data.earliestOpeningDate
+	if earliest == "" && len(data.loans) == 0 && len(data.receivables) == 0 && len(data.invAccounts) == 0 && len(data.physicalAssets) == 0 {
+		return res
 	}
 	res.HasAnyAccounts = true
 	res.EarliestOpeningDate = earliest
@@ -459,11 +413,7 @@ func computeOverviewOn(
 	}
 
 	// 1. Cash/Bank/Wallet/Credit accounts
-	snaps, err := accountSnapshotsOn(ctx, tx, bookID, asOfDate)
-	if err != nil {
-		return res, err
-	}
-	for _, snap := range snaps {
+	for _, snap := range data.accountSnapshots[asOfDate] {
 		if snap.BalanceMinor == 0 && snap.Account.Archived {
 			continue
 		}
@@ -645,7 +595,7 @@ func computeOverviewOn(
 		if acc.OpeningDate > asOfDate {
 			continue
 		}
-		eval, _ := evaluateInvestmentAccountOn(acc, asOfDate, data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+		eval, _ := evaluateInvestmentAccountOn(acc, asOfDate, data.investmentHistory)
 		subLabel := "简单估值"
 		if acc.Mode == "detailed" {
 			subLabel = "详细持仓"
@@ -842,7 +792,7 @@ func computeOverviewOn(
 		return strings.Compare(a.Date, b.Date)
 	})
 
-	return res, nil
+	return res
 }
 
 func receivableKindLabel(kind string) string {
@@ -890,21 +840,18 @@ func (s *Service) AssetOverview(ctx context.Context, userID, rawDate string) (As
 			return AssetOverview{}, err
 		}
 		book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
-		if err != nil {
-			return AssetOverview{}, err
-		}
-		ov, err := computeOverviewOn(ctx, tx, bookID, book, asOf, data, true)
-		if err != nil {
-			return AssetOverview{}, err
-		}
 		// Compute month-to-date delta (compare end of previous month to asOf)
 		t, _ := time.Parse(time.DateOnly, asOf)
 		prevMonthEnd := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1).Format(time.DateOnly)
+		data, err := loadBookAssetData(ctx, tx, bookID, asOf, prevMonthEnd)
+		if err != nil {
+			return AssetOverview{}, err
+		}
+		ov := computeOverviewOn(book, asOf, data, true)
 		ov.MonthStartDate = prevMonthEnd
 		if !ov.PartialTotal {
-			prevOv, err := computeOverviewOn(ctx, tx, bookID, book, prevMonthEnd, data, false)
-			if err == nil && !prevOv.PartialTotal {
+			prevOv := computeOverviewOn(book, prevMonthEnd, data, false)
+			if !prevOv.PartialTotal {
 				delta := ov.TotalNetWorthMinor - prevOv.TotalNetWorthMinor
 				ov.MonthDeltaMinor = &delta
 			}
@@ -928,6 +875,10 @@ func (s *Service) AssetTrend(ctx context.Context, userID, granularity, rawDate s
 	}
 
 	dates := buildTrendDates(asOf, granularity)
+	snapshotDates := make([]string, len(dates))
+	for i, d := range dates {
+		snapshotDates[i] = d.date
+	}
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) (AssetTrend, error) {
 		res := AssetTrend{Book: book, Granularity: granularity, AsOfDate: asOf, Points: make([]AssetTrendPoint, 0, len(dates))}
 		bookID, err := findBook(ctx, tx, userID)
@@ -938,15 +889,12 @@ func (s *Service) AssetTrend(ctx context.Context, userID, granularity, rawDate s
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
+		data, err := loadBookAssetData(ctx, tx, bookID, snapshotDates...)
 		if err != nil {
 			return res, err
 		}
 		for _, d := range dates {
-			ov, err := computeOverviewOn(ctx, tx, bookID, res.Book, d.date, data, false)
-			if err != nil {
-				return res, err
-			}
+			ov := computeOverviewOn(res.Book, d.date, data, false)
 			pt := AssetTrendPoint{
 				Date:                  d.date,
 				Label:                 d.label,
@@ -1039,18 +987,12 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
+		data, err := loadBookAssetData(ctx, tx, bookID, startDate, endDate)
 		if err != nil {
 			return res, err
 		}
-		startOv, err := computeOverviewOn(ctx, tx, bookID, res.Book, startDate, data, false)
-		if err != nil {
-			return res, err
-		}
-		endOv, err := computeOverviewOn(ctx, tx, bookID, res.Book, endDate, data, false)
-		if err != nil {
-			return res, err
-		}
+		startOv := computeOverviewOn(res.Book, startDate, data, false)
+		endOv := computeOverviewOn(res.Book, endDate, data, false)
 		if startOv.PartialTotal {
 			res.Complete = false
 			res.MissingReasons = append(res.MissingReasons, fmt.Sprintf("起始日（%s）存在未折算外币或缺失估值", startDate))
@@ -1071,7 +1013,7 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 		}
 
 		// 1. Income - Expense (excluding principal transfers, including loan interest)
-		inc, exp, err := periodCashflowSummary(ctx, tx, bookID, startDate, endDate)
+		inc, exp, err := periodCashflowSummary(ctx, tx, bookID, startDate, endDate, true)
 		if err != nil {
 			return res, err
 		}
@@ -1079,8 +1021,7 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 
 		// 2. Opening & scope adjustments (accounts opened, opening receivables/loans/physical added in (start, end])
 		var scopeAdj int64
-		snapsEnd, _ := accountSnapshotsOn(ctx, tx, bookID, endDate)
-		for _, snap := range snapsEnd {
+		for _, snap := range data.accountSnapshots[endDate] {
 			if snap.Account.OpeningDate > startDate && snap.Account.OpeningDate <= endDate && snap.Account.Currency == cny {
 				if snap.Account.Kind == "credit" {
 					scopeAdj -= snap.Account.OpeningAmountMinor
@@ -1137,48 +1078,94 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 			}
 		}
 
-		// 4. Investment valuation change (end - start - net transfers in)
-		var invNetTransfers int64
-		for _, tr := range data.invTransfers {
-			if tr.Date > startDate && tr.Date <= endDate {
-				if tr.Direction == "in" {
-					invNetTransfers += tr.AmountMinor
+		startFX := resolveFXForDate(data.fxRates, startDate)
+		endFX := resolveFXForDate(data.fxRates, endDate)
+		missingFX := make(map[string]bool)
+		convertAt := func(currency string, amount int64, rates map[string]FXRateSummary) int64 {
+			if currency == cny || amount == 0 {
+				return amount
+			}
+			rate, ok := rates[currency]
+			if !ok || rate.Missing || rate.Expired {
+				missingFX[currency] = true
+				return 0
+			}
+			converted, err := convertToCNYMinor(currency, amount, rate.EffectiveRate)
+			if err != nil {
+				missingFX[currency] = true
+			}
+			return converted
+		}
+
+		// Isolate the original currency gain before applying the opening rate.
+		investmentCurrency := make(map[string]string, len(data.invAccounts))
+		for _, account := range data.invAccounts {
+			investmentCurrency[account.ID] = account.Currency
+		}
+		investmentDelta := make(map[string]int64)
+		for _, item := range startOv.Items {
+			if item.SourceType == "investment" && !item.MissingValue {
+				investmentDelta[item.Currency] -= item.OriginalMinor
+			}
+		}
+		for _, item := range endOv.Items {
+			if item.SourceType == "investment" && !item.MissingValue {
+				investmentDelta[item.Currency] += item.OriginalMinor
+			}
+		}
+		for _, transfer := range data.invTransfers {
+			if transfer.Date > startDate && transfer.Date <= endDate {
+				currency := investmentCurrency[transfer.InvestmentAccountID]
+				if transfer.Direction == "in" {
+					investmentDelta[currency] -= transfer.AmountMinor
 				} else {
-					invNetTransfers -= tr.AmountMinor
+					investmentDelta[currency] += transfer.AmountMinor
 				}
 			}
 		}
-		invChange := (endOv.InvestmentAssetsMinor - startOv.InvestmentAssetsMinor) - invNetTransfers
+		var invChange int64
+		for currency, delta := range investmentDelta {
+			invChange += convertAt(currency, delta, startFX)
+		}
 
-		// 5. FX impact: compare end foreign net at end rate vs start rate
 		var fxImpact int64
-		startFX := resolveFXForDate(data.fxRates, startDate)
-		endFX := resolveFXForDate(data.fxRates, endDate)
 		for _, row := range endOv.Conversions {
 			if row.Currency == cny || row.NetOrigMinor == 0 {
 				continue
 			}
-			sRate := startFX[row.Currency]
-			eRate := endFX[row.Currency]
-			if !sRate.Missing && !sRate.Expired && !eRate.Missing && !eRate.Expired {
-				atStart, err1 := convertToCNYMinor(row.Currency, row.NetOrigMinor, sRate.EffectiveRate)
-				atEnd, err2 := convertToCNYMinor(row.Currency, row.NetOrigMinor, eRate.EffectiveRate)
-				if err1 == nil && err2 == nil {
-					fxImpact += atEnd - atStart
-				}
+			atStart := convertAt(row.Currency, row.NetOrigMinor, startFX)
+			atEnd := convertAt(row.Currency, row.NetOrigMinor, endFX)
+			if !missingFX[row.Currency] {
+				fxImpact += atEnd - atStart
 			}
 		}
 
-		// 6. Receivable write-offs
+		receivableCurrency := make(map[string]string, len(data.receivables))
+		for _, receivable := range data.receivables {
+			receivableCurrency[receivable.ID] = receivable.Currency
+		}
 		var recLoss int64
-		for _, e := range data.receivableEvents {
-			if e.Date > startDate && e.Date <= endDate {
-				if e.Kind == "writeoff" {
-					recLoss -= e.AmountMinor
-				} else if e.Kind == "recover" {
-					recLoss += e.AmountMinor
-				}
+		for _, event := range data.receivableEvents {
+			if event.Date <= startDate || event.Date > endDate {
+				continue
 			}
+			currency := receivableCurrency[event.ReceivableID]
+			switch event.Kind {
+			case "writeoff":
+				recLoss -= convertAt(currency, event.AmountMinor, startFX)
+			case "recover":
+				recLoss += convertAt(currency, event.AmountMinor, startFX)
+			}
+		}
+		for _, currency := range assetFXCurrencies {
+			if missingFX[currency] {
+				res.Complete = false
+				res.MissingReasons = append(res.MissingReasons, currency+" 缺少变动归因所需的有效汇率")
+			}
+		}
+		if !res.Complete {
+			res.NetChangeMinor = nil
+			res.GrowthRatePct = nil
 		}
 
 		explained := cashflowNet + invChange + fxImpact + physDep + otherVal + scopeAdj + recLoss
@@ -1249,14 +1236,11 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
+		data, err := loadBookAssetData(ctx, tx, bookID, asOf, winStartPrev)
 		if err != nil {
 			return res, err
 		}
-		ov, err := computeOverviewOn(ctx, tx, bookID, res.Book, asOf, data, false)
-		if err != nil {
-			return res, err
-		}
+		ov := computeOverviewOn(res.Book, asOf, data, false)
 		if ov.PartialTotal {
 			res.Warnings = append(res.Warnings, "存在未折算外币或缺失估值，依赖全量资产合计的指标已暂停或标注范围")
 		}
@@ -1278,26 +1262,29 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 		res.ShortTermDueMinor = shortTermDue
 
 		// 3-month income, daily expense (excluding loan interest), regular loan payments, prepayments
-		inc3m, expWithInt3m, err := periodCashflowSummary(ctx, tx, bookID, winStartPrev, winEndStr)
+		inc3m, dailyExp3m, err := periodCashflowSummary(ctx, tx, bookID, winStartPrev, winEndStr, false)
 		if err != nil {
 			return res, err
 		}
-		var regLoanTotal3m, regLoanInt3m, prepayTotal3m int64
+		cnyLoanIDs := make(map[string]bool, len(data.loans))
+		for _, loan := range data.loans {
+			if loan.Currency == cny {
+				cnyLoanIDs[loan.ID] = true
+			}
+		}
+		var regLoanTotal3m, prepayTotal3m, loanInterest3m int64
 		for _, r := range data.loanRepayments {
-			if r.Date >= winStartStr && r.Date <= winEndStr {
+			if cnyLoanIDs[r.LoanID] && r.Date >= winStartStr && r.Date <= winEndStr {
+				loanInterest3m += r.InterestMinor
 				if r.IsPrepayment {
 					prepayTotal3m += r.TotalMinor
 				} else {
 					regLoanTotal3m += r.TotalMinor
-					regLoanInt3m += r.InterestMinor
 				}
 			}
 		}
 		res.PrepaymentMinor = prepayTotal3m
-		dailyExp3m := expWithInt3m - regLoanInt3m
-		if dailyExp3m < 0 {
-			dailyExp3m = 0
-		}
+		dailyExp3m = max(0, dailyExp3m)
 
 		avgIncome := float64(inc3m) / 3.0
 		avgDailyExp := float64(dailyExp3m) / 3.0
@@ -1428,7 +1415,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 		var liquidInv int64
 		for _, acc := range data.invAccounts {
 			if acc.LiquidWithin30d {
-				eval, _ := evaluateInvestmentAccountOn(acc, asOf, data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+				eval, _ := evaluateInvestmentAccountOn(acc, asOf, data.investmentHistory)
 				if eval.TotalValueMinor != nil && acc.Currency == cny {
 					liquidInv += *eval.TotalValueMinor
 				}
@@ -1470,7 +1457,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 			m6.Status = "unavailable"
 			m6.Unavailable = "同期收入不大于零"
 		} else {
-			savings := inc3m - expWithInt3m
+			savings := inc3m - dailyExp3m - loanInterest3m
 			pct := math.Round(float64(savings)/float64(inc3m)*1000) / 10
 			m6.NumericValue = &pct
 			m6.DisplayValue = fmt.Sprintf("%.1f%%", pct)
@@ -1494,7 +1481,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 			Formula:   "（期末净资产 − 期初净资产）÷ 期初净资产",
 			DateRange: dateRangeLabel,
 		}
-		startOv, _ := computeOverviewOn(ctx, tx, bookID, res.Book, winStartPrev, data, false)
+		startOv := computeOverviewOn(res.Book, winStartPrev, data, false)
 		if ov.PartialTotal || startOv.PartialTotal {
 			m7.DisplayValue = "暂停比较"
 			m7.Status = "unavailable"
@@ -1545,7 +1532,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 					if acc.OpeningDate > day {
 						continue
 					}
-					ev, _ := evaluateInvestmentAccountOn(acc, day, data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+					ev, _ := evaluateInvestmentAccountOn(acc, day, data.investmentHistory)
 					if ev.TotalValueMinor == nil {
 						return 0, false
 					}
@@ -1554,7 +1541,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 				return total, true
 			}
 			for _, acc := range detailedAccounts {
-				ev, _ := evaluateInvestmentAccountOn(acc, asOf, data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+				ev, _ := evaluateInvestmentAccountOn(acc, asOf, data.investmentHistory)
 				detPnL += ev.RealizedPnLMinor + ev.UnrealizedPnLMinor
 			}
 			// Collect distinct external transfer dates in (winStartPrev, winEndStr]
@@ -1581,12 +1568,14 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 				segDates = append(segDates, winEndStr)
 			}
 			segments := make([]TWRSegment, 0, len(segDates))
-			prevDate := winStartPrev
-			validTWR := true
+			vStart, validTWR := evalPortfolioOn(winStartPrev)
 			for _, curDate := range segDates {
-				vStart, ok1 := evalPortfolioOn(prevDate)
-				vEnd, ok2 := evalPortfolioOn(curDate)
-				if !ok1 || !ok2 || vStart <= 0 {
+				if !validTWR || vStart <= 0 {
+					validTWR = false
+					break
+				}
+				vEnd, ok := evalPortfolioOn(curDate)
+				if !ok {
 					validTWR = false
 					break
 				}
@@ -1595,7 +1584,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 					EndValueMinor:   vEnd,
 					NetFlowEndMinor: flowByDate[curDate],
 				})
-				prevDate = curDate
+				vStart = vEnd
 			}
 			if pct, ok := ComputeInvestmentTWR(segments); validTWR && ok {
 				m8.NumericValue = &pct
@@ -1665,20 +1654,37 @@ func (s *Service) RefreshAllBooksFXRates(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return ledgerTx(ctx, s, false, func(tx pgx.Tx) (int, error) {
-		bookIDs, err := listAllBookIDs(ctx, tx)
-		if err != nil {
-			return 0, err
+	bookIDs, err := ledgerTx(ctx, s, true, func(tx pgx.Tx) ([]string, error) {
+		return listAllBookIDs(ctx, tx)
+	})
+	if err != nil {
+		return 0, err
+	}
+	var updated int
+	var failed error
+	for _, bookID := range bookIDs {
+		if ctx.Err() != nil {
+			return updated, errors.Join(failed, ctx.Err())
 		}
-		for _, bookID := range bookIDs {
-			for ccy, rate := range parsed.Rates {
-				if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), ccy, parsed.Date, rate, "ecb"); err != nil {
-					return 0, err
+		_, err := ledgerTx(ctx, s, false, func(tx pgx.Tx) (struct{}, error) {
+			for _, currency := range assetFXCurrencies {
+				rate, ok := parsed.Rates[currency]
+				if !ok {
+					continue
+				}
+				if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), currency, parsed.Date, rate, "ecb"); err != nil {
+					return struct{}{}, err
 				}
 			}
+			return struct{}{}, nil
+		})
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
 		}
-		return len(bookIDs), nil
-	})
+		updated++
+	}
+	return updated, failed
 }
 
 // RunFXPoller periodically fetches ECB reference FX rates in the background.

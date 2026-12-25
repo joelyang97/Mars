@@ -1,10 +1,12 @@
 # AGENTS.md
 
-给在本仓库工作的 AI 代理的操作说明。**先读这一页，再读代码。**
+给在本仓库工作的 AI 代理的操作说明。先读本页，再按任务核对当前分支上的实现和测试。
 
 ## 1. 项目定位与硬性事实
 
-个人站点，功能按“纵向切片”逐条演进。
+Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`calendar`、`rss`、`worldclock` 和 `ledger`。资产管理是 `ledger` 的一部分，共用当前用户的账本。
+
+**核对现状**时，先查路由与 handler 确认方法、权限和参数，再用 service、repo、迁移、前端调用与测试确认行为。命令和版本查清单、脚本及 CI。`README.md` 是现状索引，`docs/` 保存设计、ADR 和历史记录。设计与实现有出入时，用代码和测试描述当前行为。
 
 - **技术栈**：前端 Nuxt 4 + TypeScript（`apps/web`）；后端 Go 1.25.1（`services/api`，唯一数据入口）；数据库 PostgreSQL（本地连接串在 `.env.local` 的 `POSTGRES_URL`）。
 - **Go module**：`github.com/joelabx/mars`，`go.mod` 在**仓库根目录**，不在 `services/api`。
@@ -22,17 +24,19 @@
 | 本地联动启动前后端 | `pnpm dev`（或 `scripts/dev.ps1`） | 同时启动 Go API（`:8080`）与 Nuxt Web（`:3000`），支持 `-ApiPort` / `-WebPort` / `-Migrate` / `-DisableRssPoll` |
 | 数据库回归测试 | `go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/calendar ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger` | 需先设置 `MARS_TEST_POSTGRES_URL`；自动建随机 `mars_test_*` schema 并清理 |
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
-| Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理头、64 KiB 限制、超时与断连、记账导入与金额处理，以及 SSR Cookie 续期 |
+| Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理边界、账单解析与对账、金额和资产 CSV、SSR Cookie 续期以及资产概览独立渲染 |
 | Web 类型检查 | `pnpm --filter @mars/web typecheck` | CI 与前端构建均执行 Nuxt / Vue 严格类型检查 |
-| 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关 RSS 轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
+| 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关闭 RSS 和汇率轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
 
-**PowerShell 与编码**：本机默认策略为 `RemoteSigned`，运行 `.ps1` 必须显式带 `-ExecutionPolicy Bypass`。脚本兼容 Windows PowerShell 5.1 与 pwsh 7，修改 `.ps1` 须保持 **UTF-8 BOM + LF**（5.1 无 BOM 会按 ANSI 误解析中文注释）。
+**PowerShell 与编码**。运行 Windows 脚本使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <path>`。保持 Windows PowerShell 5.1 与 pwsh 7 兼容，`.ps1` 使用 **UTF-8 BOM + LF**，便于 5.1 正确读取中文。
 
-**已知环境限制（别浪费时间重试）**：
+Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 [go.mod](go.mod)。[CI](.github/workflows/ci.yml) 用 PostgreSQL 运行 Go 数据库回归，并运行 Web 类型检查、单测和 SSR 回归。
 
-- **Node/pnpm 在 DSH 沙箱内无法运行**：junction 与子进程 spawn（esbuild、Nitro worker）均会报 `EPERM`，前端命令请在普通终端或 CI 执行；Go 不受影响。
+**环境限制**
+
+- 沙箱中的 junction 或 Nuxt 子进程若报 `EPERM`，在普通终端或 CI 执行前端命令。
 - Windows 下 `pnpm install` 若仍遇 junction 改写问题（`.npmrc` 已设 `node-linker=hoisted`），退化为：`cd apps/web && npm install --ignore-scripts && node node_modules/nuxt/bin/nuxt.mjs prepare`。
-- Go 依赖钉在兼容 1.25 的版本（`goose v3.27.0`、`pgx v5.8.0`、`x/term v0.42.0`、`x/crypto v0.48.0`），升级必须验证 `$env:GOTOOLCHAIN = 'local'` 下可编译。
+- Go 依赖升级要用 `$env:GOTOOLCHAIN = 'local'` 验证当前工具链可编译。
 - 沙箱内 Go 缓存（`GOCACHE` / `GOMODCACHE` / `GOPATH`）指向 `.cache/`；国内网络可设 `go env -w GOPROXY=https://goproxy.cn,direct`。
 
 ## 3. 架构红线
@@ -42,14 +46,14 @@
 3. **模块表隔离**：模块拥有自己的表，禁止跨模块 SQL/JOIN（跨模块外键允许）；跨模块数据需求通过调用对方 service 或维护本模块 read model 解决。
 4. **唯一组装点**：`services/api/internal/app/app.go` 负责全部路由、依赖注入、后台任务与中间件接线，模块不 init 全局状态。中间件顺序固定为：`RequestID → RealIP → AccessLog → Recover → SameOriginOnly → mux`。
 5. **同源与唯一数据入口**：前端不碰库，浏览器仅与 Nuxt 同源通信，`/api/**` 由 `apps/web/server/routes/api/[...path].js`（实现见 `server/utils/apiProxy.js`）反代至 Go。
-6. **鉴权基线**：公开读与写接口安全模型分离，禁止用 GET 做写操作。业务模块端点默认要求登录，写权限按模块收紧（如 RSS 写端点仅限 `owner`）；仅登录端点与 `/healthz`、`/readyz` 公开。
+6. **鉴权**。业务端点使用 `requireUser`，RSS 写端点使用 `requireOwner`，登出由处理器直接校验会话 Cookie。登录入口及 `/healthz`、`/readyz` 公开。业务写入使用写请求方法。
 
 ## 4. 标准变更剧本
 
 ### 新增一个切片（按顺序执行，不跳步）
 
 1. 按 [Git 工作流](docs/git工作流说明.md) 从 `dev` 拉出 `feature/<name>` 分支。
-2. 新增迁移 `services/api/migrations/000N_<name>.sql`（`-- +goose Up` / `-- +goose Down`）。
+2. 涉及 schema 变更时，添加下一序号的 `services/api/migrations/NNNN_<name>.sql`，包含 `-- +goose Up` 和 `-- +goose Down`。
 3. 新增模块 `services/api/internal/modules/<cap>/{repo,service,handler,routes}.go`：
    - `repo.go`：仅放本模块 SQL，返回领域结构体，`pgx.ErrNoRows` 归一为模块内 `ErrNotFound`。
    - `service.go`：放业务规则与错误语义（`errs.New` 带 HTTP 状态）。
@@ -62,7 +66,7 @@
 ### 数据库与 API 契约
 
 - **数据库**：只通过迁移改 schema（禁止手改线上库与 auto-migrate，已提交迁移只增不改）；命名 `snake_case`、时间列一律 `timestamptz`、主键 UUID 由 Go 生成（`uuid.NewString()`，不用 `gen_random_uuid()`）、大小写不敏感唯一性用函数索引（不用 `citext`）、加列须带默认值或 `NOT NULL DEFAULT`。
-- **API**：JSON 字段 `camelCase`；写请求走 `httpx.DecodeJSON`（64 KiB 上限、禁未知字段、要求 `Content-Type: application/json`）；目前无 OpenAPI codegen，契约以 handler 与前端类型为准。
+- **API**。JSON 字段使用 `camelCase`。带 JSON 请求体的写操作使用 `httpx.DecodeJSON`，要求 `Content-Type: application/json`，上限 64 KiB，拒绝未知字段和尾随 JSON 值。契约以 handler、前端类型和测试为准。
 - **统一错误体**：`{"error":{"code":"...","message":"..."},"requestId":"..."}`——`requestId` 恒在（缺失为空串），**`code` 是稳定契约，前端只依赖 `code`**。
 - **状态码语义**：`400` 参数错误、`401` 未认证/凭据错、`403` 跨站/无权、`409` 业务冲突、`413` 超 64 KiB（`validation_failed`）、`415` 非 JSON（`validation_failed`）、`429` 限流、`500` 内部错误、`204` 无 body。
 
@@ -74,7 +78,7 @@
 - **代理与跨站**：Go `TRUSTED_PROXIES` 与 Nuxt `NUXT_TRUSTED_PROXIES` 分别只采信各自直接对端；`httpx.SameOriginOnly` 按协议、主机、有效端口比较完整来源。改动代理或同源逻辑须核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
 - **密码与改密**：Argon2id 参数随 PHC 字符串存储，改参数必须保留 `VerifyPassword` 的 rehash 路径；账号不存在须执行 `authn.VerifyDummy` 且返回统一失败文案；改密默认同事务吊销全部会话（`--keep-sessions` 除外），与登录签发/rehash 通过用户行锁协调。
 - **登录限流**：判定顺序固定为**账号维度在前、IP 维度在后**，账号采用 `ratelimit.Reserve` 预约与幂等退还；保持 `Allow(key) (bool, time.Duration)` 签名以便多实例替换。
-- **出站抓取（SSRF 防护）**：只允许公网地址（拦截回环、内网、链路本地、组播、未指定及保留网段），重定向最多 3 跳且逐跳复验，业务层不得绕过。
+- **出站抓取（SSRF 防护）**。RSS 和资产汇率抓取使用各自受限的 HTTP 客户端。连接前校验解析出的 IP，重定向逐跳复验，最多 3 跳。保留 IP 校验、超时和响应体上限。
 
 ### 代码风格
 
@@ -85,11 +89,15 @@
 
 | 当前任务 | 先读文档 |
 | --- | --- |
-| 了解功能现状、完整接口表、本地初始化 | [README.md](README.md) |
+| 了解功能现状、接口和本地初始化 | [README.md](README.md) |
+| 改动记账导入或对账 | [账单解析](apps/web/app/utils/ledger-statement.ts)、[账本路由](services/api/internal/modules/ledger/routes.go)及同模块测试 |
+| 改动资产页面、估值、趋势、汇率或关联流水 | [资产页面与接口](README.md#个人资产)、[资产前端请求](apps/web/app/composables/useLedgerAssets.ts)、[资产概览服务](services/api/internal/modules/ledger/assets_overview_service.go)、[资产迁移](services/api/migrations/0013_ledger_assets.sql) |
 | 改动模块边界、平台包、单实例假设、出站抓取 | [docs/adr/0001-modular-monolith.md](docs/adr/0001-modular-monolith.md) |
 | 改动代理头、64 KiB/300s 边界、SSR Cookie、改密锁行、限流或并发上限 | [docs/adr/0002-proxy-and-session-boundaries.md](docs/adr/0002-proxy-and-session-boundaries.md) |
 | 分支操作、提交格式、版本递增、写 CHANGELOG | [docs/git工作流说明.md](docs/git工作流说明.md) |
 | 改动镜像发布、生产部署、HTTPS 代理或回滚 | [docs/container-publishing.md](docs/container-publishing.md) |
+
+**资产概览**。`/ledger/assets` 用 `useAuthorizedFetch` 的请求链在 SSR 加载概览，趋势在客户端独立加载。报表默认日期由概览响应提供，用户选日与趋势粒度各有自己的更新条件。改动时验证粒度切换只取趋势，日期变化同步两个报表，站内返回概览时各取一次。Go 端使用同一 `REPEATABLE READ` 只读事务批量加载资产数据和多日期余额。改动历史余额、估值或资产关联流水时，运行 Ledger 的 PostgreSQL 回归。
 
 ## 7. 完成定义与提交规范
 
@@ -99,8 +107,9 @@
 2. 鉴权 / 会话 / 中间件改动：`scripts/smoke.ps1` 18/18 通过；涉及改密原子性、RSS 幂等或数量上限时，另跑 `MARS_TEST_POSTGRES_URL` 对应模块测试。
 3. 反代 / 前端改动：`pnpm --filter @mars/web typecheck`、`pnpm test:web`、`pnpm --filter @mars/web test:ssr` 通过，并在**普通终端**跑通 `pnpm dev:web` 确认 `/login` → 登录 → 首页 SSR 无闪烁。
 4. 容器部署改动：校验改动的 Bash 脚本语法，并按[容器发布文档](docs/container-publishing.md)执行适用的容器验收。
-5. 仓库卫生：`git status` 确认无 `.env*`、`.cache/`、`node_modules/` 等不应提交的文件。
-6. 分支与发布：`dev` 受 Ruleset `protect-dev` 保护（Bypass list 留空，禁止直推），日常改动落在 `feature/*`，经 PR（Merge commit）通过 `Go checks` / `Web checks` 合入 `dev`；`main` 仅接受 `release/*`、`hotfix/*` 合并。发布时确保 `CHANGELOG.md`、`release/X.Y.Z`、`git tag vX.Y.Z` 与 `api version` 一致，回灌 `dev` 同样走 PR。
+5. 纯文档改动：对照代码核实新增或修改的接口、命令和验证说明，检查本地链接与 `git diff --check`。
+6. 仓库卫生：`git status` 确认无 `.env*`、`.cache/`、`node_modules/` 等不应提交的文件。
+7. 分支与发布：`dev` 受 Ruleset `protect-dev` 保护（Bypass list 留空，禁止直推），日常改动落在 `feature/*`，经 PR（Merge commit）通过 `Go checks` / `Web checks` 合入 `dev`；`main` 仅接受 `release/*`、`hotfix/*` 合并。发布时确保 `CHANGELOG.md`、`release/X.Y.Z`、`git tag vX.Y.Z` 与 `api version` 一致，回灌 `dev` 同样走 PR。
 
 **提交格式**：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`）。合并分支一律用 `merge:`（或 GitHub PR 默认 Merge commit 标题），**不得用 `feat:` 标记纯合并**；一次提交只做一件事，迁移与使用它的代码放在同一提交中。
 

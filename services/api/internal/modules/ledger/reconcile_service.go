@@ -482,6 +482,13 @@ func reviewReconciliation(
 			preview.Ready = false
 			continue
 		}
+		if _, err := findTxBusinessLink(ctx, tx, bookID, old.ID); err == nil {
+			preview.Deletes[i] = ReconcileDeletePreview{TransactionID: del.TransactionID, Issue: "business_link"}
+			preview.Ready = false
+			continue
+		} else if !errors.Is(err, ErrNotFound) {
+			return preview, nil, nil, err
+		}
 		deleteOlds[i] = old
 		deletingIDs[old.ID] = true
 		if old.Kind == "refund" {
