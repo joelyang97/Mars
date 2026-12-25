@@ -298,17 +298,7 @@ func (s *Service) PreviewExpense(ctx context.Context, userID string, in Transact
 		if err != nil {
 			return ExpensePreview{}, err
 		}
-		before, _, err := h.calculate(budget, "")
-		if err != nil {
-			return ExpensePreview{}, err
-		}
-		index := len(h.transactions)
-		for index > 0 && h.transactions[index-1].Date > in.Date {
-			index--
-		}
-		// An empty ID is reserved here for the candidate, after all existing transactions on that date.
-		h.transactions = slices.Insert(h.transactions, index, candidate)
-		after, entries, err := h.calculate(budget, in.CategoryID)
+		before, after, entries, err := h.previewExpense(budget, candidate)
 		if err != nil {
 			return ExpensePreview{}, err
 		}

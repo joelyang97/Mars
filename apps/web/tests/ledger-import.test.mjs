@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { identifyStatement, importChunks, importMoney, parseImportCSV, parseStatementTable } from '../app/utils/ledger-statement.ts'
+import { identifyStatement, importChunks, importMoney, parseImportCSV, parseStatementTable, readLedgerStatementAuto } from '../app/utils/ledger-statement.ts'
 
 const channels = [
   ['alipay', '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n2026-11-23 12:34:56,餐饮,小店,"午饭,两人",支出,20.00,余额,交易成功,ali0000001', 2000],
@@ -60,4 +60,16 @@ test('金额精确解析及分批请求空间', () => {
     assert.ok(size < 64 * 1024)
     assert.ok(keys.length <= 75)
   }
+})
+
+test('CSV 自动识别在读文件前校验大小，正常账单仅读取一次', async () => {
+  let reads = 0
+  const input = new File([channels[3][1]], 'unknown.csv')
+  const file = { name: input.name, size: input.size, arrayBuffer: () => { reads++; return input.arrayBuffer() } }
+  await assert.rejects(readLedgerStatementAuto({ ...file, size: 16 * 1024 * 1024 }), /15 MiB/)
+  assert.equal(reads, 0)
+  const result = await readLedgerStatementAuto(file)
+  assert.equal(result.source, 'icbc')
+  assert.equal(result.statement.rows.length, 1)
+  assert.equal(reads, 1)
 })

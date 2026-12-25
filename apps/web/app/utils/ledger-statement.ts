@@ -382,11 +382,25 @@ export function summarizeStatement(rows: StatementEntry[]): {
   }
 }
 
-export async function readLedgerStatement(file: File, source: ImportSource, password: string): Promise<Statement> {
+function validateStatementFile(file: File): void {
   if (file.size === 0 || file.size > 15 * 1024 * 1024) throw new Error('请选择 15 MiB 以内且非空的账单文件。')
-  const extension = '.' + file.name.split('.').at(-1)?.toLowerCase()
+}
+
+function decodeStatementCSV(buffer: ArrayBuffer): string[][] {
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
+  catch { text = new TextDecoder('gb18030', { fatal: true }).decode(buffer) }
+  return parseImportCSV(text)
+}
+
+export async function readLedgerStatement(file: File, source: ImportSource, password: string): Promise<Statement> {
+  validateStatementFile(file)
+  return parseLedgerStatement(file.name, source, password, await file.arrayBuffer())
+}
+
+async function parseLedgerStatement(name: string, source: ImportSource, password: string, buffer: ArrayBuffer, csv?: string[][]): Promise<Statement> {
+  const extension = '.' + name.split('.').at(-1)?.toLowerCase()
   if (!importSources[source].accept.split(',').includes(extension)) throw new Error('文件格式与所选渠道不匹配。')
-  const buffer = await file.arrayBuffer()
   const fileHash = await digest(buffer)
   let table: string[][]
   let scope = '该银行卡'
@@ -399,10 +413,7 @@ export async function readLedgerStatement(file: File, source: ImportSource, pass
     table = parsed.table
     scope = parsed.funding
   } else {
-    let text: string
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
-    catch { text = new TextDecoder('gb18030', { fatal: true }).decode(buffer) }
-    table = parseImportCSV(text)
+    table = csv ?? decodeStatementCSV(buffer)
     if (source === 'icbc') {
       const last4 = table.slice(0, 8).flat().join(' ').match(/(?:\*{3,}|尾号[\s:：]*)\s*(\d{4})\b/)?.[1]
       if (last4) scope = '银行卡尾号 ' + last4
@@ -431,19 +442,20 @@ export async function readLedgerStatement(file: File, source: ImportSource, pass
 }
 
 export async function readLedgerStatementAuto(file: File, preferredSource?: ImportSource, password = ''): Promise<{ source: ImportSource; statement: Statement }> {
+  validateStatementFile(file)
   const extension = '.' + file.name.split('.').at(-1)?.toLowerCase()
   let source = preferredSource ?? guessStatementSource(file.name)
+  let buffer: ArrayBuffer | undefined
+  let csv: string[][] | undefined
   if (!source && extension === '.csv') {
-    const buffer = await file.arrayBuffer()
-    let text: string
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer) }
-    catch { text = new TextDecoder('gb18030', { fatal: true }).decode(buffer) }
-    source = detectStatementSourceFromTable(parseImportCSV(text))
+    buffer = await file.arrayBuffer()
+    csv = decodeStatementCSV(buffer)
+    source = detectStatementSourceFromTable(csv)
   }
   if (!source) {
     throw new Error('未能自动识别该文件的账单渠道，请手动选择渠道后再解析。')
   }
-  const statement = await readLedgerStatement(file, source, password)
+  const statement = await parseLedgerStatement(file.name, source, password, buffer ?? await file.arrayBuffer(), csv)
   return { source, statement }
 }
 

@@ -12,7 +12,7 @@ import {
   parseAssetMinor,
   receivableKinds,
 } from '~/utils/ledger-assets'
-import { ledgerError } from '~/utils/ledger'
+import { ledgerError, ledgerMinorInput } from '~/utils/ledger'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '应收与负债 · Mars' })
@@ -147,8 +147,8 @@ function syncRepayFormToNextPeriod(detail: LoanDetail): void {
     repayForm.principal = ''
     repayForm.interest = ''
   } else {
-    repayForm.principal = nextSched ? (nextSched.principalMinor / 100).toFixed(2) : ''
-    repayForm.interest = nextSched ? (nextSched.interestMinor / 100).toFixed(2) : '0'
+    repayForm.principal = nextSched ? ledgerMinorInput(nextSched.principalMinor, detail.loan.currency) : ''
+    repayForm.interest = nextSched ? ledgerMinorInput(nextSched.interestMinor, detail.loan.currency) : '0'
   }
   repayForm.transactionId = ''
   repayForm.note = ''
@@ -220,9 +220,14 @@ async function submitRepayment(): Promise<void> {
       note: repayForm.note.trim(),
     })
     syncRepayFormToNextPeriod(activeLoan.value)
-    const linkRes = await api.linkableTransactions({ kind: 'expense', currency: activeLoan.value.loan.currency })
-    linkableExpenseTxs.value = linkRes.transactions
-    await refresh()
+    linkableExpenseTxs.value = []
+    try {
+      const linkRes = await api.linkableTransactions({ kind: 'expense', currency: activeLoan.value.loan.currency })
+      linkableExpenseTxs.value = linkRes.transactions
+      await refresh()
+    } catch {
+      detailErr.value = '还款已保存。重新打开详情可刷新可关联流水。'
+    }
   } catch (err: unknown) {
     detailErr.value = ledgerError(err, '记录还款失败')
   } finally {
@@ -361,7 +366,7 @@ async function openRecDetail(id: string): Promise<void> {
     activeRec.value = await api.receivableDetail(id)
     recEvForm.kind = 'collect'
     recEvForm.date = activeRec.value.book.today
-    recEvForm.amount = hidden.value ? '' : (activeRec.value.receivable.remainingMinor / 100).toFixed(2)
+    recEvForm.amount = hidden.value ? '' : ledgerMinorInput(activeRec.value.receivable.remainingMinor, activeRec.value.receivable.currency)
     recEvForm.accountId = normalAccounts.value[0]?.id ?? ''
     recEvForm.lossCategoryId = expenseCategories.value[0]?.id ?? ''
     recEvForm.transactionId = ''
@@ -397,10 +402,15 @@ async function submitRecEvent(): Promise<void> {
       note: recEvForm.note.trim(),
     })
     recEvForm.transactionId = ''
-    recEvForm.amount = hidden.value ? '' : (activeRec.value.receivable.remainingMinor / 100).toFixed(2)
-    const linkRes = await api.linkableTransactions({ kind: 'income', currency: activeRec.value.receivable.currency })
-    linkableIncomeTxs.value = linkRes.transactions
-    await refresh()
+    recEvForm.amount = hidden.value ? '' : ledgerMinorInput(activeRec.value.receivable.remainingMinor, activeRec.value.receivable.currency)
+    linkableIncomeTxs.value = []
+    try {
+      const linkRes = await api.linkableTransactions({ kind: 'income', currency: activeRec.value.receivable.currency })
+      linkableIncomeTxs.value = linkRes.transactions
+      await refresh()
+    } catch {
+      detailErr.value = '应收变动已保存。重新打开详情可刷新可关联流水。'
+    }
   } catch (err: unknown) {
     detailErr.value = ledgerError(err, '记录应收变动失败')
   } finally {

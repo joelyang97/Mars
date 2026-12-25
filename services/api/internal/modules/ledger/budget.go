@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -188,7 +189,7 @@ func orderBudgetTransactions(transactions []Transaction) []Transaction {
 }
 
 // Replay just the months with events and the requested month. Empty months only carry positive balances forward.
-func (h budgetHistory) calculate(result Budget, activityCategoryID string) (Budget, []budgetActivityEntry, error) {
+func (h budgetHistory) groupByMonth(result Budget) map[string]*budgetMonthEvents {
 	months := map[string]*budgetMonthEvents{result.Month: {}}
 	events := func(month string) *budgetMonthEvents {
 		if months[month] == nil {
@@ -210,86 +211,147 @@ func (h budgetHistory) calculate(result Budget, activityCategoryID string) (Budg
 		month := events(m.Month)
 		month.movements = append(month.movements, m)
 	}
-	keys := make([]string, 0, len(months))
-	for month := range months {
-		keys = append(keys, month)
-	}
-	slices.Sort(keys)
-	balances := make(map[string]budgetBalance, len(h.openings))
-	rows := make(map[string]BudgetCategory)
+	return months
+}
+
+type budgetReplay struct {
+	balances          map[string]budgetBalance
+	rows              map[string]BudgetCategory
+	funds, unassigned int64
+}
+
+func (h budgetHistory) applyMonth(state *budgetReplay, events *budgetMonthEvents, activityCategoryID string) ([]budgetActivityEntry, error) {
+	balances, rows, funds := state.balances, state.rows, state.funds
 	var entries []budgetActivityEntry
-	var funds int64
-	for _, month := range keys {
-		next := make(map[string]BudgetCategory)
-		for id, row := range rows {
-			if row.AvailableMinor > 0 {
-				next[id] = BudgetCategory{CarryoverMinor: row.AvailableMinor}
-			}
+	next := make(map[string]BudgetCategory)
+	for id, row := range rows {
+		if row.AvailableMinor > 0 {
+			next[id] = BudgetCategory{CarryoverMinor: row.AvailableMinor}
 		}
-		rows = next
-		for _, a := range months[month].openings {
-			balances[a.accountID] = budgetBalance{credit: a.credit, amount: a.balance}
-			if err := addBudgetAmount(&funds, budgetValue(a.credit, a.balance)); err != nil {
-				return Budget{}, nil, err
-			}
-		}
-		for _, t := range months[month].transactions {
-			used, err := applyBudgetTransaction(t, balances, &funds)
-			if err != nil {
-				return Budget{}, nil, err
-			}
-			applyUsage := t.Kind == "expense" || t.Kind == "refund"
-			catID := t.CategoryID
-			if ov, linked := h.linkOverrides[t.ID]; linked {
-				applyUsage = ov.applyUsage
-				if ov.categoryID != "" {
-					catID = ov.categoryID
-				}
-			}
-			if used != 0 && applyUsage && catID != "" {
-				row := rows[catID]
-				if err := addBudgetAmount(&row.NetUsedMinor, used); err != nil {
-					return Budget{}, nil, err
-				}
-				rows[catID] = row
-				if month == result.Month && catID == activityCategoryID {
-					entries = append(entries, budgetActivityEntry{t, BudgetEntry{t.ID, t.Date, t.Kind, t.AmountMinor, used}})
-				}
-			}
-		}
-		for _, m := range months[month].movements {
-			if err := applyBudgetMovement(rows, m.BudgetMovementInput); err != nil {
-				return Budget{}, nil, err
-			}
-		}
-		var assigned int64
-		for id, row := range rows {
-			if !budgetAmountInRange(row.NetAssignedMinor) || !budgetAmountInRange(row.NetUsedMinor) {
-				return Budget{}, nil, amountOutOfRange()
-			}
-			row.AvailableMinor = row.CarryoverMinor + row.NetAssignedMinor - row.NetUsedMinor
-			if !budgetAmountInRange(row.AvailableMinor) {
-				return Budget{}, nil, amountOutOfRange()
-			}
-			rows[id] = row
-			assigned += max(0, row.AvailableMinor)
-			if assigned > maxMinor*2 {
-				return Budget{}, nil, amountOutOfRange()
-			}
-		}
-		if !budgetAmountInRange(funds) || !budgetAmountInRange(funds-assigned) {
-			return Budget{}, nil, amountOutOfRange()
-		}
-		result.BudgetFundsMinor, result.UnassignedMinor = funds, funds-assigned
 	}
+	rows = next
+	for _, a := range events.openings {
+		balances[a.accountID] = budgetBalance{credit: a.credit, amount: a.balance}
+		if err := addBudgetAmount(&funds, budgetValue(a.credit, a.balance)); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range events.transactions {
+		used, err := applyBudgetTransaction(t, balances, &funds)
+		if err != nil {
+			return nil, err
+		}
+		applyUsage := t.Kind == "expense" || t.Kind == "refund"
+		catID := t.CategoryID
+		if ov, linked := h.linkOverrides[t.ID]; linked {
+			applyUsage = ov.applyUsage
+			if ov.categoryID != "" {
+				catID = ov.categoryID
+			}
+		}
+		if used != 0 && applyUsage && catID != "" {
+			row := rows[catID]
+			if err := addBudgetAmount(&row.NetUsedMinor, used); err != nil {
+				return nil, err
+			}
+			rows[catID] = row
+			if catID == activityCategoryID {
+				entries = append(entries, budgetActivityEntry{t, BudgetEntry{t.ID, t.Date, t.Kind, t.AmountMinor, used}})
+			}
+		}
+	}
+	for _, m := range events.movements {
+		if err := applyBudgetMovement(rows, m.BudgetMovementInput); err != nil {
+			return nil, err
+		}
+	}
+	var assigned int64
+	for id, row := range rows {
+		if !budgetAmountInRange(row.NetAssignedMinor) || !budgetAmountInRange(row.NetUsedMinor) {
+			return nil, amountOutOfRange()
+		}
+		row.AvailableMinor = row.CarryoverMinor + row.NetAssignedMinor - row.NetUsedMinor
+		if !budgetAmountInRange(row.AvailableMinor) {
+			return nil, amountOutOfRange()
+		}
+		rows[id] = row
+		assigned += max(0, row.AvailableMinor)
+		if assigned > maxMinor*2 {
+			return nil, amountOutOfRange()
+		}
+	}
+	if !budgetAmountInRange(funds) || !budgetAmountInRange(funds-assigned) {
+		return nil, amountOutOfRange()
+	}
+	state.rows, state.funds, state.unassigned = rows, funds, funds-assigned
+	return entries, nil
+}
+
+func (h budgetHistory) closeMonth(result Budget, state budgetReplay) Budget {
+	result.BudgetFundsMinor, result.UnassignedMinor = state.funds, state.unassigned
 	for _, c := range h.categories {
-		row, hasActivity := rows[c.ID]
+		row, hasActivity := state.rows[c.ID]
 		if !c.Archived || hasActivity {
 			row.CategoryID, row.Name, row.Archived = c.ID, c.Name, c.Archived
 			result.Categories = append(result.Categories, row)
 		}
 	}
-	return result, entries, nil
+	return result
+}
+
+func (h budgetHistory) replayBeforeMonth(result Budget, months map[string]*budgetMonthEvents) (budgetReplay, error) {
+	keys := make([]string, 0, len(months))
+	for month := range months {
+		if month < result.Month {
+			keys = append(keys, month)
+		}
+	}
+	slices.Sort(keys)
+	state := budgetReplay{balances: make(map[string]budgetBalance, len(h.openings))}
+	for _, month := range keys {
+		if _, err := h.applyMonth(&state, months[month], ""); err != nil {
+			return budgetReplay{}, err
+		}
+	}
+	return state, nil
+}
+
+func (h budgetHistory) calculate(result Budget, activityCategoryID string) (Budget, []budgetActivityEntry, error) {
+	months := h.groupByMonth(result)
+	state, err := h.replayBeforeMonth(result, months)
+	if err != nil {
+		return Budget{}, nil, err
+	}
+	entries, err := h.applyMonth(&state, months[result.Month], activityCategoryID)
+	if err != nil {
+		return Budget{}, nil, err
+	}
+	return h.closeMonth(result, state), entries, nil
+}
+
+func (h budgetHistory) previewExpense(result Budget, candidate Transaction) (Budget, Budget, []budgetActivityEntry, error) {
+	months := h.groupByMonth(result)
+	before, err := h.replayBeforeMonth(result, months)
+	if err != nil {
+		return Budget{}, Budget{}, nil, err
+	}
+	after := before
+	after.balances = maps.Clone(before.balances)
+	month := months[result.Month]
+	if _, err := h.applyMonth(&before, month, ""); err != nil {
+		return Budget{}, Budget{}, nil, err
+	}
+	index := len(month.transactions)
+	for index > 0 && month.transactions[index-1].Date > candidate.Date {
+		index--
+	}
+	// A preview candidate follows the existing postings on its date.
+	month.transactions = slices.Insert(month.transactions, index, candidate)
+	entries, err := h.applyMonth(&after, month, candidate.CategoryID)
+	if err != nil {
+		return Budget{}, Budget{}, nil, err
+	}
+	return h.closeMonth(result, before), h.closeMonth(result, after), entries, nil
 }
 
 func applyBudgetMovement(rows map[string]BudgetCategory, in BudgetMovementInput) error {

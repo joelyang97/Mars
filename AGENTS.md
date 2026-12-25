@@ -26,7 +26,7 @@ Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`c
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
 | Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理边界、账单解析与对账、金额和资产 CSV、SSR Cookie 续期以及资产概览独立渲染 |
 | Web 类型检查 | `pnpm --filter @mars/web typecheck` | CI 与前端构建均执行 Nuxt / Vue 严格类型检查 |
-| 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关 RSS 轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
+| 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关闭 RSS 和汇率轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
 
 **PowerShell 与编码**。运行 Windows 脚本使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <path>`。保持 Windows PowerShell 5.1 与 pwsh 7 兼容，`.ps1` 使用 **UTF-8 BOM + LF**，便于 5.1 正确读取中文。
 

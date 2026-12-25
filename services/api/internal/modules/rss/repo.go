@@ -174,12 +174,14 @@ func (r *Repo) SaveFetch(ctx context.Context, feed Feed, items []Item, fetchedAt
 	}
 	rows.Close()
 	insert, drop, total := retentionPlan(existing, items, keep)
-	for _, item := range insert {
-		_, err := tx.Exec(ctx, `
-			INSERT INTO rss_items (id, feed_id, guid, title, summary, link, published_at)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
-			item.ID, feed.ID, item.GUID, item.Title, item.Summary, item.Link, item.PublishedAt)
-		if err != nil {
+	if len(insert) > 0 {
+		var batch pgx.Batch
+		for _, item := range insert {
+			batch.Queue(`INSERT INTO rss_items (id, feed_id, guid, title, summary, link, published_at)
+				VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`,
+				item.ID, feed.ID, item.GUID, item.Title, item.Summary, item.Link, item.PublishedAt)
+		}
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return 0, 0, err
 		}
 	}

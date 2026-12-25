@@ -225,9 +225,14 @@ async function submitTransfer(): Promise<void> {
     })
     trForm.amount = ''
     trForm.transactionId = ''
-    const linkRes = await api.linkableTransactions({ currency: activeDetail.value.account.currency })
-    linkableTxs.value = linkRes.transactions
-    await refresh()
+    linkableTxs.value = []
+    try {
+      const linkRes = await api.linkableTransactions({ currency: activeDetail.value.account.currency })
+      linkableTxs.value = linkRes.transactions
+      await refresh()
+    } catch {
+      detailErr.value = '投资转账已保存。重新打开详情可刷新可关联流水。'
+    }
   } catch (err: unknown) {
     detailErr.value = ledgerError(err, '记录投资转账失败')
   } finally {

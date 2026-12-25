@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -332,9 +333,6 @@ func fromRSS(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 	}
 	out := ParsedFeed{Title: cleanText(title, maxFeedTitleRunes)}
 	for _, it := range doc.Channel.Items {
-		if len(out.Items) >= maxItemsPerFeed {
-			break
-		}
 		link := boundLink(it.Link)
 		guid := boundGUID(it.GUID)
 		if guid == "" {
@@ -355,15 +353,13 @@ func fromRSS(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 			PublishedAt: published,
 		})
 	}
+	out.Items = newestParsedItems(out.Items)
 	return out
 }
 
 func fromAtom(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 	out := ParsedFeed{Title: cleanText(doc.Title, maxFeedTitleRunes)}
 	for _, e := range doc.Entries {
-		if len(out.Items) >= maxItemsPerFeed {
-			break
-		}
 		link := boundLink(atomLink(e.Links))
 		guid := boundGUID(e.ID)
 		if guid == "" {
@@ -390,6 +386,25 @@ func fromAtom(doc feedDocument, fetchedAt time.Time) ParsedFeed {
 			Link:        link,
 			PublishedAt: published,
 		})
+	}
+	out.Items = newestParsedItems(out.Items)
+	return out
+}
+
+func newestParsedItems(items []ParsedItem) []ParsedItem {
+	slices.SortStableFunc(items, func(a, b ParsedItem) int {
+		return b.PublishedAt.Compare(a.PublishedAt)
+	})
+	seen := make(map[string]bool, min(len(items), maxItemsPerFeed))
+	out := items[:0]
+	for _, item := range items {
+		if !seen[item.GUID] {
+			seen[item.GUID] = true
+			out = append(out, item)
+			if len(out) == maxItemsPerFeed {
+				break
+			}
+		}
 	}
 	return out
 }

@@ -41,7 +41,9 @@ func addMonthsDate(dateStr string, months int) string {
 	if err != nil {
 		return dateStr
 	}
-	return t.AddDate(0, months, 0).Format(time.DateOnly)
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, months, 0)
+	lastDay := first.AddDate(0, 1, -1).Day()
+	return first.AddDate(0, 0, min(t.Day(), lastDay)-1).Format(time.DateOnly)
 }
 
 func roundMinor(v float64) int64 {
@@ -241,7 +243,12 @@ func ReplayHoldingTrades(trades []InvestmentTrade, asOfDate string) (HoldingPosi
 			sorted = append(sorted, t)
 		}
 	}
-	slices.SortFunc(sorted, func(a, b InvestmentTrade) int {
+	sortHoldingTrades(sorted)
+	return replaySortedHoldingTrades(sorted, cny)
+}
+
+func sortHoldingTrades(trades []InvestmentTrade) {
+	slices.SortFunc(trades, func(a, b InvestmentTrade) int {
 		if a.Date != b.Date {
 			return strings.Compare(a.Date, b.Date)
 		}
@@ -253,7 +260,9 @@ func ReplayHoldingTrades(trades []InvestmentTrade, asOfDate string) (HoldingPosi
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+}
 
+func replaySortedHoldingTrades(sorted []InvestmentTrade, currency string) (HoldingPosition, error) {
 	qty := new(big.Rat)
 	costRat := new(big.Rat) // in minor units
 	var realized int64
@@ -317,9 +326,10 @@ func ReplayHoldingTrades(trades []InvestmentTrade, asOfDate string) (HoldingPosi
 	costMinor := ratToMinor(costRat)
 	avgCost := new(big.Rat)
 	if qty.Sign() > 0 {
-		// avgCost in major currency units per 1 share/unit (costMinor / 100 / qty)
 		avgCost.Quo(costRat, qty)
-		avgCost.Quo(avgCost, big.NewRat(100, 1))
+		if currency != "JPY" {
+			avgCost.Quo(avgCost, big.NewRat(100, 1))
+		}
 	}
 	return HoldingPosition{
 		Quantity:           qty,

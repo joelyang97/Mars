@@ -40,6 +40,7 @@ import type {
 import {
   detectCrossAccountTransferPairs,
   reconcileAccountStatement,
+  reconciliationFitsRequest,
   statementSignedDelta,
 } from '~/utils/ledger-reconcile'
 
@@ -105,6 +106,7 @@ interface AccountReviewState {
   preview?: LedgerReconcilePreview
   previewing: boolean
   previewError: string
+  snapshotStale?: boolean
   settled?: LedgerReconcileResult
   retryCommit?: { batch: LedgerReconcileBatch; token: string; operationId: string }
 }
@@ -383,7 +385,9 @@ function initAccountReviewState(config: AccountScopeConfig, snapshot: LedgerReco
   const discrepancyActions: Record<string, DiscrepancyAction> = {}
   for (const item of diff.discrepancies) {
     const billKind = item.bill.kind
-    discrepancyActions[item.id] = (!billKind || billKind === item.system.kind) ? 'update' : 'replace'
+    discrepancyActions[item.id] = (!billKind || billKind === item.system.kind)
+      ? 'update'
+      : billKind === 'refund' || billKind === 'transfer' ? 'keep' : 'replace'
   }
   const extraActions: Record<string, ExtraAction> = {}
   for (const sys of diff.extraInSystem) {
@@ -597,19 +601,18 @@ function buildBatchForState(state: AccountReviewState): {
       })
       continue
     }
+    if (disc.bill.kind === 'refund' || disc.bill.kind === 'transfer') {
+      localBlockedCount++
+      continue
+    }
     if (action === 'replace') {
       deletes.push({ transactionId: disc.system.id, expectedVersion: disc.system.version })
       const delta = statementSignedDelta(disc.bill)
-      const kind: LedgerKind = disc.bill.kind || (delta < 0 ? 'expense' : 'income')
-      const input: ImportInput = kind === 'income' || kind === 'expense'
-        ? {
-            kind, date: disc.bill.date, amountMinor: disc.bill.amountMinor, note: disc.bill.note,
-            accountId: state.accountId, categoryId: kind === 'expense' ? spendCategory.value : incomeCategory.value,
-          }
-        : {
-            kind: 'expense', date: disc.bill.date, amountMinor: disc.bill.amountMinor, note: disc.bill.note,
-            accountId: state.accountId, categoryId: spendCategory.value,
-          }
+      const kind = disc.bill.kind ?? (delta < 0 ? 'expense' : 'income')
+      const input: ImportInput = {
+        kind, date: disc.bill.date, amountMinor: disc.bill.amountMinor, note: disc.bill.note,
+        accountId: state.accountId, categoryId: kind === 'expense' ? spendCategory.value : incomeCategory.value,
+      }
       rows.push({
         key: disc.bill.key,
         digest: disc.bill.digest,
@@ -712,6 +715,12 @@ async function refreshPreviewForState(state: AccountReviewState, signal?: AbortS
     state.previewError = '当前非新增变更超过 75 笔，请先减少部分操作分次处理。'
     return
   }
+  if (!reconciliationFitsRequest(batch)) {
+    state.previewing = false
+    state.preview = undefined
+    state.previewError = '对账范围超过单次请求上限，请缩短对账日期区间。'
+    return
+  }
   state.previewing = true
   state.previewError = ''
   try {
@@ -788,6 +797,7 @@ function issueLabel(code: string | undefined): string {
     case 'missing_target': return '目标流水已变化，请刷新快照'
     case 'kind_changed': return '交易类型不一致，请选择「删旧建新」'
     case 'has_refunds': return '该支出已有关联退款，不能单独删除（请保留或同时删除退款）'
+    case 'business_link': return '请先解除该流水的资产关联'
     case 'wrong_account': return '流水未涉及当前对账账户'
     case 'invalid_fields': return '请核对日期、账户、分类或汇率'
     case 'ledger_rules': return '不符合现有记账规则'
@@ -802,6 +812,23 @@ async function reloadAccountSnapshot(state: AccountReviewState): Promise<void> {
     endDate: state.config.endDate,
   })
   const refreshed = initAccountReviewState(state.config, snapshot)
+  for (const key of Object.keys(refreshed.missingEdits)) {
+    const edit = state.missingEdits[key]
+    if (edit) refreshed.missingEdits[key] = edit
+  }
+  const previousVersions = new Map(state.snapshot.transactions.map(tx => [tx.id, tx.version]))
+  for (const item of refreshed.diff.discrepancies) {
+    const previous = state.discrepancyActions[item.id]
+    const sameVersion = previous && previousVersions.get(item.system.id) === item.system.version
+    refreshed.discrepancyActions[item.id] = sameVersion ? previous : 'keep'
+  }
+  for (const tx of refreshed.diff.extraInSystem) {
+    const sameVersion = previousVersions.get(tx.id) === tx.version
+    refreshed.extraActions[tx.id] = sameVersion ? state.extraActions[tx.id] ?? 'keep' : 'keep'
+  }
+  for (const { bill } of refreshed.diff.matchedUnlinked) {
+    if (state.unlinkKeys[bill.key]) refreshed.unlinkKeys[bill.key] = true
+  }
   state.snapshot = refreshed.snapshot
   state.diff = refreshed.diff
   state.missingEdits = refreshed.missingEdits
@@ -810,24 +837,34 @@ async function reloadAccountSnapshot(state: AccountReviewState): Promise<void> {
   state.unlinkKeys = refreshed.unlinkKeys
   state.preview = undefined
   state.retryCommit = undefined
+  state.snapshotStale = false
 }
 
 async function commitSingleAccount(state: AccountReviewState): Promise<boolean> {
   pageError.value = ''
   const built = buildBatchForState(state)
-  if (built.localBlockedCount > 0) {
+  if (!reconciliationFitsRequest(state.retryCommit?.batch ?? built.batch)) {
+    pageError.value = '对账范围超过单次请求上限，请缩短对账日期区间。'
+    return false
+  }
+  if (built.localBlockedCount > 0 && !state.retryCommit) {
     pageError.value = `${accountName(state.accountId)} 存在 ${built.localBlockedCount} 笔信息不完整的待导入流水，请展开补齐或取消勾选。`
     return false
   }
 
   // 若存在超过 75 笔的超额新增流水，先分批通过共享 imports/commit 入账，再刷新快照完成最终对账提交
-  if (built.excessCreates.length > 0) {
+  if (!state.retryCommit && built.excessCreates.length > 0) {
     const chunks = importChunks(built.excessCreates)
     for (let i = 0; i < chunks.length; i++) {
       const keys = new Set(chunks[i] || [])
       const rows = built.excessCreates.filter(r => keys.has(r.key))
       submittingProgress.value = `${accountName(state.accountId)}：正在分批预导入漏记流水 (${i + 1}/${chunks.length})…`
       const importPreview = await api.previewImport({ rows })
+      if (importPreview.rows.some(row => !row.ready && row.status !== 'duplicate')) {
+        await reloadAccountSnapshot(state)
+        pageError.value = '部分分批导入流水无法入账，请核对退款关联或缩短对账日期区间。'
+        return false
+      }
       await api.commitImport({
         batch: { rows },
         token: importPreview.token,
@@ -836,10 +873,20 @@ async function commitSingleAccount(state: AccountReviewState): Promise<boolean> 
     }
     submittingProgress.value = `${accountName(state.accountId)}：正在刷新对账快照…`
     await reloadAccountSnapshot(state)
+    const refreshedBatch = buildBatchForState(state).batch
+    if (JSON.stringify([built.batch.rows, built.batch.deletes]) !== JSON.stringify([refreshedBatch.rows, refreshedBatch.deletes])) {
+      pageError.value = '分批导入后，待确认操作发生变化，请核对并重新确认。'
+      return false
+    }
   }
 
   // 每次提交前确保拿到最新 preview token
   const latestBuilt = buildBatchForState(state)
+  if (!state.retryCommit && (latestBuilt.localBlockedCount || latestBuilt.excessCreates.length ||
+    !reconciliationFitsRequest(latestBuilt.batch))) {
+    pageError.value = '刷新后仍有未处理的流水，请重新核对后确认。'
+    return false
+  }
   submittingProgress.value = `正在提交「${accountName(state.accountId)}」的对账确认…`
   const preview = state.retryCommit
     ? undefined
@@ -863,15 +910,6 @@ async function commitSingleAccount(state: AccountReviewState): Promise<boolean> 
     state.settled = result
 
     // 如果本账户创建了跨账户联动转账，刷新涉及的对端未确认账户快照以便自动转为 link
-    const touchedCounterIds = new Set<string>()
-    for (const pair of crossTransferPairs.value) {
-      if (pair.fromAccountId === state.accountId) touchedCounterIds.add(pair.toAccountId)
-    }
-    for (const other of reviewStates.value) {
-      if (!other.settled && touchedCounterIds.has(other.accountId)) {
-        await reloadAccountSnapshot(other)
-      }
-    }
     return true
   } catch (cause) {
     const status = typeof cause === 'object' && cause !== null && 'statusCode' in cause ? cause.statusCode : undefined
@@ -885,12 +923,45 @@ async function commitSingleAccount(state: AccountReviewState): Promise<boolean> 
   }
 }
 
+function pendingTransferSources(accountId: string): string[] {
+  return crossTransferPairs.value.filter(pair => pair.toAccountId === accountId && reviewStates.value.some(other =>
+    other.accountId === pair.fromAccountId && other.missingEdits[pair.outBillKey]?.selected))
+    .map(pair => pair.fromAccountId)
+}
+
+async function commitSingleAccountAndRefresh(state: AccountReviewState): Promise<boolean> {
+  const pairs = crossTransferPairs.value
+  if (!state.snapshotStale && pendingTransferSources(state.accountId).length > 0) {
+    pageError.value = '请先确认关联转账的转出账户。'
+    return false
+  }
+  const counterpartIds = new Set(pairs.filter(pair => pair.fromAccountId === state.accountId &&
+    state.missingEdits[pair.outBillKey]?.selected).map(pair => pair.toAccountId))
+  const counterparts = reviewStates.value.filter(other => !other.settled && counterpartIds.has(other.accountId))
+  try {
+    if (state.snapshotStale) {
+      await reloadAccountSnapshot(state)
+      pageError.value = '已刷新关联转账的账户流水，请重新核对后确认。'
+      return false
+    }
+    for (const other of counterparts) other.snapshotStale = true
+    const committed = await commitSingleAccount(state)
+    for (const other of counterparts) await reloadAccountSnapshot(other)
+    return committed
+  } catch (cause) {
+    pageError.value = state.settled
+      ? '对账已保存。读取对端流水失败，请重新核对后继续。'
+      : ledgerError(cause, '对账处理中断，请重新核对快照。')
+    return false
+  }
+}
+
 async function confirmActiveAccount(): Promise<void> {
   const current = activeReview.value
   if (!current || current.settled || submitting.value) return
   submitting.value = true
   try {
-    const ok = await commitSingleAccount(current)
+    const ok = await commitSingleAccountAndRefresh(current)
     if (ok) {
       await refreshOptions()
       const nextUnsettled = reviewStates.value.find(r => !r.settled)
@@ -912,15 +983,17 @@ async function confirmAllAccounts(): Promise<void> {
   submitting.value = true
   pageError.value = ''
   try {
-    // 跨账户转账的转出侧优先提交，确保转入侧随后自动关联防重
-    const outflowIds = new Set(crossTransferPairs.value.map(p => p.fromAccountId))
-    const ordered = [...reviewStates.value]
-      .filter(r => !r.settled)
-      .sort((a, b) => Number(outflowIds.has(b.accountId)) - Number(outflowIds.has(a.accountId)))
-
-    for (const state of ordered) {
+    const pending = reviewStates.value.filter(state => !state.settled)
+    while (pending.length) {
+      const index = pending.findIndex(state => state.snapshotStale || !pendingTransferSources(state.accountId).length)
+      if (index < 0) {
+        pageError.value = '这些账户互有待确认转账。请按日期分段核对，先完成一侧的转出。'
+        return
+      }
+      const [state] = pending.splice(index, 1)
+      if (!state) break
       activeAccountId.value = state.accountId
-      const ok = await commitSingleAccount(state)
+      const ok = await commitSingleAccountAndRefresh(state)
       if (!ok) {
         await refreshOptions()
         return
@@ -1392,6 +1465,9 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
                   <p v-if="previewRowByKey(activeReview, disc.bill.key)?.issue" class="ledger-error">
                     {{ issueLabel(previewRowByKey(activeReview, disc.bill.key)?.issue) }}
                   </p>
+                  <p v-if="(disc.bill.kind === 'refund' || disc.bill.kind === 'transfer') && disc.bill.kind !== disc.system.kind" class="ledger-muted">
+                    请保留现有流水，并在流水页核实退款原单或转账对端后处理。
+                  </p>
                   <div v-if="!activeReview.settled" class="ledger-actions">
                     <button
                       v-if="!disc.bill.kind || disc.bill.kind === disc.system.kind"
@@ -1401,12 +1477,14 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
                       @click="setDiscrepancyAction(disc.id, 'update')"
                     >以账单修正系统</button>
                     <button
+                      v-if="disc.bill.kind !== 'refund' && disc.bill.kind !== 'transfer'"
                       class="ledger-button"
                       type="button"
                       :aria-pressed="activeReview.discrepancyActions[disc.id] === 'replace'"
                       @click="setDiscrepancyAction(disc.id, 'replace')"
                     >删旧建新</button>
                     <button
+                      v-if="disc.bill.kind !== 'refund' && disc.bill.kind !== 'transfer'"
                       class="ledger-button"
                       type="button"
                       :aria-pressed="activeReview.discrepancyActions[disc.id] === 'split'"

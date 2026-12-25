@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -59,7 +60,7 @@ func normalizeTransaction(in TransactionInput, today string) (TransactionInput, 
 }
 
 func accountForTransaction(ctx context.Context, tx pgx.Tx, bookID, id, date string, allowArchived bool) (Account, error) {
-	a, err := findAccount(ctx, tx, bookID, id)
+	a, err := findAccountMetadata(ctx, tx, bookID, id)
 	if err != nil {
 		return a, err
 	}
@@ -137,6 +138,13 @@ func validateRefundReference(ctx context.Context, tx pgx.Tx, bookID string, in *
 	if original.Kind != "expense" || in.Date < original.Date {
 		return validation("退款必须关联原支出，且日期不能早于原支出")
 	}
+	if old.ID == "" && original.ID != "" {
+		if _, err := findTxBusinessLink(ctx, tx, bookID, original.ID); err == nil {
+			return conflict("ledger_business_link_conflict", "请解除原支出的资产关联后再登记退款")
+		} else if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
 	allowArchived := in.AccountID == original.AccountID || in.AccountID == old.AccountID
 	a, err := accountForTransaction(ctx, tx, bookID, in.AccountID, in.Date, allowArchived)
 	if err != nil {
@@ -200,6 +208,19 @@ func prepareTransactionUpdate(ctx context.Context, tx pgx.Tx, bookID string, old
 	if err := validateTransactionRefs(ctx, tx, bookID, &entry, old); err != nil {
 		return Transaction{}, err
 	}
+	if !equalImportPosting(old, entry) {
+		link, err := findTxBusinessLink(ctx, tx, bookID, old.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return Transaction{}, err
+		}
+		if err == nil {
+			// Loan repayment amount corrections are shown as pending review.
+			onlyAmountChanged := old.Date == entry.Date && old.AccountID == entry.AccountID && old.Currency == entry.Currency
+			if link.BusinessType != "loan_repayment" || !onlyAmountChanged {
+				return Transaction{}, conflict("ledger_business_link_conflict", "请解除资产关联后再修改流水")
+			}
+		}
+	}
 	if old.Kind == "expense" && (in.Date > old.Date || in.AmountMinor < old.AmountMinor || entry.Currency != old.Currency) {
 		refunds, err := refundsForExpense(ctx, tx, bookID, old.ID)
 		if err != nil {
@@ -227,7 +248,11 @@ func validateTransactionAmounts(ctx context.Context, tx pgx.Tx, bookID string, t
 	if t.Kind == "transfer" {
 		return nil
 	}
-	s, err := sumTransactions(ctx, tx, bookID, TransactionFilter{Month: t.Date[:7], Currency: t.Currency})
+	return validateMonthAmounts(ctx, tx, bookID, t.Date[:7], t.Currency)
+}
+
+func validateMonthAmounts(ctx context.Context, tx pgx.Tx, bookID, month, currency string) error {
+	s, err := sumTransactions(ctx, tx, bookID, TransactionFilter{Month: month, Currency: currency})
 	if err != nil {
 		return err
 	}

@@ -38,13 +38,17 @@ func (s *Service) Investments(ctx context.Context, userID, rawDate string) (Inve
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
-		if err != nil {
+		var data bookAssetData
+		var batch pgx.Batch
+		fxRatesQuery(bookID).queue(&batch, &data.fxRates)
+		data.queueInvestments(&batch, bookID)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return res, err
 		}
+		data.indexInvestments()
 		fxMap := resolveFXForDate(data.fxRates, asOf)
 		for _, acc := range data.invAccounts {
-			eval, _ := evaluateInvestmentAccountOn(acc, asOf, data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+			eval, _ := evaluateInvestmentAccountOn(acc, asOf, data.investmentHistory)
 			res.Accounts = append(res.Accounts, eval)
 			if acc.Mode == "detailed" {
 				res.DetailedAccountCount++
@@ -145,25 +149,16 @@ func (s *Service) InvestmentAccountDetail(ctx context.Context, userID, rawID, ra
 		if err != nil {
 			return InvestmentAccountDetail{}, err
 		}
-		allTrades, err := listInvestmentTrades(ctx, tx, bookID, "")
+		accTrades, err := investmentTradesQuery(bookID, "", id).read(ctx, tx)
 		if err != nil {
 			return InvestmentAccountDetail{}, err
 		}
-		quotes, err := listInvestmentQuotes(ctx, tx, bookID)
+		quotes, err := investmentQuotesQuery(bookID, id).read(ctx, tx)
 		if err != nil {
 			return InvestmentAccountDetail{}, err
 		}
-		holdingIDs := make(map[string]bool, len(holdings))
-		for _, h := range holdings {
-			holdingIDs[h.ID] = true
-		}
-		accTrades := make([]InvestmentTrade, 0)
-		for _, t := range allTrades {
-			if holdingIDs[t.HoldingID] {
-				accTrades = append(accTrades, t)
-			}
-		}
-		eval, evalHoldings := evaluateInvestmentAccountOn(acc, asOf, vals, transfers, holdings, accTrades, quotes)
+		history := indexInvestmentHistory(vals, transfers, holdings, accTrades, quotes)
+		eval, evalHoldings := evaluateInvestmentAccountOn(acc, asOf, history)
 		if evalHoldings == nil {
 			evalHoldings = []InvestmentHolding{}
 		}
@@ -479,8 +474,13 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
-		if err != nil {
+		var data bookAssetData
+		var batch pgx.Batch
+		fxRatesQuery(bookID).queue(&batch, &data.fxRates)
+		loansQuery(bookID).queue(&batch, &data.loans)
+		loanRepaymentsQuery(bookID, "").queue(&batch, &data.loanRepayments)
+		data.queuePhysicalAssets(&batch, bookID)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return res, err
 		}
 		loanByID := make(map[string]Loan, len(data.loans))
