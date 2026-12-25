@@ -31,23 +31,34 @@ const changeLoading = ref(false)
 const changeError = ref('')
 const changeData = ref<NetWorthChange | null>(null)
 
-const { data, pending, error, refresh } = await useAsyncData(
+const { data: overview, pending, error, refresh } = await useAsyncData(
   'ledger:assets:overview',
-  async (_app, { signal }) => {
-    const [overview, trend] = await Promise.all([
-      api.overview(selectedDate.value || undefined, signal),
-      api.trend(granularity.value, selectedDate.value || undefined, signal),
-    ])
-    if (!selectedDate.value && overview.asOfDate) {
-      selectedDate.value = overview.asOfDate
-    }
-    return { overview, trend }
-  },
-  { watch: [selectedDate, granularity] },
+  (_app, { signal }) => api.overview(selectedDate.value || undefined, signal),
+  { watch: [selectedDate] },
 )
 
-const overview = computed(() => data.value?.overview ?? null)
-const trend = computed(() => data.value?.trend ?? null)
+const reportDate = computed({
+  get: () => selectedDate.value || overview.value?.asOfDate || '',
+  set: (date: string) => {
+    if (date !== (selectedDate.value || overview.value?.asOfDate || '')) selectedDate.value = date
+  },
+})
+
+const trendDate = computed(() => {
+  const report = overview.value
+  return report?.hasAnyAccounts && !report.beforeEarliestOpening ? report.asOfDate : undefined
+})
+const { data: trendResult, error: trendError, refresh: refreshTrend } = useLazyAsyncData(
+  'ledger:assets:trend',
+  async (_app, { signal }) => ({
+    trend: trendDate.value ? await api.trend(granularity.value, trendDate.value, signal) : null,
+  }),
+  { server: false, watch: [trendDate, granularity] },
+)
+const trend = computed(() => {
+  const result = trendResult.value?.trend
+  return result?.asOfDate === trendDate.value && result?.granularity === granularity.value ? result : null
+})
 
 const filteredItems = computed<AssetItem[]>(() => {
   const items = overview.value?.items ?? []
@@ -180,7 +191,7 @@ function priorityLabel(p: 'overdue' | 'upcoming' | 'review'): string {
         <label class="ledger-field assets-date-field">
           报表日期
           <input
-            v-model="selectedDate"
+            v-model="reportDate"
             type="date"
             :max="overview?.book.today"
           >
@@ -219,7 +230,7 @@ function priorityLabel(p: 'overdue' | 'upcoming' | 'review'): string {
 
         <div v-else-if="overview.beforeEarliestOpening" class="ledger-empty">
           <p>所选日期（{{ overview.asOfDate }}）早于最早账户期初日期（{{ overview.earliestOpeningDate }}），请改选日期。</p>
-          <button class="ledger-button" type="button" @click="selectedDate = overview.book.today">回到今天</button>
+          <button class="ledger-button" type="button" @click="reportDate = overview.book.today">回到今天</button>
         </div>
 
         <template v-else>
@@ -356,7 +367,7 @@ function priorityLabel(p: 'overdue' | 'upcoming' | 'review'): string {
           </section>
 
           <!-- Net Worth Trend -->
-          <section v-if="trend" class="assets-card">
+          <section class="assets-card">
             <div class="ledger-section-head">
               <h2>净资产趋势</h2>
               <div class="ledger-actions">
@@ -372,14 +383,19 @@ function priorityLabel(p: 'overdue' | 'upcoming' | 'review'): string {
                 </button>
               </div>
             </div>
-            <div class="assets-trend-bars" role="list" aria-label="净资产趋势柱状图">
+            <div v-if="trendError" role="alert">
+              <p class="ledger-error">{{ ledgerError(trendError, '无法读取净资产趋势，请稍后重试。') }}</p>
+              <button class="ledger-button" type="button" @click="refreshTrend()">重试趋势</button>
+            </div>
+            <p v-else-if="!trend" class="ledger-muted" role="status">正在加载净资产趋势…</p>
+            <div v-if="trend" class="assets-trend-bars" role="list" aria-label="净资产趋势柱状图">
               <button
                 v-for="pt in trend.points"
                 :key="pt.date"
                 type="button"
                 class="assets-trend-col"
                 :class="{ 'assets-trend-active': pt.date === overview.asOfDate }"
-                @click="selectedDate = pt.date"
+                @click="reportDate = pt.date"
               >
                 <span class="assets-trend-bar-wrap">
                   <span
@@ -393,9 +409,9 @@ function priorityLabel(p: 'overdue' | 'upcoming' | 'review'): string {
                 <small>{{ pt.label }}</small>
               </button>
             </div>
-            <ul class="assets-trend-list">
+            <ul v-if="trend" class="assets-trend-list">
               <li v-for="pt in trend.points" :key="`list-${pt.date}`">
-                <button type="button" class="assets-link-btn" @click="selectedDate = pt.date">{{ pt.date }}</button>
+                <button type="button" class="assets-link-btn" @click="reportDate = pt.date">{{ pt.date }}</button>
                 <span class="ledger-amount">
                   <template v-if="pt.totalNetWorthMinor !== null">{{ formatAssetMoney(pt.totalNetWorthMinor, 'CNY', hidden) }}</template>
                   <template v-else>未折算（人民币 {{ formatAssetMoney(pt.cnyNetWorthMinor, 'CNY', hidden) }}）</template>
