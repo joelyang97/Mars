@@ -46,6 +46,7 @@ type bookAssetData struct {
 	physicalVals        []PhysicalValuation
 	earliestOpeningDate string
 	accountSnapshots    map[string][]AccountSnapshot
+	investmentHistory   investmentHistory
 }
 
 // Load independent reads in one batch on the caller's transaction snapshot.
@@ -58,20 +59,35 @@ func loadBookAssetData(ctx context.Context, tx pgx.Tx, bookID string, dates ...s
 	loanAdjustmentsQuery(bookID).queue(&batch, &data.loanAdjustments)
 	receivablesQuery(bookID).queue(&batch, &data.receivables)
 	receivableEventsQuery(bookID, "").queue(&batch, &data.receivableEvents)
-	investmentAccountsQuery(bookID).queue(&batch, &data.invAccounts)
-	investmentValuationsQuery(bookID, "").queue(&batch, &data.invValuations)
-	investmentTransfersQuery(bookID, "").queue(&batch, &data.invTransfers)
-	investmentHoldingsQuery(bookID, "").queue(&batch, &data.invHoldings)
-	investmentTradesQuery(bookID, "").queue(&batch, &data.invTrades)
-	investmentQuotesQuery(bookID).queue(&batch, &data.invQuotes)
-	physicalAssetsQuery(bookID).queue(&batch, &data.physicalAssets)
-	physicalValuationsQuery(bookID, "").queue(&batch, &data.physicalVals)
+	data.queueInvestments(&batch, bookID)
+	data.queuePhysicalAssets(&batch, bookID)
 	if len(dates) > 0 {
 		data.accountSnapshots = make(map[string][]AccountSnapshot, len(dates))
 		queueAccountSnapshots(&batch, bookID, dates, &data)
 	}
 	err := tx.SendBatch(ctx, &batch).Close()
+	if err == nil {
+		data.indexInvestments()
+	}
 	return data, err
+}
+
+func (data *bookAssetData) queueInvestments(batch *pgx.Batch, bookID string) {
+	investmentAccountsQuery(bookID).queue(batch, &data.invAccounts)
+	investmentValuationsQuery(bookID, "").queue(batch, &data.invValuations)
+	investmentTransfersQuery(bookID, "").queue(batch, &data.invTransfers)
+	investmentHoldingsQuery(bookID, "").queue(batch, &data.invHoldings)
+	investmentTradesQuery(bookID, "", "").queue(batch, &data.invTrades)
+	investmentQuotesQuery(bookID, "").queue(batch, &data.invQuotes)
+}
+
+func (data *bookAssetData) queuePhysicalAssets(batch *pgx.Batch, bookID string) {
+	physicalAssetsQuery(bookID).queue(batch, &data.physicalAssets)
+	physicalValuationsQuery(bookID, "").queue(batch, &data.physicalVals)
+}
+
+func (data *bookAssetData) indexInvestments() {
+	data.investmentHistory = indexInvestmentHistory(data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
 }
 
 func queueAccountSnapshots(batch *pgx.Batch, bookID string, dates []string, data *bookAssetData) {
@@ -83,13 +99,37 @@ func queueAccountSnapshots(batch *pgx.Batch, bookID string, dates []string, data
 	batch.Queue(`WITH requested_dates AS (
 			SELECT DISTINCT day::date AS day FROM unnest($2::text[]) AS dates(day)
 			WHERE day >= '0001-01-01'
+		), bounds AS (
+			SELECT min(day) AS first, max(day) AS last FROM requested_dates
+		), deltas AS (
+			SELECT GREATEST(t.day, b.first) AS day, p.account_id, sum(p.amount) AS delta
+			FROM ledger_transactions t
+			CROSS JOIN bounds b
+			CROSS JOIN LATERAL (VALUES
+				(t.account_id, CASE WHEN t.kind = 'expense' THEN -t.amount_minor ELSE t.amount_minor END),
+				(t.from_account_id, -COALESCE(NULLIF(t.debit_amount_minor, 0), t.amount_minor)),
+				(t.to_account_id, t.amount_minor)
+			) p(account_id, amount)
+			WHERE t.book_id = $1::uuid AND t.day <= b.last AND p.account_id IS NOT NULL
+			GROUP BY 1, 2
+		), timeline AS (
+			SELECT day, account_id, delta, false AS snapshot FROM deltas
+			UNION ALL
+			SELECT d.day, a.id, 0, true
+			FROM requested_dates d JOIN ledger_accounts a ON a.book_id = $1::uuid AND a.opening_date <= d.day
+		), balances AS (
+			SELECT day, account_id, snapshot, sum(delta) OVER (
+				PARTITION BY account_id ORDER BY day, snapshot ROWS UNBOUNDED PRECEDING
+			) AS delta
+			FROM timeline
 		)
-		SELECT to_char(d.day, 'YYYY-MM-DD'), a.id::text, a.name, a.preset, a.currency, a.institution,
+		SELECT to_char(b.day, 'YYYY-MM-DD'), a.id::text, a.name, a.preset, a.currency, a.institution,
 			to_char(a.opening_date, 'YYYY-MM-DD'), a.opening_balance_minor, a.archived,
-			(a.opening_balance_minor + COALESCE((`+accountDelta+` AND t.day <= d.day), 0))::bigint
-		FROM requested_dates d
-		JOIN ledger_accounts a ON a.book_id = $1::uuid AND a.opening_date <= d.day
-		ORDER BY d.day, a.created_at, a.id`, bookID, dates).Query(func(rows pgx.Rows) error {
+			(a.opening_balance_minor + b.delta)::bigint
+		FROM balances b
+		JOIN ledger_accounts a ON a.book_id = $1::uuid AND a.id = b.account_id
+		WHERE b.snapshot
+		ORDER BY b.day, a.created_at, a.id`, bookID, dates).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var day string
 			var a Account
@@ -682,16 +722,20 @@ func insertInvestmentHolding(ctx context.Context, tx pgx.Tx, bookID string, h In
 }
 
 func listInvestmentTrades(ctx context.Context, tx pgx.Tx, bookID, holdingID string) ([]InvestmentTrade, error) {
-	return investmentTradesQuery(bookID, holdingID).read(ctx, tx)
+	return investmentTradesQuery(bookID, holdingID, "").read(ctx, tx)
 }
 
-func investmentTradesQuery(bookID, holdingID string) assetRows[InvestmentTrade] {
+func investmentTradesQuery(bookID, holdingID, accountID string) assetRows[InvestmentTrade] {
 	q := `SELECT id::text, holding_id::text, kind, to_char(day, 'YYYY-MM-DD'), quantity, price, amount_minor, fee_minor, note, created_at
 		FROM ledger_investment_trades WHERE book_id = $1::uuid`
 	args := []any{bookID}
 	if holdingID != "" {
 		q += ` AND holding_id = $2::uuid`
 		args = append(args, holdingID)
+	}
+	if accountID != "" {
+		q += ` AND holding_id IN (SELECT id FROM ledger_investment_holdings WHERE book_id = $1::uuid AND account_id = $2::uuid)`
+		args = append(args, accountID)
 	}
 	q += ` ORDER BY day ASC, created_at ASC, id ASC`
 	return assetRows[InvestmentTrade]{
@@ -724,16 +768,17 @@ type investmentQuoteRow struct {
 	ManualPrice string
 }
 
-func listInvestmentQuotes(ctx context.Context, tx pgx.Tx, bookID string) ([]investmentQuoteRow, error) {
-	return investmentQuotesQuery(bookID).read(ctx, tx)
-}
-
-func investmentQuotesQuery(bookID string) assetRows[investmentQuoteRow] {
+func investmentQuotesQuery(bookID, accountID string) assetRows[investmentQuoteRow] {
+	query := `SELECT id::text, holding_id::text, to_char(quote_date, 'YYYY-MM-DD'),
+		auto_price, auto_source, manual_price FROM ledger_investment_quotes WHERE book_id = $1::uuid`
+	args := []any{bookID}
+	if accountID != "" {
+		query += ` AND holding_id IN (SELECT id FROM ledger_investment_holdings WHERE book_id = $1::uuid AND account_id = $2::uuid)`
+		args = append(args, accountID)
+	}
 	return assetRows[investmentQuoteRow]{
-		sql: `SELECT id::text, holding_id::text, to_char(quote_date, 'YYYY-MM-DD'),
-			auto_price, auto_source, manual_price
-			FROM ledger_investment_quotes WHERE book_id = $1::uuid ORDER BY quote_date DESC`,
-		args: []any{bookID},
+		sql:  query + ` ORDER BY quote_date DESC`,
+		args: args,
 		scan: func(row pgx.CollectableRow) (investmentQuoteRow, error) {
 			var q investmentQuoteRow
 			if err := row.Scan(&q.ID, &q.HoldingID, &q.QuoteDate, &q.AutoPrice, &q.AutoSource, &q.ManualPrice); err != nil {
@@ -861,7 +906,7 @@ func insertPhysicalValuation(ctx context.Context, tx pgx.Tx, bookID string, v Ph
 
 // --- Income/Expense Aggregation for Net Worth Change & Financial Health ---
 
-func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, endDate string) (incomeMinor, expenseMinor int64, err error) {
+func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, endDate string, includeLoanInterest bool) (incomeMinor, expenseMinor int64, err error) {
 	// Sum CNY income and net expense (expense minus refund) in (startDate, endDate]
 	// excluding transactions linked to non-expense business transfers (receivable/investment/physical purchase/disposal)
 	// and replacing linked loan repayments with only their interest_minor!
@@ -878,7 +923,7 @@ func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, en
 			COALESCE(SUM(CASE
 				WHEN t.kind = 'expense' AND l.transaction_id IS NULL THEN t.amount_minor
 				WHEN t.kind = 'refund' AND l.transaction_id IS NULL THEN -t.amount_minor
-				WHEN l.business_type = 'loan_repayment' THEN COALESCE((
+				WHEN $4::boolean AND l.business_type = 'loan_repayment' THEN COALESCE((
 					SELECT r.interest_minor FROM ledger_loan_repayments r
 					WHERE r.book_id = $1::uuid AND r.id = l.business_id
 				), 0)
@@ -888,6 +933,6 @@ func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, en
 		LEFT JOIN linked_tx l ON l.transaction_id = t.id
 		WHERE t.book_id = $1::uuid AND t.currency = 'CNY'
 		  AND t.day > $2::text::date AND t.day <= $3::text::date`,
-		bookID, startDate, endDate).Scan(&incomeMinor, &expenseMinor)
+		bookID, startDate, endDate, includeLoanInterest).Scan(&incomeMinor, &expenseMinor)
 	return incomeMinor, expenseMinor, err
 }

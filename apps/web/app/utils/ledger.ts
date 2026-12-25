@@ -217,7 +217,7 @@ export function parseLedgerMinor(value: string, currency: LedgerCurrency = 'CNY'
   return Number.isSafeInteger(minor) ? minor : null
 }
 
-export function ledgerMinorInput(minor: number, currency: LedgerCurrency = 'CNY'): string {
+export function ledgerMinorInput(minor: number, currency: LedgerCurrency | 'HKD' = 'CNY'): string {
   if (currency === 'JPY') return String(minor)
   const absolute = String(Math.abs(minor)).padStart(3, '0')
   return `${minor < 0 ? '-' : ''}${absolute.slice(0, -2)}.${absolute.slice(-2)}`

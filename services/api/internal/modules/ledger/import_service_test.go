@@ -102,6 +102,16 @@ func TestLedgerImportRoundTrip(t *testing.T) {
 	if p := preview(batch); p.Rows[0].Status != "duplicate" {
 		t.Fatalf("重传应跳过: %+v", p)
 	}
+	correction := manual.TransactionInput
+	correction.AmountMinor = 10500
+	corrected, err := svc.UpdateTransaction(ctx, user, manual.ID, manual.Version, correction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := preview(batch); p.Rows[0].Status != "update" || p.Rows[0].Ready {
+		t.Fatalf("流水金额改变后，原账单仍应要求核对: %+v", p)
+	}
+	manual.Version = corrected.Version
 	row.Input.AmountMinor, row.Digest = 11000, hash("金额110")
 	batch.Rows[0] = row
 	p = preview(batch)
@@ -116,7 +126,7 @@ func TestLedgerImportRoundTrip(t *testing.T) {
 	}
 	commit(batch, p.Token, uuid.NewString(), ImportResult{Updated: 1})
 	updated, err := svc.Transaction(ctx, user, manual.ID)
-	if err != nil || updated.Transaction.AmountMinor != 11000 || updated.Transaction.Version != 2 ||
+	if err != nil || updated.Transaction.AmountMinor != 11000 || updated.Transaction.Version != manual.Version+1 ||
 		updated.Transaction.Note != manual.Note || updated.Transaction.CategoryID != manual.CategoryID {
 		t.Fatalf("应在原记录保留备注和分类: %+v，错误 %v", updated, err)
 	}

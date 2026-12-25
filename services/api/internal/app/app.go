@@ -113,7 +113,9 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 			}()
 			go func() {
 				defer wg.Done()
-				ledger.RunFXPoller(ctx, ledgerSvc, log, 12*time.Hour)
+				if cfg.FXPollInterval > 0 {
+					ledger.RunFXPoller(ctx, ledgerSvc, log, cfg.FXPollInterval)
+				}
 			}()
 			return wg.Wait
 		},

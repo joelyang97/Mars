@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // clearEnv 把 Load 会读的变量真正 unset，避免本机环境把用例带偏。
@@ -12,7 +13,7 @@ import (
 func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"APP_ENV", "APP_ADDR", "POSTGRES_URL", "COOKIE_NAME", "COOKIE_SECURE",
+		"APP_ENV", "APP_ADDR", "POSTGRES_URL", "FX_POLL_INTERVAL", "COOKIE_NAME", "COOKIE_SECURE",
 		"SESSION_IDLE", "SESSION_ABSOLUTE", "TRUSTED_PROXIES", "ALLOWED_ORIGINS",
 		"LOGIN_IP_LIMIT", "LOGIN_ACCOUNT_LIMIT", "LOG_LEVEL",
 		"RSS_POLL_INTERVAL", "RSS_FETCH_TIMEOUT",
@@ -160,5 +161,24 @@ func TestExplicitEmptyProxyAndOriginLists(t *testing.T) {
 	empty, err := Load()
 	if err != nil || len(empty.TrustedProxies) != 0 || len(empty.AllowedOrigins) != 0 {
 		t.Fatalf("显式空列表应覆盖默认配置: %v", err)
+	}
+}
+
+func TestLoadFXPollInterval(t *testing.T) {
+	clearEnv(t)
+	for _, tc := range []struct {
+		raw   string
+		want  time.Duration
+		valid bool
+	}{
+		{"", 12 * time.Hour, true},
+		{"0", 0, true},
+		{"-1h", 0, false},
+	} {
+		t.Setenv("FX_POLL_INTERVAL", tc.raw)
+		cfg, err := Load()
+		if (err == nil) != tc.valid || err == nil && cfg.FXPollInterval != tc.want {
+			t.Errorf("FX_POLL_INTERVAL %q: got %s, %v", tc.raw, cfg.FXPollInterval, err)
+		}
 	}
 }

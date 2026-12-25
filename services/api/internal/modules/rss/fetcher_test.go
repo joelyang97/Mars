@@ -442,3 +442,44 @@ func TestFetchBodyReadTimeoutReturnsErrFetchTimeout(t *testing.T) {
 		t.Fatalf("读取响应体超时应返回 ErrFetchTimeout，实际 %v", err)
 	}
 }
+
+func TestParseFeedKeepsNewestUniqueItemsRegardlessOfDocumentOrder(t *testing.T) {
+	for _, atom := range []bool{false, true} {
+		var body strings.Builder
+		if atom {
+			body.WriteString("<feed>")
+		} else {
+			body.WriteString("<rss><channel>")
+		}
+		start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		for i := 0; i < 251; i++ {
+			id := i
+			if i == 250 {
+				id = 0
+			}
+			date := start.Add(time.Duration(i) * time.Hour)
+			if atom {
+				fmt.Fprintf(&body, "<entry><id>%d</id><published>%s</published></entry>", id, date.Format(time.RFC3339))
+			} else {
+				fmt.Fprintf(&body, "<item><guid>%d</guid><pubDate>%s</pubDate></item>", id, date.Format(time.RFC1123))
+			}
+		}
+		if atom {
+			body.WriteString("</feed>")
+		} else {
+			body.WriteString("</channel></rss>")
+		}
+		feed, err := ParseFeed([]byte(body.String()), start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(feed.Items) != maxItemsPerFeed || feed.Items[0].GUID != "0" || feed.Items[1].GUID != "249" {
+			t.Fatalf("atom %v: did not keep newest posts after deduplication", atom)
+		}
+		for _, item := range feed.Items {
+			if !item.PublishedAt.After(start) {
+				t.Fatalf("atom %v: retained outdated duplicate: %+v", atom, item)
+			}
+		}
+	}
+}

@@ -28,14 +28,25 @@ func budgetOpenings(ctx context.Context, tx pgx.Tx, bookID, asOfDate string) ([]
 }
 
 func budgetTransactions(ctx context.Context, tx pgx.Tx, bookID, asOfDate string) ([]Transaction, error) {
-	rows, err := tx.Query(ctx, `SELECT `+transactionColumns+`
-		FROM ledger_transactions t WHERE t.book_id = $1::uuid AND t.day <= $2::text::date
+	rows, err := tx.Query(ctx, `SELECT t.id::text, t.kind, to_char(t.day, 'YYYY-MM-DD'), t.amount_minor,
+			COALESCE(t.account_id::text, ''), COALESCE(t.category_id::text, original.category_id::text, ''),
+			t.created_at, COALESCE(t.from_account_id::text, ''), COALESCE(t.to_account_id::text, ''),
+			COALESCE(t.original_expense_id::text, ''), t.debit_amount_minor
+		FROM ledger_transactions t
+		LEFT JOIN ledger_transactions original ON original.book_id = t.book_id AND original.id = t.original_expense_id
+		WHERE t.book_id = $1::uuid AND t.day <= $2::text::date
 			AND (t.currency = 'CNY' OR t.debit_amount_minor > 0)
 		ORDER BY t.day, t.created_at, t.id`, bookID, asOfDate)
 	if err != nil {
 		return nil, err
 	}
-	return collectTransactions(rows)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Transaction, error) {
+		var t Transaction
+		err := row.Scan(&t.ID, &t.Kind, &t.Date, &t.AmountMinor, &t.AccountID, &t.CategoryID, &t.CreatedAt,
+			&t.FromAccountID, &t.ToAccountID, &t.OriginalExpenseID, &t.DebitAmountMinor)
+		t.CreatedAt = t.CreatedAt.UTC()
+		return t, err
+	})
 }
 
 const movementColumns = `id::text, to_char(month, 'YYYY-MM'), kind, amount_minor,

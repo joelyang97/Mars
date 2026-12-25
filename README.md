@@ -68,7 +68,7 @@ Windows 下可运行 `pnpm dev` 同时启动 Go API 和 Nuxt Web，默认端口�
 
 国内网络建议先配一次 Go 代理：`go env -w GOPROXY=https://goproxy.cn,direct`。
 
-RSS 轮询默认每 30 分钟运行一次，`RSS_POLL_INTERVAL=0` 可关闭。`RSS_FETCH_TIMEOUT` 默认 `8s`。资产汇率有独立后台任务，启动时和随后每 12 小时从欧洲央行同步最新参考汇率，写入已有账本的自动汇率记录并保留手工修正。[配置模板](.env.example) · [后台任务组装](services/api/internal/app/app.go)
+RSS 轮询默认每 30 分钟运行一次，`RSS_POLL_INTERVAL=0` 可关闭。`RSS_FETCH_TIMEOUT` 默认 `8s`。资产汇率有独立后台任务，启动时和随后每 12 小时从欧洲央行同步最新参考汇率，写入已有账本的自动汇率记录并保留手工修正。可用 `FX_POLL_INTERVAL=0` 关闭启动和定时汇率同步。[配置模板](.env.example) · [后台任务组装](services/api/internal/app/app.go)
 
 前端默认反代到 `http://127.0.0.1:8080`。Nuxt 读取配置时用 `API_ORIGIN` 作为默认值。部署构建后的 Nitro 服务时，使用进程环境变量 `NUXT_API_ORIGIN` 覆盖反代目标。[Nuxt 配置](apps/web/nuxt.config.ts)
 
