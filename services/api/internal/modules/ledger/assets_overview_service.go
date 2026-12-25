@@ -128,71 +128,6 @@ func (s *Service) SetFXRateOverride(ctx context.Context, userID string, in FXRat
 
 // --- Core Snapshot Computation Engine ---
 
-type bookAssetData struct {
-	fxRates          []FXRate
-	loans            []Loan
-	loanRepayments   []LoanRepayment
-	loanAdjustments  []LoanAdjustment
-	receivables      []Receivable
-	receivableEvents []ReceivableEvent
-	invAccounts      []InvestmentAccount
-	invValuations    []InvestmentValuation
-	invTransfers     []InvestmentTransfer
-	invHoldings      []InvestmentHolding
-	invTrades        []InvestmentTrade
-	invQuotes        []investmentQuoteRow
-	physicalAssets   []PhysicalAsset
-	physicalVals     []PhysicalValuation
-}
-
-func loadBookAssetData(ctx context.Context, tx pgx.Tx, bookID string) (bookAssetData, error) {
-	var d bookAssetData
-	var err error
-	if d.fxRates, err = listFXRates(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.loans, err = listLoans(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.loanRepayments, err = listLoanRepayments(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.loanAdjustments, err = listAllLoanAdjustments(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.receivables, err = listReceivables(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.receivableEvents, err = listReceivableEvents(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invAccounts, err = listInvestmentAccounts(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.invValuations, err = listInvestmentValuations(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invTransfers, err = listInvestmentTransfers(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invHoldings, err = listInvestmentHoldings(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invTrades, err = listInvestmentTrades(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	if d.invQuotes, err = listInvestmentQuotes(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.physicalAssets, err = listPhysicalAssets(ctx, tx, bookID); err != nil {
-		return d, err
-	}
-	if d.physicalVals, err = listPhysicalValuations(ctx, tx, bookID, ""); err != nil {
-		return d, err
-	}
-	return d, nil
-}
-
 func evaluateInvestmentAccountOn(
 	acc InvestmentAccount,
 	asOfDate string,
@@ -380,14 +315,11 @@ func evaluateInvestmentAccountOn(
 }
 
 func computeOverviewOn(
-	ctx context.Context,
-	tx pgx.Tx,
-	bookID string,
 	book Book,
 	asOfDate string,
 	data bookAssetData,
 	includeTodos bool,
-) (AssetOverview, error) {
+) AssetOverview {
 	res := AssetOverview{
 		Book:        book,
 		AsOfDate:    asOfDate,
@@ -396,12 +328,9 @@ func computeOverviewOn(
 		Todos:       make([]AssetTodo, 0),
 	}
 
-	earliest, hasAny, err := earliestAccountOpeningDate(ctx, tx, bookID)
-	if err != nil {
-		return res, err
-	}
-	if !hasAny && len(data.loans) == 0 && len(data.receivables) == 0 && len(data.invAccounts) == 0 && len(data.physicalAssets) == 0 {
-		return res, nil
+	earliest := data.earliestOpeningDate
+	if earliest == "" && len(data.loans) == 0 && len(data.receivables) == 0 && len(data.invAccounts) == 0 && len(data.physicalAssets) == 0 {
+		return res
 	}
 	res.HasAnyAccounts = true
 	res.EarliestOpeningDate = earliest
@@ -459,11 +388,7 @@ func computeOverviewOn(
 	}
 
 	// 1. Cash/Bank/Wallet/Credit accounts
-	snaps, err := accountSnapshotsOn(ctx, tx, bookID, asOfDate)
-	if err != nil {
-		return res, err
-	}
-	for _, snap := range snaps {
+	for _, snap := range data.accountSnapshots[asOfDate] {
 		if snap.BalanceMinor == 0 && snap.Account.Archived {
 			continue
 		}
@@ -842,7 +767,7 @@ func computeOverviewOn(
 		return strings.Compare(a.Date, b.Date)
 	})
 
-	return res, nil
+	return res
 }
 
 func receivableKindLabel(kind string) string {
@@ -890,21 +815,18 @@ func (s *Service) AssetOverview(ctx context.Context, userID, rawDate string) (As
 			return AssetOverview{}, err
 		}
 		book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
-		if err != nil {
-			return AssetOverview{}, err
-		}
-		ov, err := computeOverviewOn(ctx, tx, bookID, book, asOf, data, true)
-		if err != nil {
-			return AssetOverview{}, err
-		}
 		// Compute month-to-date delta (compare end of previous month to asOf)
 		t, _ := time.Parse(time.DateOnly, asOf)
 		prevMonthEnd := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1).Format(time.DateOnly)
+		data, err := loadBookAssetData(ctx, tx, bookID, asOf, prevMonthEnd)
+		if err != nil {
+			return AssetOverview{}, err
+		}
+		ov := computeOverviewOn(book, asOf, data, true)
 		ov.MonthStartDate = prevMonthEnd
 		if !ov.PartialTotal {
-			prevOv, err := computeOverviewOn(ctx, tx, bookID, book, prevMonthEnd, data, false)
-			if err == nil && !prevOv.PartialTotal {
+			prevOv := computeOverviewOn(book, prevMonthEnd, data, false)
+			if !prevOv.PartialTotal {
 				delta := ov.TotalNetWorthMinor - prevOv.TotalNetWorthMinor
 				ov.MonthDeltaMinor = &delta
 			}
@@ -928,6 +850,10 @@ func (s *Service) AssetTrend(ctx context.Context, userID, granularity, rawDate s
 	}
 
 	dates := buildTrendDates(asOf, granularity)
+	snapshotDates := make([]string, len(dates))
+	for i, d := range dates {
+		snapshotDates[i] = d.date
+	}
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) (AssetTrend, error) {
 		res := AssetTrend{Book: book, Granularity: granularity, AsOfDate: asOf, Points: make([]AssetTrendPoint, 0, len(dates))}
 		bookID, err := findBook(ctx, tx, userID)
@@ -938,15 +864,12 @@ func (s *Service) AssetTrend(ctx context.Context, userID, granularity, rawDate s
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
+		data, err := loadBookAssetData(ctx, tx, bookID, snapshotDates...)
 		if err != nil {
 			return res, err
 		}
 		for _, d := range dates {
-			ov, err := computeOverviewOn(ctx, tx, bookID, res.Book, d.date, data, false)
-			if err != nil {
-				return res, err
-			}
+			ov := computeOverviewOn(res.Book, d.date, data, false)
 			pt := AssetTrendPoint{
 				Date:                  d.date,
 				Label:                 d.label,
@@ -1039,18 +962,12 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
+		data, err := loadBookAssetData(ctx, tx, bookID, startDate, endDate)
 		if err != nil {
 			return res, err
 		}
-		startOv, err := computeOverviewOn(ctx, tx, bookID, res.Book, startDate, data, false)
-		if err != nil {
-			return res, err
-		}
-		endOv, err := computeOverviewOn(ctx, tx, bookID, res.Book, endDate, data, false)
-		if err != nil {
-			return res, err
-		}
+		startOv := computeOverviewOn(res.Book, startDate, data, false)
+		endOv := computeOverviewOn(res.Book, endDate, data, false)
 		if startOv.PartialTotal {
 			res.Complete = false
 			res.MissingReasons = append(res.MissingReasons, fmt.Sprintf("起始日（%s）存在未折算外币或缺失估值", startDate))
@@ -1079,8 +996,7 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 
 		// 2. Opening & scope adjustments (accounts opened, opening receivables/loans/physical added in (start, end])
 		var scopeAdj int64
-		snapsEnd, _ := accountSnapshotsOn(ctx, tx, bookID, endDate)
-		for _, snap := range snapsEnd {
+		for _, snap := range data.accountSnapshots[endDate] {
 			if snap.Account.OpeningDate > startDate && snap.Account.OpeningDate <= endDate && snap.Account.Currency == cny {
 				if snap.Account.Kind == "credit" {
 					scopeAdj -= snap.Account.OpeningAmountMinor
@@ -1249,14 +1165,11 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 			return res, err
 		}
 		res.Book.Initialized = true
-		data, err := loadBookAssetData(ctx, tx, bookID)
+		data, err := loadBookAssetData(ctx, tx, bookID, asOf, winStartPrev)
 		if err != nil {
 			return res, err
 		}
-		ov, err := computeOverviewOn(ctx, tx, bookID, res.Book, asOf, data, false)
-		if err != nil {
-			return res, err
-		}
+		ov := computeOverviewOn(res.Book, asOf, data, false)
 		if ov.PartialTotal {
 			res.Warnings = append(res.Warnings, "存在未折算外币或缺失估值，依赖全量资产合计的指标已暂停或标注范围")
 		}
@@ -1494,7 +1407,7 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 			Formula:   "（期末净资产 − 期初净资产）÷ 期初净资产",
 			DateRange: dateRangeLabel,
 		}
-		startOv, _ := computeOverviewOn(ctx, tx, bookID, res.Book, winStartPrev, data, false)
+		startOv := computeOverviewOn(res.Book, winStartPrev, data, false)
 		if ov.PartialTotal || startOv.PartialTotal {
 			m7.DisplayValue = "暂停比较"
 			m7.Status = "unavailable"

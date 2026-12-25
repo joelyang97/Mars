@@ -224,6 +224,80 @@ func TestComputeInvestmentTWR(t *testing.T) {
 	}
 }
 
+func TestAssetTrendUsesBalanceAsOfEachDate(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := context.Background()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "asset_trend_user", "Asset Trend", "hash", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, shanghai) }
+
+	opening := int64(100000)
+	bank, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "主账户", Preset: "bank_card", OpeningDate: "2026-11-29", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondOpening := int64(10000)
+	if _, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "次账户", Preset: "bank_card", OpeningDate: "2026-12-02", OpeningAmountMinor: &secondOpening,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	category, err := svc.CreateCategory(ctx, userID, "趋势测试支出", "expense")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-01", AmountMinor: 2500, AccountID: bank.ID, CategoryID: category.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	trend, err := svc.AssetTrend(ctx, userID, "day", "2026-12-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []struct {
+		date  string
+		minor int64
+	}{
+		{"2026-11-28", 0},
+		{"2026-11-29", 100000},
+		{"2026-11-30", 100000},
+		{"2026-12-01", 97500},
+		{"2026-12-02", 107500},
+		{"2026-12-03", 107500},
+	}
+	if len(trend.Points) != 14 {
+		t.Fatalf("expected 14 daily points, got %d", len(trend.Points))
+	}
+	for i, day := range want {
+		point := trend.Points[len(trend.Points)-len(want)+i]
+		if point.Date != day.date || point.TotalNetWorthMinor == nil || *point.TotalNetWorthMinor != day.minor {
+			t.Errorf("unexpected trend point for %s: %+v, want %d", day.date, point, day.minor)
+		}
+	}
+	overview, err := svc.AssetOverview(ctx, userID, "2026-12-03")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overview.TotalNetWorthMinor != 107500 || overview.MonthDeltaMinor == nil || *overview.MonthDeltaMinor != 7500 {
+		t.Fatalf("unexpected current or month-start assets: %+v", overview)
+	}
+
+	firstDay, err := svc.AssetOverview(ctx, userID, "0001-01-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !firstDay.BeforeEarliestOpening || firstDay.TotalNetWorthMinor != 0 {
+		t.Fatalf("unexpected assets on the first supported date: %+v", firstDay)
+	}
+}
+
 func TestAssetsReviewFixesIntegration(t *testing.T) {
 	pool := testdb.Open(t)
 	ctx := context.Background()

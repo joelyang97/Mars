@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises'
 test('login and SSR preserve sessions, dashboard previews and home links', async context => {
   const renewedCookie = `mars_sid=fixture; HttpOnly; SameSite=Lax; Path=/; Expires=${new Date(Date.now() + 86400_000).toUTCString()}`
   const user = { id: 'fixture', email: 'ssr@example.com', displayName: 'SSR', role: 'owner' }
+  const assetRequests = []
   const upstream = createServer((incoming, response) => {
     response.setHeader('content-type', 'application/json')
     if (incoming.url === '/api/auth/login') {
@@ -31,6 +32,23 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
       const zones = ['Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York', 'Europe/Paris']
         .map((timezone, index) => ({ id: String(index), timezone }))
       response.end(JSON.stringify({ zones }))
+    } else if (incoming.url.startsWith('/api/ledger/assets/')) {
+      assetRequests.push(incoming.url)
+      if (incoming.url === '/api/ledger/assets/overview') {
+        response.end(JSON.stringify({
+          book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-25', currentMonth: '2026-12' },
+          asOfDate: '2026-12-25', hasAnyAccounts: true, beforeEarliestOpening: false,
+          cnyAssetsMinor: 123456, cnyLiabilitiesMinor: 0, cnyNetWorthMinor: 123456,
+          totalAssetsMinor: 123456, totalLiabilitiesMinor: 0, totalNetWorthMinor: 123456,
+          partialTotal: false, staleCount: 0, unconvertedCount: 0, missingValuationCount: 0,
+          cashAssetsMinor: 123456, investmentAssetsMinor: 0, receivableAssetsMinor: 0, physicalAssetsMinor: 0,
+          shortTermDebtMinor: 0, loanDebtMinor: 0, monthStartDate: '2026-11-30', monthDeltaMinor: 0,
+          items: [], conversions: [], todos: [],
+        }))
+      } else {
+        response.statusCode = 503
+        response.end(JSON.stringify({ error: { code: 'internal', message: 'fixture' }, requestId: '' }))
+      }
     } else {
       response.statusCode = 503
       response.end(JSON.stringify({ error: { code: 'internal', message: 'fixture' }, requestId: '' }))
@@ -112,4 +130,12 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
     assert.equal(page.status, 200, path)
     assert.match(await page.text(), brandLink, path + ' 的品牌链接应返回主页')
   }
+
+  const assets = await fetch(origin + '/ledger/assets', authenticated)
+  assert.equal(assets.status, 200, output)
+  assert.ok(assets.headers.getSetCookie().includes(renewedCookie))
+  const assetsHTML = await assets.text()
+  assert.ok(assetsHTML.includes('>¥1,234.56</'), 'SSR 应显示资产概览')
+  assert.ok(assetsHTML.includes('正在加载净资产趋势'), 'SSR 应先渲染趋势占位')
+  assert.deepEqual(assetRequests, ['/api/ledger/assets/overview'])
 })
