@@ -62,19 +62,22 @@ func (s *Service) FXRates(ctx context.Context, userID, rawDate string) (FXRateLi
 }
 
 func (s *Service) RefreshFXRates(ctx context.Context, userID string) (FXRefreshResult, error) {
-	parsed, err := fetchECBDailyRates(ctx)
+	batch, err := fetchDualSourceFXRates(ctx)
 	if err != nil {
 		return FXRefreshResult{}, conflict("ledger_fx_fetch_failed", err.Error())
+	}
+	if len(batch.Items) == 0 && len(batch.Rejected) > 0 {
+		return FXRefreshResult{}, conflict("ledger_fx_cross_check_failed", strings.Join(batch.Warnings, "；"))
 	}
 	book := s.book()
 	return writeBook(ctx, s, userID, func(tx pgx.Tx, bookID string) (FXRefreshResult, error) {
 		updated := 0
 		for _, ccy := range assetFXCurrencies {
-			rate, ok := parsed.Rates[ccy]
+			item, ok := batch.Items[ccy]
 			if !ok {
 				continue
 			}
-			if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), ccy, parsed.Date, rate, "ecb"); err != nil {
+			if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), ccy, batch.Date, item.Rate, item.Source); err != nil {
 				return FXRefreshResult{}, err
 			}
 			updated++
@@ -90,9 +93,11 @@ func (s *Service) RefreshFXRates(ctx context.Context, userID string) (FXRefreshR
 		}
 		return FXRefreshResult{
 			UpdatedCount: updated,
-			RateDate:     parsed.Date,
-			Source:       "欧洲央行参考汇率推算",
+			RateDate:     batch.Date,
+			Source:       batch.SourceText,
 			Summaries:    summaries,
+			Rejected:     batch.Rejected,
+			Warnings:     batch.Warnings,
 		}, nil
 	})
 }
@@ -1647,12 +1652,15 @@ func (s *Service) FinancialHealth(ctx context.Context, userID, rawDate string) (
 	})
 }
 
-// RefreshAllBooksFXRates fetches daily ECB reference rates once and upserts auto_rate for all books
-// without overwriting any user manual overrides.
+// RefreshAllBooksFXRates fetches daily dual-source (CFETS + ECB) rates once and upserts auto_rate
+// for all books without overwriting any user manual overrides.
 func (s *Service) RefreshAllBooksFXRates(ctx context.Context) (int, error) {
-	parsed, err := fetchECBDailyRates(ctx)
+	batch, err := fetchDualSourceFXRates(ctx)
 	if err != nil {
 		return 0, err
+	}
+	if len(batch.Items) == 0 && len(batch.Rejected) > 0 {
+		return 0, errors.New(strings.Join(batch.Warnings, "；"))
 	}
 	bookIDs, err := ledgerTx(ctx, s, true, func(tx pgx.Tx) ([]string, error) {
 		return listAllBookIDs(ctx, tx)
@@ -1662,17 +1670,20 @@ func (s *Service) RefreshAllBooksFXRates(ctx context.Context) (int, error) {
 	}
 	var updated int
 	var failed error
+	if len(batch.Rejected) > 0 {
+		failed = errors.New(strings.Join(batch.Warnings, "；"))
+	}
 	for _, bookID := range bookIDs {
 		if ctx.Err() != nil {
 			return updated, errors.Join(failed, ctx.Err())
 		}
 		_, err := ledgerTx(ctx, s, false, func(tx pgx.Tx) (struct{}, error) {
 			for _, currency := range assetFXCurrencies {
-				rate, ok := parsed.Rates[currency]
+				item, ok := batch.Items[currency]
 				if !ok {
 					continue
 				}
-				if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), currency, parsed.Date, rate, "ecb"); err != nil {
+				if err := upsertAutoFXRate(ctx, tx, bookID, uuid.NewString(), currency, batch.Date, item.Rate, item.Source); err != nil {
 					return struct{}{}, err
 				}
 			}
@@ -1687,7 +1698,7 @@ func (s *Service) RefreshAllBooksFXRates(ctx context.Context) (int, error) {
 	return updated, failed
 }
 
-// RunFXPoller periodically fetches ECB reference FX rates in the background.
+// RunFXPoller periodically fetches dual-source (CFETS + ECB) reference FX rates in the background.
 func RunFXPoller(ctx context.Context, svc *Service, log *slog.Logger, interval time.Duration) {
 	if interval <= 0 {
 		interval = 12 * time.Hour

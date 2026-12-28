@@ -5,6 +5,7 @@ import type {
   DebtAndReceivableList,
   FinancialHealth,
   FXRateList,
+  FXRefreshResult,
   InvestmentAccount,
   InvestmentAccountDetail,
   InvestmentAssetClass,
@@ -50,7 +51,7 @@ export function useLedgerAssets() {
     fxRates: (date?: string, signal?: AbortSignal) =>
       fetch<FXRateList>(`${base}/fx`, { query: date ? { date } : undefined, signal }),
     refreshFX: () =>
-      fetch<{ updatedCount: number; rateDate: string; source: string }>(`${base}/fx/refresh`, { method: 'POST' }),
+      fetch<FXRefreshResult>(`${base}/fx/refresh`, { method: 'POST' }),
     setFXOverride: (body: { currency: AssetCurrency; rateDate: string; rate: string }) =>
       fetch<FXRateList>(`${base}/fx/override`, { method: 'PUT', body }),
 
