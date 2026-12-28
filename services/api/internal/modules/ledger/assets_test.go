@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -91,6 +92,184 @@ func TestParseECBDailyXML(t *testing.T) {
 	if parsed.Rates["USD"] != "7.2" {
 		t.Fatalf("expected USD=7.2, got %s", parsed.Rates["USD"])
 	}
+}
+
+func TestParseCFETSDailyJSON(t *testing.T) {
+	t.Run("valid payload with 100JPY conversion", func(t *testing.T) {
+		body := []byte(`{
+			"data": {"lastDate": "2026-12-28 9:15", "lastDateEn": "28/12/2026 9:15"},
+			"records": [
+				{"vrtEName": "USD/CNY", "price": "6.7017", "foreignCName": "USD"},
+				{"vrtEName": "EUR/CNY", "price": "7.1628", "foreignCName": "EUR"},
+				{"vrtEName": "100JPY/CNY", "price": "4.1350", "foreignCName": "JPY"},
+				{"vrtEName": "HKD/CNY", "price": "0.85507", "foreignCName": "HKD"},
+				{"vrtEName": "GBP/CNY", "price": "8.5586", "foreignCName": "GBP"}
+			]
+		}`)
+		parsed, err := ParseCFETSDailyJSON(body)
+		if err != nil {
+			t.Fatalf("ParseCFETSDailyJSON error: %v", err)
+		}
+		if parsed.Date != "2026-12-28" {
+			t.Fatalf("expected 2026-12-28, got %s", parsed.Date)
+		}
+		want := map[string]string{
+			"USD": "6.7017",
+			"EUR": "7.1628",
+			"JPY": "0.04135",
+			"HKD": "0.85507",
+		}
+		for ccy, exp := range want {
+			if got := parsed.Rates[ccy]; got != exp {
+				t.Fatalf("currency %s: expected %s, got %s", ccy, exp, got)
+			}
+		}
+		if _, exists := parsed.Rates["GBP"]; exists {
+			t.Fatalf("unexpected non-target currency GBP in parsed rates")
+		}
+	})
+
+	t.Run("fallback to lastDateEn", func(t *testing.T) {
+		body := []byte(`{
+			"data": {"lastDate": "", "lastDateEn": "28/12/2026 9:15"},
+			"records": [{"vrtEName": "USD/CNY", "price": "7.1234"}]
+		}`)
+		parsed, err := ParseCFETSDailyJSON(body)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if parsed.Date != "2026-12-28" || parsed.Rates["USD"] != "7.1234" {
+			t.Fatalf("unexpected parsed result: %+v", parsed)
+		}
+	})
+
+	t.Run("invalid date or empty rates", func(t *testing.T) {
+		if _, err := ParseCFETSDailyJSON([]byte(`{"data":{"lastDate":"bad"},"records":[]}`)); err == nil {
+			t.Fatalf("expected error for invalid date")
+		}
+		if _, err := ParseCFETSDailyJSON([]byte(`{"data":{"lastDate":"2026-12-28 9:15"},"records":[]}`)); err == nil {
+			t.Fatalf("expected error for empty records")
+		}
+	})
+}
+
+func TestResolveDualSourceFX(t *testing.T) {
+	baseCFETS := func(date string) *parsedECBRates {
+		return &parsedECBRates{
+			Date: date,
+			Rates: map[string]string{
+				"USD": "7.0000",
+				"EUR": "7.5000",
+				"JPY": "0.0450",
+				"HKD": "0.9000",
+			},
+		}
+	}
+	baseECB := func(date string) *parsedECBRates {
+		return &parsedECBRates{
+			Date: date,
+			Rates: map[string]string{
+				"USD": "7.0700", // 1.00% diff
+				"EUR": "7.5500", // 0.67% diff
+				"JPY": "0.0455", // 1.11% diff
+				"HKD": "0.9050", // 0.56% diff
+			},
+		}
+	}
+
+	t.Run("EU holiday: CFETS newer date wins", func(t *testing.T) {
+		batch, err := resolveDualSourceFX(baseCFETS("2026-12-28"), nil, baseECB("2026-12-24"), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if batch.Date != "2026-12-28" || batch.Items["USD"].Source != fxSourceCFETS || batch.Items["USD"].Rate != "7.0000" {
+			t.Fatalf("expected CFETS 2026-12-28, got %+v", batch)
+		}
+		if len(batch.Rejected) != 0 || len(batch.Warnings) != 0 {
+			t.Fatalf("expected no rejections/warnings, got rejected=%+v warnings=%+v", batch.Rejected, batch.Warnings)
+		}
+	})
+
+	t.Run("CN holiday: ECB newer date wins", func(t *testing.T) {
+		batch, err := resolveDualSourceFX(baseCFETS("2026-09-30"), nil, baseECB("2026-10-03"), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if batch.Date != "2026-10-03" || batch.Items["USD"].Source != fxSourceECB || batch.Items["USD"].Rate != "7.0700" {
+			t.Fatalf("expected ECB 2026-10-03, got %+v", batch)
+		}
+	})
+
+	t.Run("same date within 5% threshold uses CFETS", func(t *testing.T) {
+		batch, err := resolveDualSourceFX(baseCFETS("2026-12-28"), nil, baseECB("2026-12-28"), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if batch.Date != "2026-12-28" || len(batch.Items) != 4 || len(batch.Rejected) != 0 {
+			t.Fatalf("expected 4 accepted items and 0 rejected, got %+v", batch)
+		}
+		if batch.Items["USD"].Source != fxSourceCFETS || batch.Items["USD"].Rate != "7.0000" {
+			t.Fatalf("expected CFETS primary rate, got %+v", batch.Items["USD"])
+		}
+	})
+
+	t.Run("same date partial deviation > 5% rejects only abnormal currency (Plan A)", func(t *testing.T) {
+		cfets := baseCFETS("2026-12-28")
+		ecb := baseECB("2026-12-28")
+		cfets.Rates["JPY"] = "0.0450"
+		ecb.Rates["JPY"] = "0.0500" // 11.11% > 5%
+
+		batch, err := resolveDualSourceFX(cfets, nil, ecb, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(batch.Items) != 3 {
+			t.Fatalf("expected 3 passing currencies, got %+v", batch.Items)
+		}
+		if _, hasJPY := batch.Items["JPY"]; hasJPY {
+			t.Fatalf("expected JPY to be rejected from Items")
+		}
+		if len(batch.Rejected) != 1 || batch.Rejected[0].Currency != "JPY" {
+			t.Fatalf("expected 1 rejected JPY, got %+v", batch.Rejected)
+		}
+	})
+
+	t.Run("same date all currencies exceed 5% rejects all", func(t *testing.T) {
+		cfets := baseCFETS("2026-12-28")
+		ecb := &parsedECBRates{
+			Date: "2026-12-28",
+			Rates: map[string]string{
+				"USD": "7.5000",
+				"EUR": "8.1000",
+				"JPY": "0.0500",
+				"HKD": "0.9800",
+			},
+		}
+		batch, err := resolveDualSourceFX(cfets, nil, ecb, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(batch.Items) != 0 || len(batch.Rejected) != 4 {
+			t.Fatalf("expected 0 items and 4 rejected, got items=%d rejected=%d", len(batch.Items), len(batch.Rejected))
+		}
+	})
+
+	t.Run("single source fallback", func(t *testing.T) {
+		b1, err := resolveDualSourceFX(baseCFETS("2026-12-28"), nil, nil, errors.New("timeout"))
+		if err != nil || b1.Items["USD"].Source != fxSourceCFETS || len(b1.Warnings) == 0 {
+			t.Fatalf("expected CFETS fallback with warning, got batch=%+v err=%v", b1, err)
+		}
+		b2, err := resolveDualSourceFX(nil, errors.New("503"), baseECB("2026-12-24"), nil)
+		if err != nil || b2.Items["USD"].Source != fxSourceECB || len(b2.Warnings) == 0 {
+			t.Fatalf("expected ECB fallback with warning, got batch=%+v err=%v", b2, err)
+		}
+	})
+
+	t.Run("both sources failed", func(t *testing.T) {
+		if _, err := resolveDualSourceFX(nil, errors.New("cfets err"), nil, errors.New("ecb err")); err == nil {
+			t.Fatalf("expected error when both sources fail")
+		}
+	})
 }
 
 func TestReplayHoldingTradesMovingAverageAndSplit(t *testing.T) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AssetCurrency } from '~/utils/ledger-assets'
-import { assetCurrencies } from '~/utils/ledger-assets'
+import { assetCurrencies, formatFXSourceLabel } from '~/utils/ledger-assets'
 import { ledgerError } from '~/utils/ledger'
 
 definePageMeta({ middleware: 'auth' })
@@ -11,6 +11,7 @@ const { data, pending, error, refresh } = await useAsyncData('ledger:assets:fx',
 
 const busy = ref(false)
 const statusMsg = ref('')
+const warnMsgs = ref<string[]>([])
 const errMsg = ref('')
 
 const overrideForm = reactive({
@@ -25,16 +26,24 @@ watchEffect(() => {
   }
 })
 
-async function refreshECB(): Promise<void> {
+async function refreshAutoFX(): Promise<void> {
   busy.value = true
   statusMsg.value = ''
+  warnMsgs.value = []
   errMsg.value = ''
   try {
     const res = await api.refreshFX()
     statusMsg.value = `已从${res.source}更新 ${res.updatedCount} 个币种（报价日 ${res.rateDate}）`
+    if (res.rejected?.length) {
+      errMsg.value = res.rejected.map(item => item.reason).join('；')
+    }
+    const nonRejectedWarnings = (res.warnings ?? []).filter(
+      msg => !res.rejected?.some(item => item.reason === msg),
+    )
+    warnMsgs.value = nonRejectedWarnings
     await refresh()
   } catch (err: unknown) {
-    errMsg.value = ledgerError(err, '刷新欧洲央行汇率失败，可改为手动录入。')
+    errMsg.value = ledgerError(err, '刷新自动汇率失败，可改为手动录入。')
   } finally {
     busy.value = false
   }
@@ -47,6 +56,7 @@ async function saveOverride(): Promise<void> {
   }
   busy.value = true
   statusMsg.value = ''
+  warnMsgs.value = []
   errMsg.value = ''
   try {
     await api.setFXOverride({
@@ -67,6 +77,7 @@ async function saveOverride(): Promise<void> {
 async function clearManual(currency: AssetCurrency, rateDate: string): Promise<void> {
   busy.value = true
   statusMsg.value = ''
+  warnMsgs.value = []
   errMsg.value = ''
   try {
     await api.setFXOverride({ currency, rateDate, rate: '' })
@@ -83,13 +94,14 @@ async function clearManual(currency: AssetCurrency, rateDate: string): Promise<v
 <template>
   <AssetsShell title="汇率管理">
     <template #action>
-      <button class="ledger-button ledger-button-primary" type="button" :disabled="busy" @click="refreshECB">
-        {{ busy ? '更新中…' : '刷新欧洲央行汇率' }}
+      <button class="ledger-button ledger-button-primary" type="button" :disabled="busy" @click="refreshAutoFX">
+        {{ busy ? '更新中…' : '刷新自动汇率' }}
       </button>
     </template>
 
     <div class="ledger-stack" :aria-busy="pending">
       <p v-if="statusMsg" class="ledger-income" role="status">{{ statusMsg }}</p>
+      <p v-for="msg in warnMsgs" :key="msg" class="ledger-muted" role="status">{{ msg }}</p>
       <p v-if="errMsg" class="ledger-error" role="alert">{{ errMsg }}</p>
       <div v-if="error" class="ledger-empty" role="alert">
         <p class="ledger-error">{{ ledgerError(error, '无法读取汇率数据') }}</p>
@@ -111,7 +123,7 @@ async function clearManual(currency: AssetCurrency, rateDate: string): Promise<v
               <p class="ledger-amount fx-rate-val">{{ s.effectiveRate || '—' }}</p>
               <small class="ledger-muted">
                 <template v-if="!s.missing">
-                  日期 {{ s.rateDate }} · 来源 {{ s.source === 'manual' ? '手动修正' : '欧洲央行参考汇率推算' }}
+                  日期 {{ s.rateDate }} · 来源 {{ formatFXSourceLabel(s.source) }}
                 </template>
                 <template v-else>暂未计入总净资产</template>
               </small>
@@ -153,7 +165,7 @@ async function clearManual(currency: AssetCurrency, rateDate: string): Promise<v
               <div>
                 <strong>{{ h.rateDate }} · {{ h.currency }}</strong>
                 <small class="ledger-muted" style="display: block;">
-                  生效 {{ h.effectiveRate }}（{{ h.source === 'manual' ? '手动' : '欧洲央行' }}）
+                  生效 {{ h.effectiveRate }}（{{ formatFXSourceLabel(h.source, true) }}）
                   <template v-if="h.autoRate"> · 自动 {{ h.autoRate }}</template>
                   <template v-if="h.manualRate"> · 手动 {{ h.manualRate }}</template>
                 </small>

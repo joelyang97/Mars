@@ -14,7 +14,7 @@ type FXRate struct {
 	AutoSource string    `json:"autoSource"`
 	ManualRate string    `json:"manualRate"`
 	Effective  string    `json:"effectiveRate"`
-	Source     string    `json:"source"` // "manual" | "ecb" | "none"
+	Source     string    `json:"source"` // "manual" | "cfets" | "ecb" | "none"
 	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
@@ -22,7 +22,7 @@ type FXRateSummary struct {
 	Currency      string `json:"currency"`
 	EffectiveRate string `json:"effectiveRate"`
 	RateDate      string `json:"rateDate"`
-	Source        string `json:"source"` // "manual" | "ecb" | "none"
+	Source        string `json:"source"` // "manual" | "cfets" | "ecb" | "none"
 	AutoRate      string `json:"autoRate"`
 	ManualRate    string `json:"manualRate"`
 	StaleDays     int    `json:"staleDays"`
@@ -43,11 +43,22 @@ type FXRateOverrideInput struct {
 	Rate     string `json:"rate"` // empty string clears manual override
 }
 
+type FXRejectedRate struct {
+	Currency     string `json:"currency"`
+	RateDate     string `json:"rateDate"`
+	PrimaryRate  string `json:"primaryRate"`
+	BackupRate   string `json:"backupRate"`
+	DeviationPct string `json:"deviationPct"`
+	Reason       string `json:"reason"`
+}
+
 type FXRefreshResult struct {
-	UpdatedCount int             `json:"updatedCount"`
-	RateDate     string          `json:"rateDate"`
-	Source       string          `json:"source"`
-	Summaries    []FXRateSummary `json:"summaries"`
+	UpdatedCount int              `json:"updatedCount"`
+	RateDate     string           `json:"rateDate"`
+	Source       string           `json:"source"`
+	Summaries    []FXRateSummary  `json:"summaries"`
+	Rejected     []FXRejectedRate `json:"rejected,omitempty"`
+	Warnings     []string         `json:"warnings,omitempty"`
 }
 
 // --- Asset Overview (P0 - P2) ---

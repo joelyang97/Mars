@@ -71,6 +71,37 @@ export interface FXRateList {
   history: FXRate[]
 }
 
+export interface FXRejectedRate {
+  currency: AssetCurrency
+  rateDate: string
+  primaryRate: string
+  backupRate: string
+  deviationPct: string
+  reason: string
+}
+
+export interface FXRefreshResult {
+  updatedCount: number
+  rateDate: string
+  source: string
+  summaries: FXRateSummary[]
+  rejected?: FXRejectedRate[]
+  warnings?: string[]
+}
+
+export function formatFXSourceLabel(source: string, short = false): string {
+  switch (source) {
+    case 'manual':
+      return short ? '手动' : '手动修正'
+    case 'cfets':
+      return short ? '外汇交易中心' : '中国外汇交易中心中间价'
+    case 'ecb':
+      return short ? '欧洲央行' : '欧洲央行参考汇率推算'
+    default:
+      return short ? '暂无' : '暂无来源'
+  }
+}
+
 export interface AssetItem {
   id: string
   sourceType: 'account' | 'investment' | 'receivable' | 'physical' | 'loan'
