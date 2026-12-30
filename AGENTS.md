@@ -19,6 +19,7 @@ Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`c
 
 | 场景 | 命令 | 说明 |
 | --- | --- | --- |
+| **单用例快速测试（TDD）** | `go test ./services/api/internal/modules/<mod> -run TestXxx` / `node --test apps/web/tests/<file>.test.mjs` | 红-绿循环优先跑最小受影响范围，避免反复跑全量慢测试 |
 | 后端编译/单测/检查 | `go build ./... && go test ./... && go vet ./...` | 改 Go 后必跑 |
 | 启动后端 / 迁移 | `go run ./services/api/cmd/api migrate` / `serve` | 监听 `:8080` |
 | 本地联动启动前后端 | `pnpm dev`（或 `scripts/dev.ps1`） | 同时启动 Go API（`:8080`）与 Nuxt Web（`:3000`），支持 `-ApiPort` / `-WebPort` / `-Migrate` / `-DisableRssPoll` |
@@ -38,6 +39,7 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 - Windows 下 `pnpm install` 若仍遇 junction 改写问题（`.npmrc` 已设 `node-linker=hoisted`），退化为：`cd apps/web && npm install --ignore-scripts && node node_modules/nuxt/bin/nuxt.mjs prepare`。
 - Go 依赖升级要用 `$env:GOTOOLCHAIN = 'local'` 验证当前工具链可编译。
 - 沙箱内 Go 缓存（`GOCACHE` / `GOMODCACHE` / `GOPATH`）指向 `.cache/`；国内网络可设 `go env -w GOPROXY=https://goproxy.cn,direct`。
+- **硬性命令红线**：禁止使用 `--no-verify`、`git push --force` 或静默跳过失败测试（`t.Skip` / `skip`）。
 
 ## 3. 架构红线
 
@@ -99,7 +101,42 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 
 **资产概览**。`/ledger/assets` 用 `useAuthorizedFetch` 的请求链在 SSR 加载概览，趋势在客户端独立加载。报表默认日期由概览响应提供，用户选日与趋势粒度各有自己的更新条件。改动时验证粒度切换只取趋势，日期变化同步两个报表，站内返回概览时各取一次。Go 端使用同一 `REPEATABLE READ` 只读事务批量加载资产数据和多日期余额。改动历史余额、估值或资产关联流水时，运行 Ledger 的 PostgreSQL 回归。
 
-## 7. 完成定义与提交规范
+## Agent skills
+
+### Issue tracker
+
+Local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` at repo root + `docs/adr/`). See `docs/agents/domain.md`.
+
+## 7. MCP 调用约定
+
+本项目启用的 MCP Server 定义在 [.mcp.json](.mcp.json)（凭证均通过本机用户环境变量注入，不写入仓库）。
+
+| MCP Server | 触发场景（何时用） | 约束与禁区（何时不用） |
+| --- | --- | --- |
+| `context7` | 查证 Go / Nuxt 4 / pgx 等第三方库最新 API、破坏性变更与官方用法 | 仓库源码或本地类型定义已明确的内容直接读本地文件，不浪费外网调用 |
+| `github` | 查询 Issue、PR 评论、Ruleset 与 CI 失败日志 | 任何写操作（新建 PR、合入、删分支、改标签）须经用户明确确认或遵循下文“自动交付到 dev”授权 |
+| `playwright` | 端到端页面观测、登录与 SSR 渲染实证、定位前端运行态问题 | 仅在需要真实浏览器态时调用；查询 DOM/日志注意控制输出体积 |
+
+- **只读优先 & 降级兜底**：优先用 MCP 观测状态再决定写入；若某 MCP 未启动或超时，直接说明并回退到本机 CLI 工具链，禁止编造运行结果。
+
+## 8. 与个人 Skills 体系的协作边界
+
+本文件与用户全局挂载的个人 Skills 明确分工，不在两端重复维护同一套方法论：
+
+| 载体 | 唯一职责 | 本项目如何配合 |
+| --- | --- | --- |
+| **`AGENTS.md`（本文件）** | 项目级静态事实、精确命令、架构/安全红线与特有踩坑 | 每次会话常驻加载（`CLAUDE.md` 仅通过 `@AGENTS.md` 引用） |
+| **全局自动护栏 Skills** | `tdd`、`systematic-debugging`、`verification-before-completion`、`receiving-code-review`、`code-review`、`domain-modeling`、`research` | 默认直接生效，无需重复指示；仅在下方声明本项目特例 |
+| **全局显式编排 Skills** | `/route`、`/grill-me`、`/grill-with-docs`、`/to-spec`、`/to-tickets`、`/implement`、`/implement-spec`、`/finishing-a-development-branch`、`/writing-skills` | 仅由用户手动 `/命令` 触发，Agent 不得擅自启动重型编排流程 |
+
+- **TDD 边界特例**：Nuxt 页面布局/样式薄胶水层、PowerShell 冒烟脚本与容器部署脚本不强行写伪单测，改由 `pnpm --filter @mars/web typecheck`、`pnpm --filter @mars/web test:ssr`、`scripts/smoke.ps1` 或对应容器验收满足 `verification-before-completion` 门禁。
+- **经验沉淀流向**：仅属于 Mars 的踩坑直接追加到本文件；跨项目可复用的排障流程或工具规程，任务结束后用 `/writing-skills` 沉淀回 `ai-dev-workbench`。
+
+## 9. 完成定义与提交规范
 
 声称“完成”前必须满足：
 

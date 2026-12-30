@@ -33,3 +33,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# ---- AI 协作本地覆盖与 Worktree ----
+AGENTS.local.md
+CLAUDE.local.md
+.worktrees/
