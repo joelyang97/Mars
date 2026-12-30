@@ -11,7 +11,7 @@
       "type": "http",
       "url": "https://api.githubcopilot.com/mcp/",
       "headers": {
-        "Authorization": "Bearer ${GITHUB_MCP_PAT}",
+        "Authorization": "Bearer ${GITHUB_MCP_PAT_MARS}",
         "X-MCP-Toolsets": "repos,issues,pull_requests"
       }
     },
