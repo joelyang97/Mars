@@ -3,20 +3,19 @@ defineProps<{ title: string }>()
 </script>
 
 <template>
-  <div class="ledger-page">
-    <div class="ledger-shell">
-      <header class="ledger-top">
-        <NuxtLink to="/" class="ledger-brand" aria-label="MARS 主页">MARS</NuxtLink>
-        <nav aria-label="记账导航" class="ledger-nav">
-          <NuxtLink to="/ledger" exact-active-class="ledger-current">流水</NuxtLink>
-          <NuxtLink to="/ledger/budget" active-class="ledger-current">预算</NuxtLink>
-          <NuxtLink to="/ledger/reports" exact-active-class="ledger-current">统计</NuxtLink>
-          <NuxtLink to="/ledger/assets" active-class="ledger-current">资产</NuxtLink>
-          <NuxtLink to="/ledger/accounts" exact-active-class="ledger-current">账户与分类</NuxtLink>
+  <div class="mars-page ledger-page">
+    <div class="mars-shell">
+      <MarsTopbar>
+        <nav aria-label="记账导航" class="mars-topbar-nav">
+          <NuxtLink class="mars-topbar-link" to="/ledger" exact-active-class="is-active">流水</NuxtLink>
+          <NuxtLink class="mars-topbar-link" to="/ledger/budget" active-class="is-active">预算</NuxtLink>
+          <NuxtLink class="mars-topbar-link" to="/ledger/reports" exact-active-class="is-active">统计</NuxtLink>
+          <NuxtLink class="mars-topbar-link" to="/ledger/assets" active-class="is-active">资产</NuxtLink>
+          <NuxtLink class="mars-topbar-link" to="/ledger/accounts" exact-active-class="is-active">账户与分类</NuxtLink>
         </nav>
-      </header>
+      </MarsTopbar>
       <main>
-        <div class="ledger-heading">
+        <div class="mars-hero ledger-heading">
           <h1>{{ title }}</h1>
           <slot name="action" />
         </div>

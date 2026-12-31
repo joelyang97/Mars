@@ -195,19 +195,11 @@ function formatCompletedTime(iso: string): string {
 </script>
 
 <template>
-  <div class="page">
+  <div class="mars-page">
     <div class="mars-shell">
-      <header class="topbar">
-        <div class="identity">
-          <NuxtLink class="mars-brand" to="/" aria-label="MARS 主页">MARS</NuxtLink>
-          <span class="topbar-rule" aria-hidden="true"></span>
-        </div>
-        <nav class="actions" aria-label="页面导航">
-          <NuxtLink class="nav-btn" to="/">主页 ↗</NuxtLink>
-        </nav>
-      </header>
+      <MarsTopbar />
 
-      <section class="hero">
+      <section class="mars-hero">
         <h1>待办</h1>
         <div class="hero-actions">
           <button type="button" class="btn-outline" @click="tagManagerOpen = true">标签管理</button>
@@ -482,14 +474,6 @@ function formatCompletedTime(iso: string): string {
 </template>
 
 <style scoped>
-.page { min-height: 100dvh; padding: 16px clamp(16px, 3vw, 48px) 36px; }
-.topbar { display: flex; align-items: center; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.identity { display: flex; align-items: center; gap: 14px; }
-.topbar-rule { width: 42px; height: 1px; background: var(--line-strong); }
-.nav-btn { padding: 6px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--paper-raised); font-weight: 600; text-decoration: none; }
-
-.hero { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 0 16px; }
-.hero h1 { margin: 0; font-size: 1.75rem; font-weight: 700; }
 .hero-actions { display: flex; gap: 10px; }
 .btn-primary { padding: 8px 16px; border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
 .btn-outline { padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--paper-raised); color: var(--ink-soft); font-weight: 600; cursor: pointer; }

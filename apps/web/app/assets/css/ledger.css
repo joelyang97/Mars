@@ -1,16 +1,9 @@
 .ledger-page {
   --ledger-control: 42px;
-  --ledger-radius: 12px;
-  padding: clamp(1rem, 4vw, 3rem) clamp(1rem, 4vw, 3rem) 5rem;
+  --ledger-radius: var(--radius-md);
+  padding-bottom: 5rem;
 }
 
-.ledger-shell {
-  max-width: 1000px;
-  margin-inline: auto;
-}
-
-.ledger-top,
-.ledger-heading,
 .ledger-dialog-head,
 .ledger-section-head,
 .ledger-actions {
@@ -21,54 +14,11 @@
   flex-wrap: wrap;
 }
 
-.ledger-top {
-  padding-bottom: 0.85rem;
-  border-bottom: 1px solid var(--line-strong);
-}
-
-.ledger-brand {
-  color: var(--ink);
-  font-family: var(--font-brand);
-  font-size: 1.45rem;
-  letter-spacing: 0.18em;
-  text-decoration: none;
-}
-
-.ledger-nav {
-  display: flex;
-  align-items: center;
-  gap: clamp(0.7rem, 3vw, 1.5rem);
-}
-
-.ledger-nav a {
-  padding-block: 0.3rem;
-  color: var(--ink-soft);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.ledger-nav a:hover,
-.ledger-nav .ledger-current {
-  color: var(--accent-deep);
-  box-shadow: 0 1px var(--accent);
-}
-
-.ledger-heading {
-  margin: clamp(1.7rem, 5vw, 3rem) 0 1.25rem;
-}
-
-.ledger-heading h1,
 .ledger-section-head h2,
 .ledger-dialog-head h2 {
   margin: 0;
   font-family: var(--font-display);
   line-height: 1.2;
-}
-
-.ledger-heading h1 {
-  font-size: clamp(2rem, 5vw, 3.6rem);
-  font-weight: 600;
-  letter-spacing: -0.05em;
 }
 
 .ledger-dialog-head h2,
@@ -84,9 +34,9 @@
   max-width: 100%;
   padding: 0.45rem 0.9rem;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--paper-raised);
-  color: var(--ink);
+  color: var(--ink-soft);
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
@@ -104,16 +54,18 @@
 
 .ledger-button-primary,
 .ledger-button-primary:hover:not(:disabled) {
-  border-color: var(--accent-deep);
-  background: var(--accent-deep);
-  color: var(--paper-raised);
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
 }
 
 .ledger-button-primary:hover:not(:disabled) {
-  background: #194d60;
+  border-color: var(--accent-deep);
+  background: var(--accent-deep);
 }
 
 .ledger-button-danger {
+  border-color: #dfb4af;
   color: var(--danger);
 }
 
@@ -122,7 +74,7 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--ledger-radius);
   background: var(--paper-raised);
 }
