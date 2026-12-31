@@ -3,10 +3,13 @@ import test from 'node:test'
 import {
   autoAssignAccountSources,
   detectStatementSourceFromTable,
+  formatClosingBalanceInput,
+  guessAccountForFunding,
   identifyStatement,
   mergeAccountStatements,
   parseImportCSV,
   parseStatementTable,
+  readLedgerStatementAuto,
   statementCoverage,
   summarizeStatement,
 } from '../app/utils/ledger-statement.ts'
@@ -263,4 +266,156 @@ test('多币种转账与收支样本的浏览器端动账事实与后端口径�
   )
   assert.equal(usdCardDiff.matchedUnlinked.length, 1)
   assert.equal(usdCardDiff.matchedUnlinked[0].system.id, 'tx-fx-repay')
+})
+
+test('工行信用卡 CSV 识别完整卡号与卡种，并支持按尾号、所属机构及多币种自动匹配信用卡账户', async () => {
+  const csv = [
+    '中国工商银行贷记卡交易明细',
+    '卡号: 6222021234565678',
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-09,消费,CNY,88.00,0.00,88.00,人民币,',
+    '2026-12-10,境外消费,USD,12.50,0.00,12.50,美元,',
+  ].join('\n')
+  const parsed = await readLedgerStatementAuto(new File([csv], 'icbc-credit.csv'))
+  assert.equal(parsed.source, 'icbc')
+  assert.equal(parsed.statement.fundingSummary.length, 2)
+  assert.equal(parsed.statement.fundingSummary[0].funding, '信用卡尾号 5678')
+
+  const icbcDebit = { id: 'icbc-debit', name: '工行储蓄卡', institution: '中国工商银行', kind: 'bank', preset: 'bank_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  const icbcCreditNoTail = { id: 'icbc-cc-cny', name: '日常主卡', institution: '中国工商银行', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  const icbcCreditUsd = { id: 'icbc-cc-usd', name: '外币主卡', institution: '工行', kind: 'credit', preset: 'credit_card', currency: 'USD', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  const cmbCredit = { id: 'cmb-cc', name: '招商银行信用卡', institution: '招商银行', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+
+  // 1. 账户名无尾号时，按银行名 + institution 匹配，且在同时有工行借记卡与信用卡时优先 credit_card
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail, icbcCreditUsd, cmbCredit], '信用卡尾号 5678', 'CNY', 'icbc'),
+    'icbc-cc-cny',
+  )
+  // 2. 多币种流分别按币种匹配对应外币信用卡
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail, icbcCreditUsd, cmbCredit], '信用卡尾号 5678', 'USD', 'icbc'),
+    'icbc-cc-usd',
+  )
+  // 3. 无尾号且无卡种特征时，若同银行同币种同时有借记卡与信用卡则不误绑
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail], '该银行卡', 'CNY', 'icbc'),
+    '',
+  )
+  // 4. 无尾号且无卡种特征时，若同银行仅有一张信用卡则通过 institution 命中
+  assert.equal(
+    guessAccountForFunding([icbcCreditNoTail, cmbCredit], '该银行卡', 'CNY', 'icbc'),
+    'icbc-cc-cny',
+  )
+  // 5. 不将工行账单误兜底到明确标注为其他银行的唯一信用卡，且不跨卡种误绑借记卡
+  assert.equal(
+    guessAccountForFunding([cmbCredit], '信用卡尾号 5678', 'CNY', 'icbc'),
+    '',
+  )
+  assert.equal(
+    guessAccountForFunding([icbcDebit], '信用卡尾号 5678', 'CNY', 'icbc'),
+    '',
+  )
+  // 6. 借记卡前导特征应生成「借记卡」标签，避免 14 位时间戳误提取为尾号，并在同时存在工行借记/信用卡时命中借记卡
+  const debitCsv = [
+    '中国工商银行个人借记卡历史明细',
+    '导出批次: 20261210153000',
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-09,消费,CNY,20.00,0.00,20.00,人民币,980.00',
+  ].join('\n')
+  const parsedDebit = await readLedgerStatementAuto(new File([debitCsv], 'icbc-debit.csv'))
+  assert.equal(parsedDebit.statement.fundingSummary[0].funding, '该借记卡')
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail], '该借记卡', 'CNY', 'icbc'),
+    'icbc-debit',
+  )
+  // 7. 同尾号多账户冲突时按卡种收敛，以及无机构名唯一同类型卡片兜底
+  const debitSameTail = { ...icbcDebit, id: 'd-5678', name: '工资卡(5678)' }
+  const creditSameTail = { ...icbcCreditNoTail, id: 'c-5678', name: '消费卡(5678)' }
+  assert.equal(
+    guessAccountForFunding([debitSameTail, creditSameTail], '信用卡尾号 5678', 'CNY', 'icbc'),
+    'c-5678',
+  )
+  const genericCredit = { id: 'generic-cc', name: '主力信用卡', institution: '', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  assert.equal(
+    guessAccountForFunding([icbcDebit, genericCredit], '信用卡尾号 5678', 'CNY', 'icbc'),
+    'generic-cc',
+  )
+  // 8. 真实工行网银导出格式（无「信用卡/借记卡」字样）：按「记账日期 / 钞/汇 / 子账户类别」区分卡种
+  const realShapeCreditCsv = [
+    '明细查询文件下载',
+    '',
+    '卡号: 4500****0001,卡别名:',
+    '',
+    '子账户类别: 0',
+    '',
+    '交易日期,记账日期,摘要,交易场所,交易国家或地区简称,交易金额(收入),交易金额(支出),交易币种,记账金额(收入),记账金额(支出),记账币种,余额,对方户名,对方账户',
+    '2026-12-29,2026-12-29,境外消费,EXAMPLE MERCHANT,USA,,20.00,美元,,20.00,美元,-20.00,,',
+    '2026-12-24,2026-12-24,转帐,手机银行,CHN,100.00,,美元,100.00,,美元,0.00,,',
+  ].join('\n')
+  const realShapeDebitCsv = [
+    '明细查询文件下载',
+    '',
+    '卡号: 6212****0002,卡别名:',
+    '',
+    '子账户序号: 00000,子账户类别: 活期,子账户别名:',
+    '',
+    '交易日期,摘要,交易详情,交易场所,交易国家或地区简称,钞/汇,交易金额(收入),交易金额(支出),交易币种,记账金额(收入),记账金额(支出),记账币种,余额,对方户名,对方账户',
+    '2026-12-26,消费,,示例商户,CHN,钞,-,-,-,,29.39,人民币,"8,644.59",示例支付机构,2155****0009',
+  ].join('\n')
+  const parsedRealCredit = await readLedgerStatementAuto(new File([realShapeCreditCsv], 'hisdetail-credit.csv'))
+  const parsedRealDebit = await readLedgerStatementAuto(new File([realShapeDebitCsv], 'hisdetail-debit.csv'))
+  assert.equal(parsedRealCredit.statement.fundingSummary[0].funding, '信用卡尾号 0001')
+  assert.equal(parsedRealCredit.statement.rows[0].note, '境外消费 · EXAMPLE MERCHANT')
+  assert.equal(parsedRealCredit.statement.rows[1].kind, 'transfer')
+  assert.equal(parsedRealDebit.statement.fundingSummary[0].funding, '借记卡尾号 0002')
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail, icbcCreditUsd], '信用卡尾号 0001', 'USD', 'icbc'),
+    'icbc-cc-usd',
+  )
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail], '借记卡尾号 0002', 'CNY', 'icbc'),
+    'icbc-debit',
+  )
+})
+
+test('信用卡账户关联官方银行账单视为全量对账，并自动排除聚合渠道重复项', async () => {
+  assert.equal(statementCoverage(['icbc'], 'credit_card'), 'full')
+  assert.equal(statementCoverage(['bocom'], 'credit_card'), 'full')
+  assert.equal(statementCoverage(['alipay'], 'credit_card'), 'partial')
+
+  const icbcCreditRows = await identifyStatement(parseStatementTable(parseImportCSV([
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-09,盒马,CNY,52.00,0.00,52.00,人民币,',
+  ].join('\n')), 'icbc', '信用卡尾号 5678'), 'icbc', 'h-icbc-cc')
+
+  const alipayRows = await identifyStatement(parseStatementTable(parseImportCSV([
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-12-09 12:00:00,餐饮,盒马,水果,支出,52.00,工商银行信用卡(5678),交易成功,ali20000001',
+  ].join('\n')), 'alipay'), 'alipay', 'h-ali-cc')
+
+  const accounts = [
+    { id: 'icbc-cc', name: '工行信用卡(5678)', institution: '中国工商银行', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false },
+  ]
+  const files = [
+    { id: 'f-icbc', fileName: 'icbc-cc.csv', source: 'icbc', statement: { rows: icbcCreditRows, ...summarizeStatement(icbcCreditRows) } },
+    { id: 'f-ali', fileName: 'alipay.csv', source: 'alipay', statement: { rows: alipayRows, ...summarizeStatement(alipayRows) } },
+  ]
+
+  const assigned = autoAssignAccountSources(accounts, files)
+  const streams = assigned.get('icbc-cc') || []
+  assert.equal(streams.length, 2)
+  assert.equal(streams.find(s => s.source === 'icbc')?.selected, true)
+  const aliStream = streams.find(s => s.source === 'alipay')
+  assert.equal(aliStream?.selected, false)
+  assert.ok(aliStream?.autoExcludedReason)
+})
+
+test('信用卡期末待还仅在账单余额非正时自动回填，避免将正余额误填为待还', () => {
+  const creditAcc = { kind: 'credit', currency: 'CNY' }
+  const debitAcc = { kind: 'bank', currency: 'CNY' }
+  assert.equal(formatClosingBalanceInput(undefined, creditAcc), '')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 0, funding: '信用卡尾号 5678' }, creditAcc), '0.00')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 50000, funding: '信用卡尾号 5678' }, creditAcc), '')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: -12345, funding: '信用卡尾号 5678' }, creditAcc), '123.45')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 50000, funding: '银行卡尾号 6218' }, debitAcc), '500.00')
 })

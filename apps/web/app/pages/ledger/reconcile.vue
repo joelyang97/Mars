@@ -5,7 +5,6 @@ import {
   formatLedgerAccountBalance,
   formatSignedLedgerMoney,
   ledgerError,
-  ledgerMinorInput,
   parseLedgerMinor,
 } from '~/utils/ledger'
 import type {
@@ -16,6 +15,7 @@ import type {
 import {
   autoAssignAccountSources,
   defaultStatementCategory,
+  formatClosingBalanceInput,
   mergeAccountStatements,
   readLedgerStatement,
   readLedgerStatementAuto,
@@ -219,11 +219,8 @@ function recomputeConfig(config: AccountScopeConfig): void {
     config.startDate = start <= end ? start : end
     config.endDate = end
   }
-  if (merged.closing && account) {
-    config.closingInput = account.kind === 'credit'
-      ? ledgerMinorInput(Math.max(0, -merged.closing.amountMinor), account.currency)
-      : ledgerMinorInput(merged.closing.amountMinor, account.currency)
-  }
+  const closingText = formatClosingBalanceInput(merged.closing, account)
+  if (closingText) config.closingInput = closingText
 }
 
 function enterScopeStep(): void {

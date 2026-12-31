@@ -94,3 +94,16 @@ test('defaultStatementCategory 按类型和名称匹配未归档分类并回退�
   assert.equal(defaultStatementCategory(categories, 'income', '其他收入'), 'c4')
   assert.equal(defaultStatementCategory([], 'income', '其他收入'), '')
 })
+
+test('工行信用卡账单识别还款与转账存入为 transfer，保留退款与返现语义', () => {
+  const csv = [
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-01,自动还款,CNY,,500.00,0.00,人民币,',
+    '2026-12-02,购汇还款,USD,,100.00,0.00,美元,',
+    '2026-12-03,转账存入,CNY,,200.00,0.00,人民币,',
+    '2026-12-04,商户退货,CNY,,30.00,0.00,人民币,',
+    '2026-12-05,活动返现,CNY,,10.00,0.00,人民币,',
+  ].join('\n')
+  const rows = parseStatementTable(parseImportCSV(csv), 'icbc', '信用卡尾号 5678')
+  assert.deepEqual(rows.map(r => r.kind), ['transfer', 'transfer', 'transfer', 'refund', 'income'])
+})
