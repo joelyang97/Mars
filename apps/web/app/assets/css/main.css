@@ -82,9 +82,83 @@ a {
   outline-offset: 3px;
 }
 
+.mars-page {
+  min-height: 100dvh;
+  padding: 16px clamp(16px, 3vw, 48px) 36px;
+}
+
 .mars-shell {
   width: min(100%, var(--max-width));
   margin-inline: auto;
+}
+
+.mars-topbar {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mars-topbar-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+
+.mars-topbar-rule {
+  width: 42px;
+  height: 1px;
+  background: var(--line-strong);
+}
+
+.mars-topbar-nav {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.mars-topbar-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 3px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 0.96rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.mars-topbar-link:hover,
+.mars-topbar-link.is-active {
+  border-bottom-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+.mars-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 22px 0 16px;
+}
+
+.mars-hero h1 {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.25;
 }
 
 .mars-brand {
@@ -101,6 +175,32 @@ a {
 
 .mars-brand:hover {
   color: var(--accent-deep);
+}
+
+@media (max-width: 767px) {
+  .mars-page {
+    padding: 8px 10px 24px;
+  }
+
+  .mars-topbar {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 12px;
+    padding-bottom: 0;
+  }
+
+  .mars-topbar-rule {
+    display: none;
+  }
+
+  .mars-topbar-nav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-around;
+    gap: 0 12px;
+    border-top: 1px solid var(--line);
+  }
 }
 
 .dashboard-panel {
