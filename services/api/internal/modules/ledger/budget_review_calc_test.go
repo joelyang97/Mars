@@ -96,7 +96,9 @@ func TestBudgetReviewCalcAnnualYTDAndStagnantCarryover(t *testing.T) {
 		}
 	}
 
-	rev := buildAnnualBudgetReview(book, 2026, cats, snaps, plansByMonth, nil, "plan")
+	rev := buildAnnualBudgetReview(annualReviewInput{
+		Book: book, Year: 2026, Categories: cats, SnapsByMonth: snaps, PlansByMonth: plansByMonth, Baseline: "plan",
+	})
 	if rev.CutoffMonth != "2026-04" || len(rev.MonthlyTrend) != 12 {
 		t.Fatalf("unexpected annual header: cutoff=%s trend=%d", rev.CutoffMonth, len(rev.MonthlyTrend))
 	}

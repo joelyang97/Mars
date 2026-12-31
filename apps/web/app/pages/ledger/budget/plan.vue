@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import type { LedgerBudgetPlanItemInput } from '~/utils/ledger-budget'
-import { ledgerError, ledgerMinorInput, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
-import { parseOptionalPlanMinor, splitAnnualBudgetMinor } from '~/utils/ledger-budget'
+import { ledgerError, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
+import {
+  addBudgetMonths,
+  buildYearOptions,
+  formatPlanMinorInput,
+  parseOptionalPlanMinor,
+  splitAnnualBudgetMinor,
+} from '~/utils/ledger-budget'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '预算计划 · Mars' })
@@ -50,16 +56,11 @@ const templateOpen = ref(false)
 const templateOnlyEmpty = ref(false)
 const templateDraft = ref<Record<string, string>>({})
 
-function minorToInput(minor: number | null): string {
-  if (minor === null) return ''
-  return minor % 100 === 0 ? String(minor / 100) : ledgerMinorInput(minor)
-}
-
 watch(monthPlan, (plan) => {
   if (!plan) return
   const next: Record<string, string> = {}
   for (const c of plan.categories) {
-    next[c.categoryId] = minorToInput(c.plannedMinor)
+    next[c.categoryId] = formatPlanMinorInput(c.plannedMinor)
   }
   monthDraft.value = next
   dirty.value = false
@@ -71,8 +72,8 @@ watch(yearPlan, (plan) => {
   const next: Record<string, string[]> = {}
   const totals: Record<string, string> = {}
   for (const c of plan.categories) {
-    next[c.categoryId] = c.monthlyPlannedMinor.map(minorToInput)
-    totals[c.categoryId] = c.monthlyPlannedMinor.some(v => v !== null) ? minorToInput(c.annualPlannedMinor) : ''
+    next[c.categoryId] = c.monthlyPlannedMinor.map(formatPlanMinorInput)
+    totals[c.categoryId] = c.monthlyPlannedMinor.some(v => v !== null) ? formatPlanMinorInput(c.annualPlannedMinor) : ''
   }
   yearDraft.value = next
   annualInput.value = totals
@@ -112,15 +113,9 @@ const yearDraftSummary = computed(() => {
   return { monthTotals, grandTotal }
 })
 
-const yearOptions = computed(() => {
-  const currentMonth = yearPlan.value?.book.currentMonth ?? monthPlan.value?.book.currentMonth ?? '2026-01'
-  const baseYear = Number(currentMonth.slice(0, 4))
-  const list: number[] = []
-  for (let y = baseYear - 2; y <= baseYear + 5; y++) {
-    if (y >= 1970) list.push(y)
-  }
-  return list
-})
+const yearOptions = computed(() =>
+  buildYearOptions(yearPlan.value?.book.currentMonth ?? monthPlan.value?.book.currentMonth, 2, 5),
+)
 
 const canSaveCurrentView = computed(() => {
   if (saving.value || pending.value) return false
@@ -144,16 +139,10 @@ function changeYear(event: Event): void {
   void navigateTo({ path: '/ledger/budget/plan', query: { mode: 'year', year: value || undefined } })
 }
 
-function addMonths(month: string, delta: number): string {
-  const [y = 2026, m = 1] = month.split('-').map(Number)
-  const d = new Date(Date.UTC(y, m - 1 + delta, 1))
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
-}
-
 async function copyFrom(sourceType: 'plan' | 'actual_expense', deltaMonths: number): Promise<void> {
   const plan = monthPlan.value
   if (!plan || !plan.canEdit || saving.value) return
-  const sourceMonth = addMonths(plan.month, deltaMonths)
+  const sourceMonth = addBudgetMonths(plan.month, deltaMonths)
   saving.value = true
   actionError.value = ''
   actionNotice.value = ''
@@ -193,10 +182,21 @@ function splitAnnualRow(categoryId: string): void {
   } else {
     const parts = splitAnnualBudgetMinor(parsed.value, editableIndexes.length)
     editableIndexes.forEach((monthIdx, partIdx) => {
-      row[monthIdx] = minorToInput(parts[partIdx] ?? 0)
+      row[monthIdx] = formatPlanMinorInput(parts[partIdx] ?? 0)
     })
   }
   yearDraft.value = { ...yearDraft.value, [categoryId]: row }
+  // 回算真实 12 个月合计（含已锁定历史月份），避免与底部汇总不一致
+  let sum = 0
+  let hasAny = false
+  for (const cell of row) {
+    const p = parseOptionalPlanMinor(cell)
+    if (p.ok && p.value !== null) {
+      sum += p.value
+      hasAny = true
+    }
+  }
+  annualInput.value = { ...annualInput.value, [categoryId]: hasAny ? formatPlanMinorInput(sum) : '' }
   dirty.value = true
 }
 
@@ -213,7 +213,7 @@ function updateMatrixCell(categoryId: string, monthIndex: number, value: string)
       hasAny = true
     }
   }
-  annualInput.value = { ...annualInput.value, [categoryId]: hasAny ? minorToInput(sum) : '' }
+  annualInput.value = { ...annualInput.value, [categoryId]: hasAny ? formatPlanMinorInput(sum) : '' }
   dirty.value = true
 }
 
@@ -389,7 +389,11 @@ async function applyTemplateToYear(): Promise<void> {
                 : '暂无记录' }}
             </dd>
             <small class="ledger-muted">
-              {{ monthPlan.reference.sameMonthLastYear ? ledgerMonthLabel(monthPlan.reference.sameMonthLastYear) : '—' }}
+              <template v-if="monthPlan.reference.sameMonthLastYear && monthPlan.reference.lastYearIncomeMinor !== undefined && monthPlan.reference.lastYearIncomeMinor !== null">
+                {{ ledgerMonthLabel(monthPlan.reference.sameMonthLastYear) }} · 收入 {{ ledgerMoney(monthPlan.reference.lastYearIncomeMinor) }}
+              </template>
+              <template v-else-if="monthPlan.reference.sameMonthLastYear">{{ ledgerMonthLabel(monthPlan.reference.sameMonthLastYear) }}</template>
+              <template v-else>—</template>
             </small>
           </div>
         </dl>
@@ -402,7 +406,7 @@ async function applyTemplateToYear(): Promise<void> {
           <div class="plan-quick-actions">
             <button class="ledger-button plan-btn-sm" type="button" :disabled="saving" @click="copyFrom('plan', -1)">复制上月计划</button>
             <button
-              v-if="addMonths(monthPlan.month, -1) <= monthPlan.book.currentMonth"
+              v-if="addBudgetMonths(monthPlan.month, -1) <= monthPlan.book.currentMonth"
               class="ledger-button plan-btn-sm"
               type="button"
               :disabled="saving"

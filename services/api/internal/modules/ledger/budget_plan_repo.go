@@ -52,12 +52,20 @@ func budgetPlansForRange(ctx context.Context, tx pgx.Tx, bookID, firstMonth, las
 	return out, rows.Err()
 }
 
-func upsertBudgetPlan(ctx context.Context, tx pgx.Tx, bookID, id, month, categoryID string, amountMinor int64) error {
+type budgetPlanWrite struct {
+	ID          string
+	BookID      string
+	Month       string
+	CategoryID  string
+	AmountMinor int64
+}
+
+func upsertBudgetPlan(ctx context.Context, tx pgx.Tx, row budgetPlanWrite) error {
 	_, err := tx.Exec(ctx, `INSERT INTO ledger_budget_plans (id, book_id, month, category_id, amount_minor)
 		VALUES ($1::uuid, $2::uuid, ($3 || '-01')::date, $4::uuid, $5)
 		ON CONFLICT (book_id, month, category_id)
 		DO UPDATE SET amount_minor = EXCLUDED.amount_minor, updated_at = clock_timestamp()`,
-		id, bookID, month, categoryID, amountMinor)
+		row.ID, row.BookID, row.Month, row.CategoryID, row.AmountMinor)
 	return err
 }
 

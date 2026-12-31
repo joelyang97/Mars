@@ -78,23 +78,6 @@ func yearMonthStrings(year int) []string {
 	return months
 }
 
-func splitAnnualPlanMinor(annualMinor int64, count int) []int64 {
-	if count <= 0 {
-		return nil
-	}
-	if annualMinor < 0 {
-		annualMinor = 0
-	}
-	base := annualMinor / int64(count)
-	rem := annualMinor % int64(count)
-	parts := make([]int64, count)
-	for i := range parts {
-		parts[i] = base
-	}
-	parts[count-1] += rem
-	return parts
-}
-
 func computeApplyPlanAllocations(budget Budget, mode string, filterIDs []string) ([]ApplyPlanAllocation, int64, int64) {
 	filter := make(map[string]bool, len(filterIDs))
 	for _, id := range filterIDs {
@@ -127,8 +110,8 @@ func computeApplyPlanAllocations(budget Budget, mode string, filterIDs []string)
 		})
 	}
 	var shortfall int64
-	if totalIncrease > 0 && budget.UnassignedMinor < totalIncrease {
-		shortfall = totalIncrease - max(0, budget.UnassignedMinor)
+	if len(allocations) > 0 && budget.UnassignedMinor < totalIncrease {
+		shortfall = totalIncrease - budget.UnassignedMinor
 	}
 	return allocations, totalIncrease, shortfall
 }

@@ -107,12 +107,17 @@ func TestLedgerBudgetPlanAndApply(t *testing.T) {
 	if err != nil || applied.AppliedCount != 2 || applied.TotalAllocatedMinor != 160000 {
 		t.Fatalf("ApplyBudgetPlan = (%+v, %v)", applied, err)
 	}
-	// 幂等重放
+	// 幂等重放与 payload 冲突校验
 	replayed, err := svc.ApplyBudgetPlan(ctx, user, BudgetPlanApplyInput{
 		OperationID: opID, Month: "2026-12", Mode: "top_up",
 	})
 	if err != nil || replayed.TotalAllocatedMinor != 160000 || len(replayed.Movements) != 2 {
 		t.Fatalf("idempotent replay = (%+v, %v)", replayed, err)
+	}
+	if _, err := svc.ApplyBudgetPlan(ctx, user, BudgetPlanApplyInput{
+		OperationID: opID, Month: "2026-12", Mode: "full_plan",
+	}); err == nil || errs.From(err).Code != "ledger_operation_conflict" {
+		t.Fatalf("expected ledger_operation_conflict for mismatched payload, got %v", err)
 	}
 	// 提高计划超出剩余待分配资金（40000）应原子拒绝
 	p3000 := int64(300000)
@@ -127,19 +132,46 @@ func TestLedgerBudgetPlanAndApply(t *testing.T) {
 		t.Fatalf("expected ledger_budget_insufficient_funds, got %v", err)
 	}
 
-	// 5. 单月与年度复盘端到端校验
-	monthRev, err := svc.BudgetReview(ctx, user, "month", "2026-12", 0, "plan")
+	// 5. 已归档分类拦截（禁止设非空计划，且历史月曾设过计划的已归档分类在单月复盘保留）
+	p500 := int64(50000)
+	if _, err := svc.UpsertBudgetPlans(ctx, user, BudgetPlanUpsertInput{
+		Items: []BudgetPlanItemInput{{Month: "2026-12", CategoryID: rent, AmountMinor: &p500}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	archivedTrue := true
+	if _, err := svc.UpdateCategory(ctx, user, rent, CategoryPatch{Archived: &archivedTrue}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpsertBudgetPlans(ctx, user, BudgetPlanUpsertInput{
+		Items: []BudgetPlanItemInput{{Month: "2027-01", CategoryID: rent, AmountMinor: &p500}},
+	}); err == nil || errs.From(err).Code != "ledger_budget_conflict" {
+		t.Fatalf("expected ledger_budget_conflict for archived category, got %v", err)
+	}
+
+	// 6. 单月与年度复盘端到端校验（含已归档但有计划的 rent 保留）
+	monthRev, err := svc.BudgetReview(ctx, user, BudgetReviewQuery{Scope: "month", Month: "2026-12", Baseline: "plan"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if monthRev.Summary.PlannedTotalMinor != 360000 || monthRev.Adjustments.Allocate.Count != 2 {
+	if monthRev.Summary.PlannedTotalMinor != 410000 || monthRev.Adjustments.Allocate.Count != 2 {
 		t.Fatalf("unexpected monthRev: summary=%+v adj=%+v", monthRev.Summary, monthRev.Adjustments)
 	}
-	yearRev, err := svc.BudgetReview(ctx, user, "year", "", 2026, "plan")
+	yearRev, err := svc.BudgetReview(ctx, user, BudgetReviewQuery{Scope: "year", Year: 2026, Baseline: "plan"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(yearRev.MonthlyTrend) != 12 || yearRev.Summary.YTDPlannedMinor != 360000 {
+	if len(yearRev.MonthlyTrend) != 12 || yearRev.Summary.YTDPlannedMinor != 410000 {
 		t.Fatalf("unexpected yearRev: len=%d summary=%+v", len(yearRev.MonthlyTrend), yearRev.Summary)
+	}
+
+	// 7. 多用户隔离校验
+	otherUser := uuid.NewString()
+	if err := users.CreateUser(ctx, otherUser, otherUser+"@mars.test", "test-hash", "", "editor"); err != nil {
+		t.Fatal(err)
+	}
+	otherPlan, err := svc.BudgetPlan(ctx, otherUser, "2026-12")
+	if err != nil || otherPlan.PlannedTotalMinor != 0 {
+		t.Fatalf("other user should see empty plan, got (%+v, %v)", otherPlan, err)
 	}
 }

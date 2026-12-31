@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LedgerBudgetReviewBaseline, LedgerBudgetReviewScope } from '~/utils/ledger-budget'
 import { ledgerError, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
-import { formatBpsPercent } from '~/utils/ledger-budget'
+import { buildYearOptions, formatBpsPercent } from '~/utils/ledger-budget'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '预算复盘 · Mars' })
@@ -29,15 +29,7 @@ const { data: review, pending, error, refresh } = await useAsyncData(
 )
 
 const baselineLabel = computed(() => (baseline.value === 'plan' ? '计划额' : '信封可用额'))
-const yearOptions = computed(() => {
-  const currentMonth = review.value?.book.currentMonth ?? '2026-01'
-  const baseYear = Number(currentMonth.slice(0, 4))
-  const list: number[] = []
-  for (let y = baseYear - 4; y <= baseYear + 1; y++) {
-    if (y >= 1970) list.push(y)
-  }
-  return list
-})
+const yearOptions = computed(() => buildYearOptions(review.value?.book.currentMonth, 4, 1))
 
 const trendMax = computed(() => {
   let m = 0
@@ -303,10 +295,10 @@ function drillToMonth(month: string): void {
                 <tbody>
                   <tr v-for="c in review.adjustments.topCategories" :key="c.categoryId">
                     <td><strong>{{ c.name }}</strong></td>
-                    <td>{{ c.moveInCount ? `${c.moveInCount}次` : '0' }}</td>
-                    <td>{{ c.moveOutCount ? `${c.moveOutCount}次` : '0' }}</td>
-                    <td>{{ c.coverOverspendingCount ? `${c.coverOverspendingCount}次` : '0' }}</td>
-                    <td>{{ c.returnCount ? `${c.returnCount}次` : '0' }}</td>
+                    <td>{{ c.moveInCount ? `${c.moveInCount}次 / ${ledgerMoney(c.moveInAmountMinor)}` : '0' }}</td>
+                    <td>{{ c.moveOutCount ? `${c.moveOutCount}次 / ${ledgerMoney(c.moveOutAmountMinor)}` : '0' }}</td>
+                    <td>{{ c.coverOverspendingCount ? `${c.coverOverspendingCount}次 / ${ledgerMoney(c.coverOverspendingAmountMinor)}` : '0' }}</td>
+                    <td>{{ c.returnCount ? `${c.returnCount}次 / ${ledgerMoney(c.returnAmountMinor)}` : '0' }}</td>
                   </tr>
                 </tbody>
               </table>

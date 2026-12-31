@@ -350,15 +350,19 @@ func buildMonthlyBudgetReview(snap Budget, movements []BudgetMovement, baseline 
 	}
 }
 
-func buildAnnualBudgetReview(
-	book Book,
-	year int,
-	categories []Category,
-	snapsByMonth map[string]Budget,
-	plansByMonth map[string]map[string]int64,
-	movements []BudgetMovement,
-	baseline string,
-) BudgetReview {
+type annualReviewInput struct {
+	Book         Book
+	Year         int
+	Categories   []Category
+	SnapsByMonth map[string]Budget
+	PlansByMonth map[string]map[string]int64
+	Movements    []BudgetMovement
+	Baseline     string
+}
+
+func buildAnnualBudgetReview(in annualReviewInput) BudgetReview {
+	book, year, categories := in.Book, in.Year, in.Categories
+	snapsByMonth, plansByMonth, movements, baseline := in.SnapsByMonth, in.PlansByMonth, in.Movements, in.Baseline
 	months := yearMonthStrings(year)
 	yearEnd := fmt.Sprintf("%04d-12", year)
 	cutoff := yearEnd

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  addBudgetMonths,
+  buildYearOptions,
   computeApplyPlanPreview,
   formatBpsPercent,
+  formatPlanMinorInput,
   parseOptionalPlanMinor,
+  rowTopUpGap,
   splitAnnualBudgetMinor,
 } from '../app/utils/ledger-budget.ts'
 
@@ -21,6 +25,17 @@ test('parseOptionalPlanMinor distinguishes empty (null) from explicit zero and r
   assert.deepEqual(parseOptionalPlanMinor('abc'), { ok: false })
 })
 
+test('formatPlanMinorInput, addBudgetMonths, buildYearOptions, and rowTopUpGap', () => {
+  assert.equal(formatPlanMinorInput(null), '')
+  assert.equal(formatPlanMinorInput(150000), '1500')
+  assert.equal(formatPlanMinorInput(150050), '1500.50')
+  assert.equal(addBudgetMonths('2026-12', 1), '2027-01')
+  assert.equal(addBudgetMonths('2027-01', -1), '2026-12')
+  assert.deepEqual(buildYearOptions('2026-12', 1, 2), [2025, 2026, 2027, 2028])
+  assert.equal(rowTopUpGap({ archived: false, plannedMinor: 60000, carryoverMinor: 10000, netAssignedMinor: 20000 }), 30000)
+  assert.equal(rowTopUpGap({ archived: true, plannedMinor: 60000, carryoverMinor: 0, netAssignedMinor: 0 }), 0)
+})
+
 test('formatBpsPercent formats basis points cleanly', () => {
   assert.equal(formatBpsPercent(9222), '92.2%')
   assert.equal(formatBpsPercent(10000), '100.0%')
@@ -28,7 +43,7 @@ test('formatBpsPercent formats basis points cleanly', () => {
   assert.equal(formatBpsPercent(null), '—')
 })
 
-test('computeApplyPlanPreview computes top_up and full_plan gaps and shortfall', () => {
+test('computeApplyPlanPreview computes top_up, full_plan, and deficit shortfalls', () => {
   const budget = {
     unassignedMinor: 150000,
     categories: [
@@ -48,4 +63,11 @@ test('computeApplyPlanPreview computes top_up and full_plan gaps and shortfall',
   assert.equal(fullPlan.items.length, 3)
   assert.equal(fullPlan.totalIncreaseMinor, 183000)
   assert.equal(fullPlan.shortfallMinor, 33000)
+
+  const deficit = computeApplyPlanPreview({
+    unassignedMinor: -5000,
+    categories: [{ categoryId: 'food', name: '餐饮', archived: false, carryoverMinor: 0, netAssignedMinor: 0, netUsedMinor: 50000, availableMinor: -50000, plannedMinor: 10000 }],
+  }, 'top_up')
+  assert.equal(deficit.totalIncreaseMinor, 0)
+  assert.equal(deficit.shortfallMinor, 5000)
 })

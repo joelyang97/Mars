@@ -1,5 +1,5 @@
 import type { LedgerBook, LedgerBudget, LedgerBudgetCategory, LedgerMovementInput } from './ledger.ts'
-import { parseLedgerMinor } from './ledger.ts'
+import { ledgerMinorInput, parseLedgerMinor } from './ledger.ts'
 
 export type LedgerBudgetApplyMode = 'top_up' | 'full_plan'
 export type LedgerBudgetReviewScope = 'month' | 'year'
@@ -241,6 +241,31 @@ export function formatBpsPercent(bps: number | null | undefined): string {
   return `${(bps / 100).toFixed(1)}%`
 }
 
+export function formatPlanMinorInput(minor: number | null): string {
+  if (minor === null) return ''
+  return minor % 100 === 0 ? String(minor / 100) : ledgerMinorInput(minor)
+}
+
+export function addBudgetMonths(month: string, delta: number): string {
+  const [y = 2026, m = 1] = month.split('-').map(Number)
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1))
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+export function buildYearOptions(currentMonth: string | undefined, pastYears: number, futureYears: number): number[] {
+  const baseYear = Number((currentMonth ?? '2026-01').slice(0, 4))
+  const list: number[] = []
+  for (let y = baseYear - pastYears; y <= baseYear + futureYears; y++) {
+    if (y >= 1970) list.push(y)
+  }
+  return list
+}
+
+export function rowTopUpGap(row: Pick<LedgerBudgetCategory, 'archived' | 'plannedMinor' | 'carryoverMinor' | 'netAssignedMinor'>): number {
+  if (row.archived || row.plannedMinor === null || row.plannedMinor === undefined) return 0
+  return Math.max(0, row.plannedMinor - (row.carryoverMinor + row.netAssignedMinor))
+}
+
 export interface ApplyPlanPreviewItem {
   category: LedgerBudgetCategory
   needMinor: number
@@ -273,8 +298,8 @@ export function computeApplyPlanPreview(
     totalIncreaseMinor += increaseMinor
     items.push({ category, needMinor, increaseMinor })
   }
-  const shortfallMinor = totalIncreaseMinor > 0 && budget.unassignedMinor < totalIncreaseMinor
-    ? totalIncreaseMinor - Math.max(0, budget.unassignedMinor)
+  const shortfallMinor = items.length > 0 && budget.unassignedMinor < totalIncreaseMinor
+    ? totalIncreaseMinor - budget.unassignedMinor
     : 0
   return { items, totalNeedMinor, totalIncreaseMinor, shortfallMinor }
 }

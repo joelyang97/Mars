@@ -102,6 +102,11 @@ func (h *Handler) budgetReview(w http.ResponseWriter, r *http.Request, userID st
 		}
 		year = parsed
 	}
-	result, err := h.service.BudgetReview(r.Context(), userID, q.Get("scope"), q.Get("month"), year, q.Get("baseline"))
+	result, err := h.service.BudgetReview(r.Context(), userID, BudgetReviewQuery{
+		Scope:    q.Get("scope"),
+		Month:    q.Get("month"),
+		Year:     year,
+		Baseline: q.Get("baseline"),
+	})
 	respond(w, r, http.StatusOK, result, err)
 }

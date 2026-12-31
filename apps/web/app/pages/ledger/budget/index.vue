@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LedgerBudgetActivity, LedgerBudgetCategory, LedgerMovementKind } from '~/utils/ledger'
 import { ledgerError, ledgerForeignDebts, ledgerMoney, ledgerMonthLabel } from '~/utils/ledger'
-import { computeApplyPlanPreview } from '~/utils/ledger-budget'
+import { computeApplyPlanPreview, rowTopUpGap } from '~/utils/ledger-budget'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '预算 · Mars' })
@@ -55,11 +55,6 @@ function changeMonth(event: Event): void {
 
 function categoryLink(categoryId?: string) {
   return { path: '/ledger/budget', query: { month: month.value, categoryId }, hash: categoryId ? '#budget-activity' : '' }
-}
-
-function rowTopUpGap(row: LedgerBudgetCategory): number {
-  if (row.archived || row.plannedMinor === null) return 0
-  return Math.max(0, row.plannedMinor - (row.carryoverMinor + row.netAssignedMinor))
 }
 
 function adjustCategory(row: LedgerBudgetCategory): void {

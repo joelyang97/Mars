@@ -124,12 +124,47 @@ func attachBudgetPlans(ctx context.Context, tx pgx.Tx, bookID string, result *Bu
 	}
 	var total int64
 	hasPlan := false
+	present := make(map[string]bool, len(result.Categories))
 	for i := range result.Categories {
-		if amt, ok := plans[result.Categories[i].CategoryID]; ok {
+		catID := result.Categories[i].CategoryID
+		present[catID] = true
+		if amt, ok := plans[catID]; ok {
 			v := amt
 			result.Categories[i].PlannedMinor = &v
 			total += amt
 			hasPlan = true
+		}
+	}
+	// 保留历史月中曾设过计划但无流水/结转的已归档分类
+	if len(plans) > 0 {
+		var missingIDs bool
+		for catID := range plans {
+			if !present[catID] {
+				missingIDs = true
+				break
+			}
+		}
+		if missingIDs {
+			cats, err := categoriesForBook(ctx, tx, bookID, "expense", true)
+			if err != nil {
+				return err
+			}
+			for _, c := range cats {
+				if present[c.ID] {
+					continue
+				}
+				if amt, ok := plans[c.ID]; ok {
+					v := amt
+					result.Categories = append(result.Categories, BudgetCategory{
+						CategoryID:   c.ID,
+						Name:         c.Name,
+						Archived:     c.Archived,
+						PlannedMinor: &v,
+					})
+					total += amt
+					hasPlan = true
+				}
+			}
 		}
 	}
 	result.HasPlan = hasPlan
@@ -401,7 +436,9 @@ func (s *Service) UpsertBudgetPlans(ctx context.Context, userID string, in Budge
 			if c.Archived {
 				return BudgetPlanUpsertResult{}, conflict("ledger_budget_conflict", "已归档分类不能设置预算计划")
 			}
-			if err := upsertBudgetPlan(ctx, tx, bookID, uuid.NewString(), item.Month, item.CategoryID, *item.AmountMinor); err != nil {
+			if err := upsertBudgetPlan(ctx, tx, budgetPlanWrite{
+				ID: uuid.NewString(), BookID: bookID, Month: item.Month, CategoryID: item.CategoryID, AmountMinor: *item.AmountMinor,
+			}); err != nil {
 				return BudgetPlanUpsertResult{}, err
 			}
 			out.UpdatedCount++
@@ -474,7 +511,9 @@ func (s *Service) CopyBudgetPlans(ctx context.Context, userID string, in BudgetP
 			}
 			updated := 0
 			for catID, amt := range sourceValues {
-				if err := upsertBudgetPlan(ctx, tx, bookID, uuid.NewString(), in.TargetMonth, catID, amt); err != nil {
+				if err := upsertBudgetPlan(ctx, tx, budgetPlanWrite{
+					ID: uuid.NewString(), BookID: bookID, Month: in.TargetMonth, CategoryID: catID, AmountMinor: amt,
+				}); err != nil {
 					return BudgetPlanCopyResult{}, err
 				}
 				updated++
@@ -558,7 +597,9 @@ func (s *Service) CopyBudgetPlans(ctx context.Context, userID string, in BudgetP
 						}
 						continue
 					}
-					if err := upsertBudgetPlan(ctx, tx, bookID, uuid.NewString(), m, e.CategoryID, *e.AmountMinor); err != nil {
+					if err := upsertBudgetPlan(ctx, tx, budgetPlanWrite{
+						ID: uuid.NewString(), BookID: bookID, Month: m, CategoryID: e.CategoryID, AmountMinor: *e.AmountMinor,
+					}); err != nil {
 						return BudgetPlanCopyResult{}, err
 					}
 					updated++

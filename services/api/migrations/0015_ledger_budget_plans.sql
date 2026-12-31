@@ -11,8 +11,5 @@ CREATE TABLE ledger_budget_plans (
     FOREIGN KEY (book_id, category_id) REFERENCES ledger_categories (book_id, id)
 );
 
-CREATE INDEX ledger_budget_plans_by_book_month
-    ON ledger_budget_plans (book_id, month, category_id);
-
 -- +goose Down
 DROP TABLE ledger_budget_plans;

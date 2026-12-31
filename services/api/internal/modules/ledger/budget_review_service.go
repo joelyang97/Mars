@@ -54,7 +54,15 @@ func (h budgetHistory) replaySnapshots(book Book, targetMonths []string) (map[st
 	return out, nil
 }
 
-func (s *Service) BudgetReview(ctx context.Context, userID, scope, month string, year int, baseline string) (BudgetReview, error) {
+type BudgetReviewQuery struct {
+	Scope    string
+	Month    string
+	Year     int
+	Baseline string
+}
+
+func (s *Service) BudgetReview(ctx context.Context, userID string, q BudgetReviewQuery) (BudgetReview, error) {
+	scope, month, year, baseline := q.Scope, q.Month, q.Year, q.Baseline
 	if scope == "" {
 		scope = "month"
 	}
@@ -124,7 +132,7 @@ func (s *Service) BudgetReview(ctx context.Context, userID, scope, month string,
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) (BudgetReview, error) {
 		bookID, err := findBook(ctx, tx, userID)
 		if errors.Is(err, ErrNotFound) {
-			return buildAnnualBudgetReview(book, year, nil, nil, nil, nil, baseline), nil
+			return buildAnnualBudgetReview(annualReviewInput{Book: book, Year: year, Baseline: baseline}), nil
 		}
 		if err != nil {
 			return BudgetReview{}, err
@@ -158,6 +166,14 @@ func (s *Service) BudgetReview(ctx context.Context, userID, scope, month string,
 			movements = h.movements
 		}
 
-		return buildAnnualBudgetReview(book, year, cats, snaps, plansByMonth, movements, baseline), nil
+		return buildAnnualBudgetReview(annualReviewInput{
+			Book:         book,
+			Year:         year,
+			Categories:   cats,
+			SnapsByMonth: snaps,
+			PlansByMonth: plansByMonth,
+			Movements:    movements,
+			Baseline:     baseline,
+		}), nil
 	})
 }

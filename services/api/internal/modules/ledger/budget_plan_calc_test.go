@@ -1,9 +1,6 @@
 package ledger
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestBudgetPlanMonthWindow(t *testing.T) {
 	current := "2026-12"
@@ -34,18 +31,6 @@ func TestBudgetPlanMonthWindow(t *testing.T) {
 			t.Errorf("month %q: got (view=%v, edit=%v, locked=%v), want (%v, %v, %v)",
 				tc.month, viewOK, editOK, locked, tc.canView, tc.canEdit, tc.wantLocked)
 		}
-	}
-}
-
-func TestSplitAnnualPlanAmount(t *testing.T) {
-	// 10000 分（100 元）均摊到 12 个月：前 11 个月 833 分，第 12 个月 837 分
-	parts := splitAnnualPlanMinor(10000, 12)
-	want := []int64{833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 833, 837}
-	if !slices.Equal(parts, want) {
-		t.Fatalf("splitAnnualPlanMinor(10000, 12) = %v, want %v", parts, want)
-	}
-	if got := splitAnnualPlanMinor(0, 12); len(got) != 12 || got[0] != 0 || got[11] != 0 {
-		t.Fatalf("splitAnnualPlanMinor(0, 12) = %v", got)
 	}
 }
 
@@ -84,5 +69,30 @@ func TestComputeApplyPlanAllocations(t *testing.T) {
 	onlyTravel, incTravel, sfTravel := computeApplyPlanAllocations(budget, "full_plan", []string{"travel"})
 	if len(onlyTravel) != 1 || incTravel != 140000 || sfTravel != 0 {
 		t.Fatalf("filtered full_plan = (%+v, inc=%d, shortfall=%d)", onlyTravel, incTravel, sfTravel)
+	}
+
+	// funding deficit (unassigned < 0) with deeply overspent target (totalIncrease == 0) must still report shortfall
+	deficitBudget := Budget{
+		Month:           "2026-12",
+		UnassignedMinor: -5000,
+		Categories: []BudgetCategory{
+			{CategoryID: "food", Name: "餐饮", AvailableMinor: -50000, PlannedMinor: &p600},
+		},
+	}
+	deficitAllocs, deficitInc, deficitSF := computeApplyPlanAllocations(deficitBudget, "top_up", nil)
+	if len(deficitAllocs) != 1 || deficitInc != 10000 || deficitSF != 15000 {
+		t.Fatalf("deficit case 1 = (%+v, inc=%d, sf=%d)", deficitAllocs, deficitInc, deficitSF)
+	}
+	p100 := int64(10000)
+	zeroIncDeficit := Budget{
+		Month:           "2026-12",
+		UnassignedMinor: -5000,
+		Categories: []BudgetCategory{
+			{CategoryID: "food", Name: "餐饮", AvailableMinor: -50000, PlannedMinor: &p100},
+		},
+	}
+	_, zeroInc, zeroSF := computeApplyPlanAllocations(zeroIncDeficit, "top_up", nil)
+	if zeroInc != 0 || zeroSF != 5000 {
+		t.Fatalf("deficit zero-increase case = (inc=%d, sf=%d), want (0, 5000)", zeroInc, zeroSF)
 	}
 }
