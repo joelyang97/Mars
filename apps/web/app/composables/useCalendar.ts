@@ -1,10 +1,3 @@
-export interface CalendarEvent {
-  id: string
-  date: string
-  title: string
-  note: string
-}
-
 export type CalendarHoliday = '' | 'holiday' | 'workday'
 
 export interface CalendarDay {
@@ -14,7 +7,6 @@ export interface CalendarDay {
   lunarLabel: string
   jieQi: string
   holiday: CalendarHoliday
-  events: CalendarEvent[]
 }
 
 export interface CalendarMonth {
@@ -25,19 +17,12 @@ export interface CalendarMonth {
   days: CalendarDay[]
 }
 
-export interface CalendarEventInput {
-  date: string
-  title: string
-  note: string
-}
-
 const MIN_YEAR = 2000
 const MAX_YEAR = 2100
 
 export function calendarErrorMessage(error: unknown, fallback: string): string {
   return formatApiErrorMessage(error, fallback, {
     passthroughCodes: ['validation_failed'],
-    overrides: { not_found: '事件不存在，可能已被删除' },
   })
 }
 
@@ -60,8 +45,6 @@ function shiftMonth(year: number, month: number, delta: number): { year: number;
 
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 
-// SSR 与浏览器可能在不同时区、不同时钟下渲染。站点按 Asia/Shanghai
-// 运行，初始锚点直接用 UTC+8 计算，避免跨月边界出现水合不一致。
 function shanghaiMonth(): { year: number; month: number } {
   const shifted = new Date(Date.now() + SHANGHAI_OFFSET_MS)
   return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1 }
@@ -73,12 +56,8 @@ interface MonthSnapshot {
 }
 
 export async function useCalendar() {
-  // SSR 必须用 useRequestFetch 才会带上浏览器发来的 Cookie，否则服务端渲染成未登录。
-  // 它同时负责 401 的会话失效跳转，日历本身不需要再判断一次。
   const authorizedFetch = useAuthorizedFetch()
 
-  // 只把「请求参数」放在本地；页面显示的年份/月份一律取服务端返回的值，
-  // 这样服务端与客户端时钟在跨月边界上不一致时也不会渲染出不同月份。
   const currentMonthKey = () => {
     const { year, month } = shanghaiMonth()
     return monthKey(year, month)
@@ -86,8 +65,6 @@ export async function useCalendar() {
   const initialKey = useState('calendar:initial-month', currentMonthKey)
   const anchor = ref(import.meta.server || useNuxtApp().isHydrating ? initialKey.value : currentMonthKey())
 
-  // key 带上月份：切换月份后 payload 缓存必须与请求参数一一对应，
-  // 否则跨页返回时会先渲染出上一次的月份再跳。
   const asyncData = useAsyncData<MonthSnapshot>(
     computed(() => 'calendar:month:' + anchor.value),
     async () => {
@@ -98,14 +75,12 @@ export async function useCalendar() {
         })
         return { month: data, error: '' }
       } catch (error: unknown) {
-        // 加载失败降级成错误文案而不是抛到 Nuxt 错误页，日历只是主页上的一张卡片
         return { month: null, error: calendarErrorMessage(error, '日历加载失败，请稍后重试') }
       }
     },
     { default: (): MonthSnapshot => ({ month: null, error: '' }) },
   )
 
-  // 首屏 SSR 的关键：等数据落定再渲染，客户端水合直接复用 payload，不再闪一下
   await asyncData
 
   const month = computed<CalendarMonth | null>(() => asyncData.data.value.month)
@@ -123,14 +98,12 @@ export async function useCalendar() {
   async function navigate(delta: number): Promise<void> {
     const next = shiftMonth(view.value.year, view.value.month, delta)
     const nextKey = monthKey(next.year, next.month)
-    // 响应式 key 变更会自动触发 useAsyncData 重新拉取，避免重复请求。
     if (nextKey === anchor.value) return
     anchor.value = nextKey
   }
 
   async function goToday(): Promise<void> {
     const today = month.value?.today ?? ''
-    // 服务端给的 today 形如 2026-11-21，前 7 位正好是月份锚点
     const fallback = shanghaiMonth()
     const targetKey = today ? today.slice(0, 7) : monthKey(fallback.year, fallback.month)
     if (targetKey === anchor.value) {
@@ -140,16 +113,5 @@ export async function useCalendar() {
     anchor.value = targetKey
   }
 
-  // 写接口只由用户点击触发；统一走 authorizedFetch，会话过期时也会回到登录页。
-  async function addEvent(input: CalendarEventInput): Promise<void> {
-    await authorizedFetch<{ event: CalendarEvent }>('/api/calendar/events', { method: 'POST', body: input })
-    await reload()
-  }
-
-  async function deleteEvent(id: string): Promise<void> {
-    await authorizedFetch(`/api/calendar/events/${encodeURIComponent(id)}`, { method: 'DELETE' })
-    await reload()
-  }
-
-  return { month, loading, loadError, view, navigate, goToday, addEvent, deleteEvent, reload }
+  return { month, loading, loadError, view, navigate, goToday, reload }
 }

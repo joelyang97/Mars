@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mars 首页 — 日历整合 TODO 与右栏快捷待办</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --warning: #8a6a37;
+    --danger: #a8423a;
+    --danger-soft: #f9ebe9;
+    --font-display: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-brand: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Mono", "Consolas", monospace;
+    --radius-sm: 9px;
+    --radius-md: 16px;
+    --max-width: 1240px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { padding: 16px 32px 28px; }
+  .mars-shell { width: min(100%, var(--max-width)); margin: 0 auto; }
+
+  /* Topbar */
+  .topbar {
+    display: flex; align-items: center; gap: 28px;
+    padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  }
+  .identity { display: flex; align-items: center; gap: 14px; }
+  .mars-brand {
+    font-family: var(--font-brand); font-size: 1.52rem; font-weight: 600;
+    letter-spacing: 0.2em; text-decoration: none; color: var(--ink);
+  }
+  .topbar-rule { width: 42px; height: 1px; background: var(--line-strong); }
+  .topnav { display: flex; align-items: center; gap: 24px; margin-left: auto; }
+  .topnav-link {
+    font-size: 0.96rem; font-weight: 600; color: var(--ink); text-decoration: none;
+    padding: 8px 3px; border-bottom: 2px solid transparent;
+  }
+  .topnav-link.new-badge { position: relative; color: var(--accent-deep); border-bottom-color: var(--accent); }
+  .account {
+    display: flex; align-items: center; gap: 10px; font-size: 0.875rem;
+  }
+  .account::before {
+    content: ''; height: 20px; margin-right: 14px; border-left: 1px solid var(--line-strong);
+  }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); }
+  .logout { border: 0; background: none; font: inherit; font-weight: 600; color: var(--ink-soft); cursor: pointer; }
+
+  /* Board */
+  .board {
+    display: grid;
+    grid-template-columns: minmax(0, 62fr) minmax(0, 38fr);
+    gap: 20px;
+    padding-top: 20px;
+    align-items: start;
+  }
+  .dashboard-panel {
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--paper-raised);
+  }
+  .dashboard-heading {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; min-height: 36px; margin-bottom: 12px;
+  }
+  .dashboard-heading h2 { margin: 0; font-size: 1.25rem; font-weight: 600; }
+
+  /* Calendar */
+  .nav { display: flex; align-items: center; gap: 6px; }
+  .icon-btn {
+    width: 30px; height: 30px; border: 1px solid transparent; border-radius: var(--radius-sm);
+    background: transparent; font-size: 1.25rem; color: var(--ink-soft); cursor: pointer;
+  }
+  .view-label { min-width: 6.8rem; text-align: center; font-weight: 600; font-size: 0.96rem; }
+  .today-btn {
+    padding: 4px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: transparent; font-size: 0.85rem; font-weight: 600; color: var(--ink-soft);
+  }
+  .cal-body {
+    display: grid; grid-template-columns: minmax(0, 1fr) 232px; gap: 12px;
+  }
+  .cal-body > div { min-width: 0; }
+  .weekdays {
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+    background: var(--paper); border: 1px solid var(--line); border-bottom: 0;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  }
+  .weekdays span { padding: 5px 0; text-align: center; font-size: 0.8rem; color: var(--ink-soft); }
+  .grid {
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px;
+    background: var(--line); border: 1px solid var(--line);
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm); overflow: hidden;
+  }
+  .day {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    min-width: 0; min-height: 64px; padding: 4px 6px; background: var(--paper-raised);
+  }
+  .day.is-out { background: var(--paper); color: var(--muted); }
+  .day.is-out .num { color: var(--muted); }
+  .day.is-today { box-shadow: inset 0 0 0 1px var(--accent); }
+  .day.is-selected { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+  .day-top { display: flex; justify-content: space-between; width: 100%; align-items: center; }
+  .num { font-family: var(--font-mono); font-size: 0.85rem; font-weight: 600; }
+  .day.is-weekend:not(.is-out) .num { color: #6a8793; }
+  .day.is-today .num { color: var(--accent-deep); font-weight: 700; }
+  .mark {
+    padding: 0 3px; border-radius: 2px; font-size: 0.62rem; line-height: 1.3;
+    border: 1px solid #b9d6de; background: var(--accent-soft); color: var(--accent-deep);
+  }
+  .lunar { font-size: 0.68rem; color: var(--ink-soft); line-height: 1.25; }
+  .jieqi { font-size: 0.68rem; color: var(--warning); font-weight: 600; line-height: 1.25; }
+  .day-todo {
+    width: 100%; font-size: 0.68rem; line-height: 1.25; color: var(--accent-deep);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .day-todo.overdue { color: var(--danger); }
+  .day-todo.done { color: var(--muted); text-decoration: line-through; }
+
+  /* Calendar right detail */
+  .detail {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 12px; border-radius: var(--radius-sm); background: var(--paper);
+  }
+  .selected-date {
+    display: flex; align-items: center; gap: 12px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--line);
+  }
+  .selected-number {
+    font-family: var(--font-display); font-size: 2rem; font-weight: 600;
+    letter-spacing: -0.05em; line-height: 0.85; color: var(--accent-deep);
+  }
+  .selected-copy h3 { margin: 0; font-size: 0.92rem; font-weight: 600; }
+  .detail-sub { margin: 2px 0 0; font-size: 0.78rem; color: var(--ink-soft); }
+
+  .day-todo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .day-todo-item {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 7px 8px; border-radius: 7px; background: var(--paper-raised);
+    border: 1px solid var(--line);
+  }
+  .chk {
+    width: 16px; height: 16px; margin-top: 2px; flex: none;
+    border-radius: 4px; border: 1.5px solid var(--line-strong); background: #fff;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11px; color: #fff;
+  }
+  .chk.checked { border-color: var(--success); background: var(--success); }
+  .item-body { flex: 1; min-width: 0; }
+  .item-title { font-size: 0.82rem; font-weight: 600; color: var(--ink); line-height: 1.35; }
+  .item-title.done { color: var(--muted); text-decoration: line-through; font-weight: 400; }
+  .item-meta { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; font-size: 0.7rem; color: var(--ink-soft); }
+  .rec-chip { color: var(--accent-deep); background: var(--accent-soft); padding: 0 5px; border-radius: 4px; }
+  .tag-dot { display: inline-flex; align-items: center; gap: 3px; padding: 0 5px; border-radius: 4px; background: var(--paper); border: 1px solid var(--line); font-size: 0.68rem; }
+  .tag-dot i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+  .quick-form { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line-strong); }
+  .quick-form input {
+    width: 100%; padding: 6px 9px; font-size: 0.8rem;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--paper-raised);
+  }
+  .form-actions { display: flex; gap: 6px; }
+  .btn-primary {
+    flex: 1; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 7px;
+    background: var(--accent); color: #fff; font-size: 0.8rem; font-weight: 600; text-align: center;
+  }
+  .btn-ghost {
+    padding: 6px 9px; border: 1px solid var(--line-strong); border-radius: 7px;
+    background: var(--paper-raised); color: var(--accent-deep); font-size: 0.78rem; font-weight: 600;
+  }
+
+  /* Right column */
+  .right-col { display: flex; flex-direction: column; gap: 20px; }
+  .todo-widget-head-actions { display: flex; align-items: center; gap: 8px; }
+  .link-all { font-size: 0.82rem; font-weight: 600; color: var(--accent-deep); text-decoration: none; }
+  .btn-sm {
+    padding: 4px 10px; border: 1px solid var(--accent); border-radius: var(--radius-sm);
+    background: var(--accent); color: #fff; font-size: 0.8rem; font-weight: 600;
+  }
+
+  .widget-group { margin-bottom: 12px; }
+  .widget-group:last-child { margin-bottom: 0; }
+  .group-label {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em;
+    color: var(--ink-soft); margin-bottom: 6px; padding-bottom: 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .group-label.overdue { color: var(--danger); border-bottom-color: #ebd0cd; }
+  .skip-mini { font-size: 0.72rem; font-weight: 600; color: var(--danger); text-decoration: underline; }
+
+  .w-row {
+    display: flex; align-items: flex-start; gap: 9px;
+    padding: 7px 6px; border-radius: 8px;
+  }
+  .w-row:hover { background: var(--paper); }
+  .w-main { flex: 1; min-width: 0; }
+  .w-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .w-title { font-size: 0.86rem; font-weight: 600; color: var(--ink); }
+  .w-date { font-family: var(--font-mono); font-size: 0.74rem; color: var(--muted); flex: none; }
+  .w-date.overdue { color: var(--danger); font-weight: 600; }
+  .w-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 3px; }
+
+  /* Compact World Clock */
+  .clock-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .clock-card {
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm);
+    background: var(--paper);
+  }
+  .clock-city { font-size: 0.78rem; color: var(--ink-soft); font-weight: 600; }
+  .clock-time { font-family: var(--font-mono); font-size: 1.25rem; font-weight: 700; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="mars-shell">
+    <header class="topbar">
+      <div class="identity">
+        <a class="mars-brand" href="#">MARS</a>
+        <span class="topbar-rule"></span>
+      </div>
+      <nav class="topnav">
+        <a class="topnav-link" href="#">记账</a>
+        <a class="topnav-link new-badge" href="#">待办</a>
+        <a class="topnav-link" href="#">订阅</a>
+        <a class="topnav-link" href="#">世界时钟</a>
+      </nav>
+      <div class="account">
+        <span class="status-dot"></span>
+        <span>joel@mars.local</span>
+        <button class="logout">退出 ↗</button>
+      </div>
+    </header>
+
+    <main class="board">
+      <!-- Left: MarsCalendar integrated with TODO -->
+      <section class="dashboard-panel">
+        <header class="dashboard-heading">
+          <h2>日历</h2>
+          <div class="nav">
+            <button class="icon-btn">‹</button>
+            <span class="view-label">2026 年 12 月</span>
+            <button class="icon-btn">›</button>
+            <button class="today-btn">今天</button>
+          </div>
+        </header>
+
+        <div class="cal-body">
+          <div>
+            <div class="weekdays">
+              <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+            </div>
+            <div class="grid">
+              <!-- Row 1 -->
+              <div class="day is-out is-weekend"><div class="day-top"><span class="num">29</span></div><span class="lunar">十月廿一</span></div>
+              <div class="day is-out"><div class="day-top"><span class="num">30</span></div><span class="lunar">廿二</span><span class="day-todo done">✓ ↻ 月底对账</span></div>
+              <div class="day"><div class="day-top"><span class="num">1</span></div><span class="lunar">廿三</span></div>
+              <div class="day"><div class="day-top"><span class="num">2</span></div><span class="lunar">廿四</span></div>
+              <div class="day"><div class="day-top"><span class="num">3</span></div><span class="lunar">廿五</span></div>
+              <div class="day"><div class="day-top"><span class="num">4</span></div><span class="lunar">廿六</span></div>
+              <div class="day is-weekend"><div class="day-top"><span class="num">5</span></div><span class="lunar">廿七</span><span class="day-todo done">✓ ↻ 房租转账</span></div>
+
+              <!-- Row 2 -->
+              <div class="day is-weekend"><div class="day-top"><span class="num">6</span></div><span class="lunar">廿八</span><span class="day-todo done">✓ ↻ 备份服务器</span></div>
+              <div class="day"><div class="day-top"><span class="num">7</span></div><span class="jieqi">大雪</span></div>
+              <div class="day"><div class="day-top"><span class="num">8</span></div><span class="lunar">三十</span></div>
+              <div class="day"><div class="day-top"><span class="num">9</span></div><span class="lunar" style="font-weight:600">十一月</span><span class="day-todo done">✓ ↻ 滤芯检查</span></div>
+              <div class="day"><div class="day-top"><span class="num">10</span></div><span class="lunar">初二</span></div>
+              <div class="day"><div class="day-top"><span class="num">11</span></div><span class="lunar">初三</span></div>
+              <div class="day is-weekend"><div class="day-top"><span class="num">12</span></div><span class="lunar">初四</span></div>
+
+              <!-- Row 3 -->
+              <div class="day is-weekend"><div class="day-top"><span class="num">13</span></div><span class="lunar">初五</span><span class="day-todo done">✓ ↻ 备份服务器</span></div>
+              <div class="day"><div class="day-top"><span class="num">14</span></div><span class="lunar">初六</span></div>
+              <div class="day"><div class="day-top"><span class="num">15</span></div><span class="lunar">初七</span></div>
+              <div class="day"><div class="day-top"><span class="num">16</span></div><span class="lunar">初八</span></div>
+              <div class="day"><div class="day-top"><span class="num">17</span></div><span class="lunar">初九</span></div>
+              <div class="day"><div class="day-top"><span class="num">18</span></div><span class="lunar">初十</span></div>
+              <div class="day is-weekend"><div class="day-top"><span class="num">19</span></div><span class="lunar">十一</span></div>
+
+              <!-- Row 4 -->
+              <div class="day is-weekend"><div class="day-top"><span class="num">20</span></div><span class="lunar">十二</span><span class="day-todo done">✓ ↻ 备份服务器</span></div>
+              <div class="day"><div class="day-top"><span class="num">21</span></div><span class="lunar">十三</span></div>
+              <div class="day"><div class="day-top"><span class="num">22</span></div><span class="jieqi">冬至</span></div>
+              <div class="day"><div class="day-top"><span class="num">23</span></div><span class="lunar">十五</span></div>
+              <div class="day"><div class="day-top"><span class="num">24</span></div><span class="lunar">十六</span></div>
+              <div class="day"><div class="day-top"><span class="num">25</span></div><span class="lunar">十七</span></div>
+              <div class="day is-weekend"><div class="day-top"><span class="num">26</span></div><span class="lunar">十八</span></div>
+
+              <!-- Row 5 -->
+              <div class="day is-weekend"><div class="day-top"><span class="num">27</span></div><span class="lunar">十九</span><span class="day-todo done">✓ ↻ 备份服务器</span></div>
+              <div class="day"><div class="day-top"><span class="num">28</span></div><span class="lunar">二十</span><span class="day-todo overdue">● ↻ 信用卡扣款</span></div>
+              <div class="day"><div class="day-top"><span class="num">29</span></div><span class="lunar">廿一</span></div>
+              <div class="day"><div class="day-top"><span class="num">30</span></div><span class="lunar">廿二</span></div>
+              <div class="day is-today is-selected">
+                <div class="day-top"><span class="num">31</span></div>
+                <span class="lunar">廿三</span>
+                <span class="day-todo">↻ 月底对账与预算</span>
+                <span class="day-todo" style="color:var(--muted)">+2 项</span>
+              </div>
+              <div class="day is-out"><div class="day-top"><span class="num">1</span><span class="mark">休</span></div><span class="lunar">廿四</span><span class="day-todo">↻ 年度目标复盘</span></div>
+              <div class="day is-out is-weekend"><div class="day-top"><span class="num">2</span><span class="mark">休</span></div><span class="lunar">廿五</span></div>
+
+              <!-- Row 6 -->
+              <div class="day is-out is-weekend"><div class="day-top"><span class="num">3</span><span class="mark">休</span></div><span class="lunar">廿六</span><span class="day-todo">↻ 备份服务器</span></div>
+              <div class="day is-out"><div class="day-top"><span class="num">4</span></div><span class="lunar">廿七</span></div>
+              <div class="day is-out"><div class="day-top"><span class="num">5</span></div><span class="jieqi">小寒</span><span class="day-todo">↻ 房租转账</span></div>
+              <div class="day is-out"><div class="day-top"><span class="num">6</span></div><span class="lunar">廿九</span></div>
+              <div class="day is-out"><div class="day-top"><span class="num">7</span></div><span class="lunar">三十</span></div>
+              <div class="day is-out"><div class="day-top"><span class="num">8</span></div><span class="lunar" style="font-weight:600">腊月</span></div>
+              <div class="day is-out is-weekend"><div class="day-top"><span class="num">9</span></div><span class="lunar">初二</span></div>
+            </div>
+          </div>
+
+          <aside class="detail">
+            <div class="selected-date">
+              <span class="selected-number">31</span>
+              <div class="selected-copy">
+                <h3>星期四 · 今天</h3>
+                <p class="detail-sub">农历十一月廿三</p>
+              </div>
+            </div>
+
+            <ul class="day-todo-list">
+              <li class="day-todo-item">
+                <span class="chk"></span>
+                <div class="item-body">
+                  <div class="item-title">月底对账与下月预算</div>
+                  <div class="item-meta">
+                    <span class="rec-chip">↻ 每月最后一天</span>
+                    <span class="tag-dot"><i style="background:#2f7f96"></i>财务</span>
+                    <span class="tag-dot"><i style="background:#8a6a37"></i>月底</span>
+                  </div>
+                </div>
+              </li>
+              <li class="day-todo-item">
+                <span class="chk"></span>
+                <div class="item-body">
+                  <div class="item-title">元旦出行行李清单</div>
+                  <div class="item-meta">
+                    <span class="tag-dot"><i style="background:#2f7657"></i>生活</span>
+                  </div>
+                </div>
+              </li>
+              <li class="day-todo-item" style="opacity:0.75">
+                <span class="chk checked">✓</span>
+                <div class="item-body">
+                  <div class="item-title done">寄出年度体检报告</div>
+                  <div class="item-meta">
+                    <span>已完成 · 10:25</span>
+                  </div>
+                </div>
+              </li>
+            </ul>
+
+            <form class="quick-form">
+              <input type="text" placeholder="快速新增当天待办…">
+              <input type="text" placeholder="备注（可选）">
+              <div class="form-actions">
+                <span class="btn-primary">快速新增</span>
+                <span class="btn-ghost">设周期</span>
+              </div>
+            </form>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Right: TODO Quick Widget + World Clock -->
+      <div class="right-col">
+        <section class="dashboard-panel">
+          <header class="dashboard-heading">
+            <h2>待办</h2>
+            <div class="todo-widget-head-actions">
+              <span class="btn-sm">+ 新建</span>
+              <a class="link-all" href="#">全部待办 ↗</a>
+            </div>
+          </header>
+
+          <div class="widget-group">
+            <div class="group-label overdue">
+              <span>已逾期 · 1</span>
+              <span class="skip-mini">跳过全部逾期</span>
+            </div>
+            <div class="w-row" style="background: var(--danger-soft);">
+              <span class="chk" style="border-color: var(--danger);"></span>
+              <div class="w-main">
+                <div class="w-top">
+                  <span class="w-title">信用卡自动扣款核对</span>
+                  <span class="w-date overdue">12-28</span>
+                </div>
+                <div class="w-sub">
+                  <span class="rec-chip">↻ 每月 28 日</span>
+                  <span class="tag-dot"><i style="background:#2f7f96"></i>财务</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="widget-group">
+            <div class="group-label">
+              <span>今天 · 12 月 31 日</span>
+              <span>2 项</span>
+            </div>
+            <div class="w-row">
+              <span class="chk"></span>
+              <div class="w-main">
+                <div class="w-top">
+                  <span class="w-title">月底对账与下月预算</span>
+                  <span class="w-date">今天</span>
+                </div>
+                <div class="w-sub">
+                  <span class="rec-chip">↻ 每月最后一天</span>
+                  <span class="tag-dot"><i style="background:#2f7f96"></i>财务</span>
+                  <span class="tag-dot"><i style="background:#8a6a37"></i>月底</span>
+                </div>
+              </div>
+            </div>
+            <div class="w-row">
+              <span class="chk"></span>
+              <div class="w-main">
+                <div class="w-top">
+                  <span class="w-title">元旦出行行李清单</span>
+                  <span class="w-date">今天</span>
+                </div>
+                <div class="w-sub">
+                  <span class="tag-dot"><i style="background:#2f7657"></i>生活</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="widget-group">
+            <div class="group-label">
+              <span>未来 7 天</span>
+              <span>3 项</span>
+            </div>
+            <div class="w-row">
+              <span class="chk"></span>
+              <div class="w-main">
+                <div class="w-top">
+                  <span class="w-title">元旦复盘年度目标</span>
+                  <span class="w-date">01-01</span>
+                </div>
+                <div class="w-sub">
+                  <span class="rec-chip">↻ 每年 1 月 1 日</span>
+                  <span class="tag-dot"><i style="background:#616b85"></i>复盘</span>
+                </div>
+              </div>
+            </div>
+            <div class="w-row">
+              <span class="chk"></span>
+              <div class="w-main">
+                <div class="w-top">
+                  <span class="w-title">每周日备份个人服务器</span>
+                  <span class="w-date">01-03</span>
+                </div>
+                <div class="w-sub">
+                  <span class="rec-chip">↻ 每周日</span>
+                  <span class="tag-dot"><i style="background:#616b85"></i>运维</span>
+                </div>
+              </div>
+            </div>
+            <div class="w-row">
+              <span class="chk"></span>
+              <div class="w-main">
+                <div class="w-top">
+                  <span class="w-title">房租转账</span>
+                  <span class="w-date">01-05</span>
+                </div>
+                <div class="w-sub">
+                  <span class="rec-chip">↻ 每月 5 日</span>
+                  <span class="tag-dot"><i style="background:#2f7f96"></i>财务</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="dashboard-panel">
+          <header class="dashboard-heading">
+            <h2>世界时钟</h2>
+          </header>
+          <div class="clock-grid">
+            <div class="clock-card">
+              <div class="clock-city">上海 · Asia/Shanghai</div>
+              <div class="clock-time">16:24</div>
+            </div>
+            <div class="clock-card">
+              <div class="clock-city">东京 · Asia/Tokyo</div>
+              <div class="clock-time">17:24</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

@@ -19,6 +19,7 @@ import (
 	"github.com/joelabx/mars/services/api/internal/modules/calendar"
 	"github.com/joelabx/mars/services/api/internal/modules/ledger"
 	"github.com/joelabx/mars/services/api/internal/modules/rss"
+	"github.com/joelabx/mars/services/api/internal/modules/todo"
 	"github.com/joelabx/mars/services/api/internal/modules/worldclock"
 )
 
@@ -50,9 +51,12 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 	authHandler := auth.NewHandler(authSvc, cookie)
 	session := &authn.SessionMiddleware{Cfg: cookie, Auth: authSvc.Authenticate}
 
-	calendarRepo := calendar.NewRepo(pool)
-	calendarSvc := calendar.NewService(calendarRepo)
+	calendarSvc := calendar.NewService()
 	calendarHandler := calendar.NewHandler(calendarSvc)
+
+	todoRepo := todo.NewRepo(pool)
+	todoSvc := todo.NewService(todoRepo)
+	todoHandler := todo.NewHandler(todoSvc)
 
 	ledgerRepo := ledger.NewRepo(pool)
 	ledgerSvc := ledger.NewService(ledgerRepo)
@@ -83,6 +87,7 @@ func New(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) *App {
 
 	authHandler.Register(mux, session.RequireUser)
 	calendarHandler.Register(mux, session.RequireUser)
+	todoHandler.Register(mux, session.RequireUser)
 	ledgerHandler.Register(mux, session.RequireUser)
 	rssHandler.Register(mux, session.RequireUser, session.RequireOwner)
 	worldClockHandler.Register(mux, session.RequireUser)
