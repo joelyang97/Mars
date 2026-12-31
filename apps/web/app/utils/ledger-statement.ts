@@ -1,10 +1,11 @@
 import type { LedgerAccount, LedgerCategory, LedgerCategoryKind, LedgerCurrency, LedgerKind, LedgerPreset } from './ledger'
+import { ledgerMinorInput } from './ledger.ts'
 
 export const importSources = {
   alipay: { label: '支付宝', accept: '.csv', guide: '我的 → 账单 → 开具交易流水证明 → 用于个人对账。选择解压后的 CSV。' },
   wechat: { label: '微信支付', accept: '.xlsx,.csv', guide: '钱包 → 账单 → 下载账单 → 用于个人对账。选择解压后的 XLSX 或 CSV。' },
   jd: { label: '京东金融', accept: '.csv', guide: '我的账单 → 账单导出（仅限个人对账）。选择解压后的 CSV。' },
-  icbc: { label: '中国工商银行', accept: '.csv', guide: '个人网银 → 我的账户 → 历史明细 → 下载。选择个人借记卡 CSV。' },
+  icbc: { label: '中国工商银行', accept: '.csv', guide: '个人网银 → 我的账户 → 历史明细 → 下载。选择个人借记卡或信用卡 CSV。' },
   bocom: { label: '中国交通银行', accept: '.pdf', guide: '手机银行 → 交易明细 → 导出交易明细 → 电子版。选择可复制文字的 PDF。' },
 } as const
 
@@ -231,7 +232,7 @@ function bankLine(cell: (...labels: string[]) => string, row: number, date: stri
   entry.direction = received ? 'in' : 'out'
   entry.kind = received ? 'income' : 'expense'
   if (received && /退款|退货|退汇|冲正/.test(entry.note)) entry.kind = 'refund'
-  if (/信用卡还款|白条还款|花呗还款|提现|ATM取款|现金支取|零钱充值|余额充值|本人账户|互转/.test(entry.note)) {
+  if (/还款|转账存入|提现|ATM取款|现金支取|零钱充值|余额充值|本人账户|互转/.test(entry.note)) {
     entry.kind = 'transfer'
   }
   return entry
@@ -415,8 +416,16 @@ async function parseLedgerStatement(name: string, source: ImportSource, password
   } else {
     table = csv ?? decodeStatementCSV(buffer)
     if (source === 'icbc') {
-      const last4 = table.slice(0, 8).flat().join(' ').match(/(?:\*{3,}|尾号[\s:：]*)\s*(\d{4})\b/)?.[1]
-      if (last4) scope = '银行卡尾号 ' + last4
+      const headerIdx = table.findIndex(line => {
+        const names = line.map(clean)
+        return columns.icbc.every(options => options.some(name => names.includes(name)))
+      })
+      const preambleText = table.slice(0, headerIdx === -1 ? 8 : Math.min(8, headerIdx)).flat().join(' ')
+      const last4 = preambleText.match(/(?:\*{3,}|尾号[\s:：]*)\s*(\d{4})\b/)?.[1]
+        ?? preambleText.match(/\b\d{8,15}(\d{4})\b/)?.[1]
+      const isCredit = /信用卡|贷记卡|牡丹卡/.test(preambleText)
+      if (isCredit) scope = last4 ? '信用卡尾号 ' + last4 : '该信用卡'
+      else if (last4) scope = '银行卡尾号 ' + last4
     }
   }
   const lines = parseStatementTable(table, source, scope)
@@ -468,23 +477,67 @@ export function defaultStatementCategory(
   return list.find(category => category.name === name)?.id || list[0]?.id || ''
 }
 
+export function formatClosingBalanceInput(
+  closing: StatementClosing | undefined,
+  account: Pick<LedgerAccount, 'kind' | 'currency'> | undefined,
+): string {
+  if (!closing || !account) return ''
+  if (account.kind === 'credit') {
+    return closing.amountMinor < 0 ? ledgerMinorInput(-closing.amountMinor, account.currency) : ''
+  }
+  return ledgerMinorInput(closing.amountMinor, account.currency)
+}
+
+const otherBankPatterns: Record<'icbc' | 'bocom', RegExp> = {
+  icbc: /交通|交行|招商|招行|建设|建行|农业|农行|中国银行|中行|浦发|民生|兴业|中信|光大|广发|平安|邮储|华夏/i,
+  bocom: /工商|工行|招商|招行|建设|建行|农业|农行|中国银行|中行|浦发|民生|兴业|中信|光大|广发|平安|邮储|华夏/i,
+}
+
 export function guessAccountForFunding(accounts: LedgerAccount[], name: string, currency: LedgerCurrency, source: ImportSource): string {
   const active = accounts.filter(a => !a.archived && a.currency === currency)
   const preset = /花呗/.test(name) ? 'huabei' : /白条/.test(name) ? 'jd_baitiao' :
     /零钱$/.test(name) ? 'wechat_balance' : name === '余额' && source === 'alipay' ? 'alipay_balance' : ''
   const tail = /(?:\((\d{4})\)|尾号\s*(\d{4}))/.exec(name)
   const digits = tail?.[1] || tail?.[2]
+  const preferredPreset: LedgerPreset | '' = /信用卡|贷记卡/.test(name)
+    ? 'credit_card'
+    : /借记卡|储蓄卡/.test(name)
+      ? 'bank_card'
+      : ''
+  const bankRe = source === 'icbc' ? /工商|工行/i : source === 'bocom' ? /交通|交行/i : undefined
+  const accountText = (account: LedgerAccount) => `${account.name} ${account.institution || ''}`
+
   const matches = active.filter(account =>
     (preset && account.preset === preset) || (digits && account.name.includes(digits)),
   )
   if (matches.length === 1) return matches[0]?.id || ''
-  if ((source === 'icbc' || source === 'bocom') && !digits) {
-    const bankMatches = active.filter(account => account.preset === 'bank_card' && (
-      source === 'icbc' ? /工商|工行/i.test(account.name) : /交通|交行/i.test(account.name)
-    ))
+  if (matches.length > 1) {
+    let narrowed = preferredPreset ? matches.filter(a => a.preset === preferredPreset) : matches
+    if (narrowed.length > 1 && bankRe) {
+      const byBank = narrowed.filter(a => bankRe.test(accountText(a)))
+      if (byBank.length > 0) narrowed = byBank
+    }
+    if (narrowed.length === 1) return narrowed[0]?.id || ''
+    return ''
+  }
+
+  if (bankRe && (source === 'icbc' || source === 'bocom')) {
+    const cardAccounts = active.filter(account => account.preset === 'bank_card' || account.preset === 'credit_card')
+    const bankMatches = cardAccounts.filter(account => bankRe.test(accountText(account)))
+    if (preferredPreset) {
+      const preferredBankMatches = bankMatches.filter(account => account.preset === preferredPreset)
+      if (preferredBankMatches.length === 1) return preferredBankMatches[0]?.id || ''
+      if (preferredBankMatches.length > 1) return ''
+    }
     if (bankMatches.length === 1) return bankMatches[0]?.id || ''
-    const allBanks = active.filter(account => account.preset === 'bank_card')
-    if (allBanks.length === 1) return allBanks[0]?.id || ''
+    if (bankMatches.length > 1) return ''
+
+    const unaffiliated = cardAccounts.filter(account => !otherBankPatterns[source].test(accountText(account)))
+    if (preferredPreset) {
+      const typed = unaffiliated.filter(account => account.preset === preferredPreset)
+      if (typed.length === 1) return typed[0]?.id || ''
+    }
+    if (unaffiliated.length === 1) return unaffiliated[0]?.id || ''
   }
   return ''
 }
@@ -497,6 +550,7 @@ export function statementCoverage(sources: ImportSource[], preset: LedgerPreset)
   if (sources.length === 0) return 'partial'
   switch (preset) {
     case 'bank_card':
+    case 'credit_card':
       return sources.some(isOfficialBankSource) ? 'full' : 'partial'
     case 'alipay_balance':
     case 'huabei':
@@ -538,9 +592,9 @@ export function autoAssignAccountSources(
     }
   }
 
-  // 若银行卡账户同时匹配了官方银行明细与聚合渠道扣款，自动排除聚合渠道项以防重复对账。
+  // 若银行卡/信用卡账户同时匹配了官方银行明细与聚合渠道扣款，自动排除聚合渠道项以防重复对账。
   for (const account of selectedAccounts) {
-    if (account.preset !== 'bank_card') continue
+    if (account.preset !== 'bank_card' && account.preset !== 'credit_card') continue
     const streams = assignments.get(account.id) || []
     const hasOfficialBank = streams.some(stream => isOfficialBankSource(stream.source))
     if (!hasOfficialBank) continue

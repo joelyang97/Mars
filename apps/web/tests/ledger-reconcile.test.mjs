@@ -3,10 +3,13 @@ import test from 'node:test'
 import {
   autoAssignAccountSources,
   detectStatementSourceFromTable,
+  formatClosingBalanceInput,
+  guessAccountForFunding,
   identifyStatement,
   mergeAccountStatements,
   parseImportCSV,
   parseStatementTable,
+  readLedgerStatementAuto,
   statementCoverage,
   summarizeStatement,
 } from '../app/utils/ledger-statement.ts'
@@ -263,4 +266,90 @@ test('多币种转账与收支样本的浏览器端动账事实与后端口径�
   )
   assert.equal(usdCardDiff.matchedUnlinked.length, 1)
   assert.equal(usdCardDiff.matchedUnlinked[0].system.id, 'tx-fx-repay')
+})
+
+test('工行信用卡 CSV 识别完整卡号与卡种，并支持按尾号、所属机构及多币种自动匹配信用卡账户', async () => {
+  const csv = [
+    '中国工商银行贷记卡交易明细',
+    '卡号: 6222021234565678',
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-09,消费,CNY,88.00,0.00,88.00,人民币,',
+    '2026-12-10,境外消费,USD,12.50,0.00,12.50,美元,',
+  ].join('\n')
+  const parsed = await readLedgerStatementAuto(new File([csv], 'icbc-credit.csv'))
+  assert.equal(parsed.source, 'icbc')
+  assert.equal(parsed.statement.fundingSummary.length, 2)
+  assert.equal(parsed.statement.fundingSummary[0].funding, '信用卡尾号 5678')
+
+  const icbcDebit = { id: 'icbc-debit', name: '工行储蓄卡', institution: '中国工商银行', kind: 'bank', preset: 'bank_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  const icbcCreditNoTail = { id: 'icbc-cc-cny', name: '日常主卡', institution: '中国工商银行', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  const icbcCreditUsd = { id: 'icbc-cc-usd', name: '外币主卡', institution: '工行', kind: 'credit', preset: 'credit_card', currency: 'USD', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+  const cmbCredit = { id: 'cmb-cc', name: '招商银行信用卡', institution: '招商银行', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false }
+
+  // 1. 账户名无尾号时，按银行名 + institution 匹配，且在同时有工行借记卡与信用卡时优先 credit_card
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail, icbcCreditUsd, cmbCredit], '信用卡尾号 5678', 'CNY', 'icbc'),
+    'icbc-cc-cny',
+  )
+  // 2. 多币种流分别按币种匹配对应外币信用卡
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail, icbcCreditUsd, cmbCredit], '信用卡尾号 5678', 'USD', 'icbc'),
+    'icbc-cc-usd',
+  )
+  // 3. 无尾号且无卡种特征时，若同银行同币种同时有借记卡与信用卡则不误绑
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail], '该银行卡', 'CNY', 'icbc'),
+    '',
+  )
+  // 4. 无尾号且无卡种特征时，若同银行仅有一张信用卡则通过 institution 命中
+  assert.equal(
+    guessAccountForFunding([icbcCreditNoTail, cmbCredit], '该银行卡', 'CNY', 'icbc'),
+    'icbc-cc-cny',
+  )
+  // 5. 不将工行账单误兜底到明确标注为其他银行的唯一信用卡
+  assert.equal(
+    guessAccountForFunding([cmbCredit], '信用卡尾号 5678', 'CNY', 'icbc'),
+    '',
+  )
+})
+
+test('信用卡账户关联官方银行账单视为全量对账，并自动排除聚合渠道重复项', async () => {
+  assert.equal(statementCoverage(['icbc'], 'credit_card'), 'full')
+  assert.equal(statementCoverage(['bocom'], 'credit_card'), 'full')
+  assert.equal(statementCoverage(['alipay'], 'credit_card'), 'partial')
+
+  const icbcCreditRows = await identifyStatement(parseStatementTable(parseImportCSV([
+    '交易日期,摘要,交易币种,交易金额(支出),记账金额(收入),记账金额(支出),记账币种,余额',
+    '2026-12-09,盒马,CNY,52.00,0.00,52.00,人民币,',
+  ].join('\n')), 'icbc', '信用卡尾号 5678'), 'icbc', 'h-icbc-cc')
+
+  const alipayRows = await identifyStatement(parseStatementTable(parseImportCSV([
+    '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号',
+    '2026-12-09 12:00:00,餐饮,盒马,水果,支出,52.00,工商银行信用卡(5678),交易成功,ali20000001',
+  ].join('\n')), 'alipay'), 'alipay', 'h-ali-cc')
+
+  const accounts = [
+    { id: 'icbc-cc', name: '工行信用卡(5678)', institution: '中国工商银行', kind: 'credit', preset: 'credit_card', currency: 'CNY', openingDate: '2026-01-01', openingAmountMinor: 0, balanceMinor: 0, archived: false },
+  ]
+  const files = [
+    { id: 'f-icbc', fileName: 'icbc-cc.csv', source: 'icbc', statement: { rows: icbcCreditRows, ...summarizeStatement(icbcCreditRows) } },
+    { id: 'f-ali', fileName: 'alipay.csv', source: 'alipay', statement: { rows: alipayRows, ...summarizeStatement(alipayRows) } },
+  ]
+
+  const assigned = autoAssignAccountSources(accounts, files)
+  const streams = assigned.get('icbc-cc') || []
+  assert.equal(streams.length, 2)
+  assert.equal(streams.find(s => s.source === 'icbc')?.selected, true)
+  const aliStream = streams.find(s => s.source === 'alipay')
+  assert.equal(aliStream?.selected, false)
+  assert.ok(aliStream?.autoExcludedReason)
+})
+
+test('信用卡期末待还仅在账单余额为负时自动回填，避免将 0 或正余额误填为待还', () => {
+  const creditAcc = { kind: 'credit', currency: 'CNY' }
+  const debitAcc = { kind: 'bank', currency: 'CNY' }
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 0, funding: '信用卡尾号 5678' }, creditAcc), '')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 50000, funding: '信用卡尾号 5678' }, creditAcc), '')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: -12345, funding: '信用卡尾号 5678' }, creditAcc), '123.45')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 50000, funding: '银行卡尾号 6218' }, debitAcc), '500.00')
 })
