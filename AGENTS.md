@@ -78,16 +78,7 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 
 ## 5. 编码规范、安全红线与自动化守卫
 
-详细的 Go / TypeScript / Vue 编码与安全复核清单见 [CODING_STANDARDS.md](CODING_STANDARDS.md)（设计理由见 [ADR 0001](docs/adr/0001-modular-monolith.md) / [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)）。核心安全不变量：
-
-- **会话 / 密码 / 限流**：数据库仅存 token SHA-256，Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/`（生产强制 `Secure` + `__Host-`），仅在剩余不足半窗且延长期限时续发；密码校验保留 Argon2id rehash 与未知账号 `authn.VerifyDummy`，改密与登录通过用户行锁协调；登录限流先账号（`ratelimit.Reserve` 预约退还）后 IP。
-- **代理与同源**：Go `TRUSTED_PROXIES` 与 Nuxt `NUXT_TRUSTED_PROXIES` 仅采信直接对端；`httpx.SameOriginOnly` 比较完整来源。改动须核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
-- **出站抓取（SSRF 防护）**：一律复用 `httpx.NewSafeHTTPClient` + `httpx.ReadBodyLimited`（连前验 IP、重定向逐跳复验最多 3 跳、服务层依赖注入），禁止在模块内自建 `http.Client`/`Transport`。
-
-以下机械性规则由自动化测试直接守卫：
-
-- **后端（`services/api/internal/app/arch_test.go` & CI）**：`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler 仅走 `httpx.WriteJSON` / `httpx.WriteError` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6、`scripts/*.ps1` UTF-8 BOM + LF。
-- **前端（`apps/web/tests/arch-guard.test.mjs` & CI）**：`typescript.strict`、禁止单测读取 `.vue` 源码或使用 `eval`。
+改动鉴权/会话/密码/限流、代理/同源、出站抓取（SSRF）或进入代码审查前，先读 [CODING_STANDARDS.md](CODING_STANDARDS.md)（完整编码规范、安全不变量与自动化守卫清单；设计理由见 [ADR 0001](docs/adr/0001-modular-monolith.md) / [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)）。
 
 ## 6. 按需阅读索引
 
