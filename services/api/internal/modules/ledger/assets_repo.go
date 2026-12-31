@@ -929,31 +929,17 @@ func insertPhysicalValuation(ctx context.Context, tx pgx.Tx, bookID string, v Ph
 
 func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, endDate string, includeLoanInterest bool) (incomeMinor, expenseMinor int64, err error) {
 	// Sum CNY income and net expense (expense minus refund) in (startDate, endDate]
-	// excluding transactions linked to non-expense business transfers (receivable/investment/physical purchase/disposal)
-	// and replacing linked loan repayments with only their interest_minor!
-	err = tx.QueryRow(ctx, `
-		WITH linked_tx AS (
-			SELECT transaction_id, business_type, business_id
-			FROM ledger_tx_business_links WHERE book_id = $1::uuid
-		)
-		SELECT
-			COALESCE(SUM(CASE
-				WHEN t.kind = 'income' AND l.transaction_id IS NULL THEN t.amount_minor
-				ELSE 0
-			END), 0)::bigint,
-			COALESCE(SUM(CASE
-				WHEN t.kind = 'expense' AND l.transaction_id IS NULL THEN t.amount_minor
-				WHEN t.kind = 'refund' AND l.transaction_id IS NULL THEN -t.amount_minor
-				WHEN $4::boolean AND l.business_type = 'loan_repayment' THEN COALESCE((
-					SELECT r.interest_minor FROM ledger_loan_repayments r
-					WHERE r.book_id = $1::uuid AND r.id = l.business_id
-				), 0)
-				ELSE 0
-			END), 0)::bigint
-		FROM ledger_transactions t
-		LEFT JOIN linked_tx l ON l.transaction_id = t.id
+	// using the shared cashflow attribution rules (excluding receivable/investment/physical links,
+	// and optionally counting only interest_minor for linked loan repayments).
+	var s transactionSums
+	err = tx.QueryRow(ctx, `SELECT `+cashflowSumColumns("$4::boolean")+`
+		FROM ledger_transactions t `+cashflowBusinessJoin+`
 		WHERE t.book_id = $1::uuid AND t.currency = 'CNY'
 		  AND t.day > $2::text::date AND t.day <= $3::text::date`,
-		bookID, startDate, endDate, includeLoanInterest).Scan(&incomeMinor, &expenseMinor)
-	return incomeMinor, expenseMinor, err
+		bookID, startDate, endDate, includeLoanInterest).Scan(&s.income, &s.expense, &s.refund)
+	if err != nil {
+		return 0, 0, err
+	}
+	summary := s.summary()
+	return summary.IncomeMinor, summary.NetExpenseMinor, nil
 }

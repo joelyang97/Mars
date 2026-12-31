@@ -27,7 +27,9 @@ func TestImportPostingDelta(t *testing.T) {
 			entry := Transaction{TransactionInput: TransactionInput{Kind: tc.kind, AccountID: tc.account,
 				FromAccountID: tc.from, ToAccountID: tc.to, AmountMinor: tc.amount}, DebitAmountMinor: tc.debit}
 			got := make(map[string]int64)
-			importPostingDelta(entry, func(account string, amount int64) { got[account] += amount })
+			for _, p := range accountPostings(entry) {
+				got[p.AccountID] += p.DeltaMinor
+			}
 			for account, amount := range tc.want {
 				if got[account] != amount {
 					t.Fatalf("账户 %s 变动 %d，期望 %d", account, got[account], amount)
