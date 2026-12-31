@@ -158,6 +158,7 @@ func applyBudgetTransaction(t Transaction, balances map[string]budgetBalance, fu
 	case "income", "refund":
 		return apply(t.AccountID, t.AmountMinor)
 	case "transfer":
+		// 预算仅统计人民币资金池：外币还款只扣减转出人民币账户的实扣额，不将外币信用卡入账计入预算资金。
 		if t.DebitAmountMinor > 0 {
 			_, err := apply(t.FromAccountID, -t.DebitAmountMinor)
 			return 0, err

@@ -212,3 +212,55 @@ test('同分候选保留快照中的先后顺序', () => {
   }
   assert.equal(reconcileAccountStatement([bill], snapshot, 'partial').matchedUnlinked[0]?.system.id, 'later')
 })
+
+test('多币种转账与收支样本的浏览器端动账事实与后端口径完全对齐', () => {
+  // 与后端 TestPostingsAndCashflowAttributionContract 采用同一组 2026-12 动账样本：
+  // 工资 +1,200,000、聚餐 -30,000、退款 +5,000、同币种转账 50,000、外币信用卡还款 10,000 USD（人民币实扣 72,000）。
+  const sampleTxs = [
+    { id: 'tx-salary', kind: 'income', date: '2026-12-02', amountMinor: 1200000, accountId: 'cny-bank', categoryId: 'salary', currency: 'CNY', note: '十二月工资', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+    { id: 'tx-food', kind: 'expense', date: '2026-12-05', amountMinor: 30000, accountId: 'cny-bank', categoryId: 'food', currency: 'CNY', note: '聚餐', version: 1, createdAt: '', reconciled: false, hasRefunds: true, inRange: true },
+    { id: 'tx-refund', kind: 'refund', date: '2026-12-06', amountMinor: 5000, accountId: 'cny-bank', originalExpenseId: 'tx-food', currency: 'CNY', note: '聚餐部分退款', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+    { id: 'tx-same-fx', kind: 'transfer', date: '2026-12-08', amountMinor: 50000, fromAccountId: 'cny-bank', toAccountId: 'cny-wallet', currency: 'CNY', note: '充值钱包', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+    { id: 'tx-fx-repay', kind: 'transfer', date: '2026-12-10', amountMinor: 10000, debitAmountMinor: 72000, fromAccountId: 'cny-bank', toAccountId: 'usd-card', currency: 'USD', exchangeRate: '7.20', note: '外币信用卡还款', version: 1, createdAt: '', reconciled: false, hasRefunds: false, inRange: true },
+  ]
+
+  const sumFor = (accountId) => sampleTxs.reduce((sum, tx) => sum + accountSignedDelta(tx, accountId), 0)
+  // 2026-12-10 当日累计动账：cny-bank +1,053,000（2,000,000 -> 3,053,000），cny-wallet +50,000，usd-card +10,000
+  assert.equal(sumFor('cny-bank'), 1053000)
+  assert.equal(sumFor('cny-wallet'), 50000)
+  assert.equal(sumFor('usd-card'), 10000)
+  assert.equal(sumFor('unrelated-account'), 0)
+
+  // 外币信用卡还款在人民币银行侧按实扣 72,000 核平，在美元信用卡侧按入账 10,000 核平
+  const cnyBankDiff = reconcileAccountStatement(
+    [{
+      row: 1, reference: 'bank-fx', date: '2026-12-10', time: '10:00:00', kind: 'expense', currency: 'CNY',
+      amountMinor: 72000, note: '外币信用卡还款扣款', funding: '招行储蓄卡', direction: 'out', key: 'k-bank-fx', digest: 'd-bank-fx',
+    }],
+    {
+      book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-31', currentMonth: '2026-12' },
+      account: { id: 'cny-bank', name: '招行储蓄卡', kind: 'bank', preset: 'bank_card', currency: 'CNY', openingDate: '2026-11-01', openingAmountMinor: 2000000, balanceMinor: 3053000, archived: false },
+      startDate: '2026-12-01', endDate: '2026-12-10', openingBalanceMinor: 2000000, closingBalanceMinor: 3053000,
+      transactions: [sampleTxs[4]],
+    },
+    'full',
+  )
+  assert.equal(cnyBankDiff.matchedUnlinked.length, 1)
+  assert.equal(cnyBankDiff.matchedUnlinked[0].system.id, 'tx-fx-repay')
+
+  const usdCardDiff = reconcileAccountStatement(
+    [{
+      row: 1, reference: 'usd-fx', date: '2026-12-10', time: '10:00:00', kind: 'income', currency: 'USD',
+      amountMinor: 10000, note: '还款入账', funding: '美元信用卡', direction: 'in', key: 'k-usd-fx', digest: 'd-usd-fx',
+    }],
+    {
+      book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-31', currentMonth: '2026-12' },
+      account: { id: 'usd-card', name: '美元信用卡', kind: 'credit', preset: 'credit_card', currency: 'USD', openingDate: '2026-11-01', openingAmountMinor: 20000, balanceMinor: -10000, archived: false },
+      startDate: '2026-12-01', endDate: '2026-12-10', openingBalanceMinor: -20000, closingBalanceMinor: -10000,
+      transactions: [sampleTxs[4]],
+    },
+    'full',
+  )
+  assert.equal(usdCardDiff.matchedUnlinked.length, 1)
+  assert.equal(usdCardDiff.matchedUnlinked[0].system.id, 'tx-fx-repay')
+})
