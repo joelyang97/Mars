@@ -27,12 +27,14 @@
 - **严格类型**：`typescript.strict` 开启，禁止 `any`；API 错误统一通过 `formatApiErrorMessage` 按稳定 `error.code` 映射。
 - **SSR 与会话续期**：SSR 取数必须走 `useRequestFetch()` / `useAuthorizedFetch()`（经 `useSessionFetch` 转发续期 `Set-Cookie`），禁止用普通 `$fetch` 替代，也不得假定 `useRequestFetch` 带有 `.raw`。
 - **状态与路由**：跨页共享状态用 `useState`，不引入 Pinia；页面使用 `<script setup lang="ts">`，`definePageMeta` 置于顶层；回跳路径仅允许 `p.startsWith('/') && !p.startsWith('//')`；401 统一由 `useAuth` / `useAuthorizedFetch` 清状态跳转 `/login`，5xx 与网络错误原样抛出。
+- **页面壳层与顶栏一致性**：认证后页面统一使用 `.mars-page` + `.mars-shell` + `<MarsTopbar>` + `.mars-hero`；子模块统一通过左上角 `MARS` 返回主页，不额外放置返回主页按钮；列表与筛选区沿用白底圆角卡片（`--paper-raised` / `--line` / `--radius-md`）与常规可读字号。
 - **逻辑下沉**：多步骤、状态机、表单归一化、批次构建与日期/金额格式化下沉至 `app/utils/*.ts` 纯模块，由 `apps/web/tests/*.test.mjs` 直接 `import` 单测；`.vue` 文件仅保留路由、数据加载与展示壳层。
 
 ## 3. 安全与运维红线复核清单
 
-- 会话 token 仅存 SHA-256；日志绝不记录密码、token 或 Cookie 值；
-- 代理头与 `SameOriginOnly` 严格按直接可信对端校验，改动须同步核对 `middleware_test.go` 与 `api-proxy.test.mjs`；
+- 会话 token 数据库仅存 SHA-256，Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/`（生产强制 `Secure` + `__Host-`），仅在剩余不足半窗且延长期限时续发；日志绝不记录密码、token 或 Cookie 值；
+- 代理头（Go `TRUSTED_PROXIES` / Nuxt `NUXT_TRUSTED_PROXIES`）仅采信直接可信对端，`httpx.SameOriginOnly` 比较完整来源；改动须同步核对 `middleware_test.go` 与 `api-proxy.test.mjs`；
 - 密码校验须保留 Argon2id rehash 路径与未知账号 `authn.VerifyDummy`，改密与登录通过用户行锁协调；
-- 登录限流保持「账号维度在前、IP 维度在后」与预约退还语义；
+- 登录限流保持「账号维度在前（`ratelimit.Reserve` 预约退还）、IP 维度在后」语义；
+- 出站抓取（SSRF 防护）一律复用 `httpx.NewSafeHTTPClient` + `httpx.ReadBodyLimited`（连前验 IP、重定向逐跳复验最多 3 跳、服务层依赖注入），禁止在模块内自建 `http.Client`/`Transport`；
 - PowerShell 脚本保持 5.1 与 pwsh 7 兼容（UTF-8 BOM + LF 已由 `arch_test.go` 自动守卫）。
