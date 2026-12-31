@@ -17,16 +17,18 @@ import (
 )
 
 const (
-	maxTitleRune     = 100
-	maxNoteRune      = 500
-	maxTagNameRune   = 24
-	maxTagsPerUser   = 50
-	maxTagsPerItem   = 10
-	maxOccSpanDays   = 62
-	defaultUpcoming  = 30
-	maxUpcomingDays  = 90
-	defaultHistLimit = 50
-	maxHistLimit     = 200
+	maxTitleRune        = 100
+	maxNoteRune         = 500
+	maxTagNameRune      = 24
+	maxTagsPerUser      = 50
+	maxTagsPerItem      = 10
+	maxOccSpanDays      = 62
+	defaultUpcoming     = 30
+	maxUpcomingDays     = 90
+	defaultHistLimit    = 50
+	maxHistLimit        = 200
+	defaultPreviewCount = 4
+	maxPreviewCount     = 20
 )
 
 var siteLocation = time.FixedZone("Asia/Shanghai", 8*60*60)
@@ -96,6 +98,19 @@ type SkipAllOverdueInput struct {
 	ItemID string `json:"itemId"`
 }
 
+type PreviewRecurrenceInput struct {
+	Recurrence *RecurrenceInput `json:"recurrence"`
+	StartDate  *string          `json:"startDate"`
+	ActiveFrom *string          `json:"activeFrom"`
+	EndDate    *string          `json:"endDate"`
+	Count      int              `json:"count"`
+}
+
+type RecurrencePreview struct {
+	Dates             []string
+	RecurrenceSummary string
+}
+
 type Entry struct {
 	EntryKey          string
 	ItemID            string
@@ -135,6 +150,67 @@ type BoardQuery struct {
 type HistoryPage struct {
 	Items []HistoryRecord
 	Total int
+}
+
+func (s *Service) PreviewRecurrence(in PreviewRecurrenceInput) (RecurrencePreview, error) {
+	if in.Recurrence == nil {
+		return RecurrencePreview{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "周期待办必须配置 recurrence")
+	}
+	rule, err := parseRecurrenceInput(*in.Recurrence)
+	if err != nil {
+		return RecurrencePreview{}, err
+	}
+	startDate := s.todayStr()
+	if in.StartDate != nil && strings.TrimSpace(*in.StartDate) != "" {
+		d, err := validateDateStr(*in.StartDate, "startDate")
+		if err != nil {
+			return RecurrencePreview{}, err
+		}
+		startDate = d
+	}
+	activeFrom := ""
+	if in.ActiveFrom != nil && strings.TrimSpace(*in.ActiveFrom) != "" {
+		d, err := validateDateStr(*in.ActiveFrom, "activeFrom")
+		if err != nil {
+			return RecurrencePreview{}, err
+		}
+		activeFrom = d
+	}
+	endDate := ""
+	if in.EndDate != nil && strings.TrimSpace(*in.EndDate) != "" {
+		d, err := validateDateStr(*in.EndDate, "endDate")
+		if err != nil {
+			return RecurrencePreview{}, err
+		}
+		if d < startDate {
+			return RecurrencePreview{}, errs.New(errs.CodeValidation, http.StatusBadRequest, "结束日期不能早于开始日期")
+		}
+		endDate = d
+	}
+	if in.Count < 0 {
+		return RecurrencePreview{}, errs.New(errs.CodeValidation, http.StatusBadRequest, fmt.Sprintf("count 必须在 1–%d 之间", maxPreviewCount))
+	}
+	count := in.Count
+	if count == 0 {
+		count = defaultPreviewCount
+	}
+	if count > maxPreviewCount {
+		count = maxPreviewCount
+	}
+
+	dates, err := PreviewOccurrences(ScheduleSpec{
+		Rule:       rule,
+		StartDate:  startDate,
+		ActiveFrom: activeFrom,
+		EndDate:    endDate,
+	}, count)
+	if err != nil {
+		return RecurrencePreview{}, errs.New(errs.CodeValidation, http.StatusBadRequest, err.Error())
+	}
+	return RecurrencePreview{
+		Dates:             dates,
+		RecurrenceSummary: FormatRecurrenceSummary(rule),
+	}, nil
 }
 
 // --- Tag methods ---

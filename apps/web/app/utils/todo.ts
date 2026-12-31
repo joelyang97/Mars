@@ -112,6 +112,28 @@ export interface TodoDraft {
   recurrence?: TodoRecurrence
 }
 
+export interface RecurrencePreviewPayload {
+  recurrence: TodoRecurrence
+  startDate?: string | null
+  activeFrom?: string | null
+  endDate?: string | null
+  count?: number
+}
+
+export interface RecurrencePreviewResult {
+  dates: string[]
+  recurrenceSummary: string
+}
+
+export interface RecurrencePreviewDraft {
+  recurrence: TodoRecurrence
+  startDate?: string | null
+  endDate?: string | null
+  editingStartDate?: string | null
+  editingActiveFrom?: string | null
+  count?: number
+}
+
 export const TODO_TAG_COLORS = [
   '#2f7f96',
   '#2f7657',
@@ -185,88 +207,23 @@ function formatUtcDate(d: Date): string {
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
 }
 
-function parseUtcDate(iso: string): Date | null {
-  const parts = iso.split('-').map(Number)
-  if (parts.length !== 3) return null
-  const [y, m, d] = parts
-  if (!y || !m || !d) return null
-  return new Date(Date.UTC(y, m - 1, d))
-}
+export function buildRecurrencePreviewPayload(draft: RecurrencePreviewDraft): RecurrencePreviewPayload {
+  const startDate = draft.startDate?.trim() || null
+  const endDate = draft.endDate?.trim() || null
+  const editingStartDate = draft.editingStartDate?.trim() || null
+  const editingActiveFrom = draft.editingActiveFrom?.trim() || null
+  const activeFrom =
+    editingStartDate && editingActiveFrom && startDate === editingStartDate
+      ? editingActiveFrom
+      : null
 
-function daysInUtcMonth(year: number, month: number): number {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate()
-}
-
-export function previewSolarNextDates(
-  rule: TodoRecurrence,
-  startDate: string,
-  endDate: string | null,
-  count = 4,
-): string[] {
-  if (isLunarRecurrence(rule.type)) return []
-  const start = parseUtcDate(startDate)
-  if (!start) return []
-  const end = endDate ? parseUtcDate(endDate) : null
-  const out: string[] = []
-
-  if (rule.type === 'daily') {
-    const step = Math.max(1, Math.min(365, rule.interval ?? 1))
-    const cur = new Date(start.getTime())
-    while (out.length < count) {
-      if (end && cur > end) break
-      out.push(formatUtcDate(cur))
-      cur.setUTCDate(cur.getUTCDate() + step)
-    }
-    return out
+  return {
+    recurrence: draft.recurrence,
+    startDate,
+    activeFrom,
+    endDate,
+    count: draft.count ?? 4,
   }
-
-  if (rule.type === 'weekly') {
-    const set = new Set((rule.weekdays ?? []).filter((d) => d >= 0 && d <= 6))
-    if (set.size === 0) return []
-    const cur = new Date(start.getTime())
-    for (let i = 0; i < 400 && out.length < count; i++) {
-      if (end && cur > end) break
-      if (set.has(cur.getUTCDay())) out.push(formatUtcDate(cur))
-      cur.setUTCDate(cur.getUTCDate() + 1)
-    }
-    return out
-  }
-
-  if (rule.type === 'monthly_day' || rule.type === 'monthly_last_day') {
-    let y = start.getUTCFullYear()
-    let m = start.getUTCMonth() + 1
-    for (let i = 0; i < 60 && out.length < count; i++) {
-      const maxD = daysInUtcMonth(y, m)
-      const d = rule.type === 'monthly_last_day' ? maxD : Math.min(maxD, Math.max(1, rule.dayOfMonth ?? 1))
-      const cand = new Date(Date.UTC(y, m - 1, d))
-      if (cand >= start) {
-        if (end && cand > end) break
-        out.push(formatUtcDate(cand))
-      }
-      m++
-      if (m > 12) {
-        m = 1
-        y++
-      }
-    }
-    return out
-  }
-
-  if (rule.type === 'yearly') {
-    const targetM = Math.min(12, Math.max(1, rule.month ?? 1))
-    const targetD = Math.min(31, Math.max(1, rule.dayOfMonth ?? 1))
-    for (let y = start.getUTCFullYear(); y <= start.getUTCFullYear() + count + 2 && out.length < count; y++) {
-      const maxD = daysInUtcMonth(y, targetM)
-      const cand = new Date(Date.UTC(y, targetM - 1, Math.min(maxD, targetD)))
-      if (cand >= start) {
-        if (end && cand > end) break
-        out.push(formatUtcDate(cand))
-      }
-    }
-    return out
-  }
-
-  return out
 }
 
 export function buildCreateTodoPayload(draft: TodoDraft): CreateTodoPayload {
