@@ -37,7 +37,9 @@ git branch -d feature/login-redirect
 git switch dev
 git pull --ff-only origin dev
 git switch -c release/1.2.0
-# 只做：修 bug、改版本号、整理 CHANGELOG
+# 只做：修 bug、改版本号、整理 CHANGELOG 并提交
+# 发布前自检（校验双 package.json 版本、CHANGELOG 章节、工作区干净与 -ldflags 注入 api version）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\release-check.ps1 -Version 1.2.0
 git push -u origin release/1.2.0
 
 # 1. 先合入 main 并打 tag
@@ -62,7 +64,8 @@ git branch -d release/1.2.0
 git switch main
 git pull --ff-only origin main
 git switch -c hotfix/login-500
-# 修复并本地验证
+# 修复、更新版本号与 CHANGELOG 并本地验证
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\release-check.ps1 -Version 1.2.1
 git push -u origin hotfix/login-500
 
 # 1. 先合入 main 并打 tag

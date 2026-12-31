@@ -96,7 +96,7 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 | 代码审查与编码风格细节 | [CODING_STANDARDS.md](CODING_STANDARDS.md) |
 | 了解功能现状、接口和本地初始化 | [README.md](README.md) |
 | 定位账本/预算/资产/对账模块文件 | [docs/ledger-module-map.md](docs/ledger-module-map.md) |
-| 改动记账导入或对账 | [账单解析](apps/web/app/utils/ledger-statement.ts)、[账本路由](services/api/internal/modules/ledger/routes.go)及同模块测试 |
+| 改动记账导入或对账 | [账单格式参考](docs/statement-formats.md)、[账单解析](apps/web/app/utils/ledger-statement.ts)、[账本路由](services/api/internal/modules/ledger/routes.go)及同模块测试 |
 | 改动资产页面、估值、趋势、汇率或关联流水 | [资产页面与接口](README.md#个人资产)、[资产前端请求](apps/web/app/composables/useLedgerAssets.ts)、[资产概览服务](services/api/internal/modules/ledger/assets_overview_service.go)、[资产迁移](services/api/migrations/0013_ledger_assets.sql) |
 | 改动模块边界、平台包、单实例假设、出站抓取 | [docs/adr/0001-modular-monolith.md](docs/adr/0001-modular-monolith.md) |
 | 改动代理头、64 KiB/300s 边界、SSR Cookie、改密锁行、限流或并发上限 | [docs/adr/0002-proxy-and-session-boundaries.md](docs/adr/0002-proxy-and-session-boundaries.md) |
