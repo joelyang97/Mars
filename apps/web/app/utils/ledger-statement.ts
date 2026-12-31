@@ -189,15 +189,18 @@ export function guessStatementSource(fileName: string): ImportSource | undefined
   return undefined
 }
 
+function findHeaderRowIndex(table: string[][], source: ImportSource): number {
+  const headers = columns[source]
+  return table.findIndex(line => {
+    const names = line.map(clean)
+    return headers.every(options => options.some(name => names.includes(name)))
+  })
+}
+
 export function detectStatementSourceFromTable(table: string[][]): ImportSource | undefined {
   const sources: ImportSource[] = ['jd', 'alipay', 'wechat', 'icbc', 'bocom']
   for (const source of sources) {
-    const headers = columns[source]
-    const matched = table.some(line => {
-      const names = line.map(clean)
-      return headers.every(options => options.some(name => names.includes(name)))
-    })
-    if (matched) return source
+    if (findHeaderRowIndex(table, source) !== -1) return source
   }
   return undefined
 }
@@ -299,11 +302,7 @@ function paymentLine(cell: (...labels: string[]) => string, row: number, date: s
 }
 
 export function parseStatementTable(table: string[][], source: ImportSource, bankFunding = '该银行卡'): StatementLine[] {
-  const headers = columns[source]
-  const index = table.findIndex(line => {
-    const names = line.map(clean)
-    return headers.every(options => options.some(name => names.includes(name)))
-  })
+  const index = findHeaderRowIndex(table, source)
   if (index === -1) throw new Error('没有识别到该渠道的账单表头，请核对来源和文件格式。')
   const names = table[index]?.map(clean) || []
   const lines: StatementLine[] = []
@@ -416,15 +415,14 @@ async function parseLedgerStatement(name: string, source: ImportSource, password
   } else {
     table = csv ?? decodeStatementCSV(buffer)
     if (source === 'icbc') {
-      const headerIdx = table.findIndex(line => {
-        const names = line.map(clean)
-        return columns.icbc.every(options => options.some(name => names.includes(name)))
-      })
+      const headerIdx = findHeaderRowIndex(table, 'icbc')
       const preambleText = table.slice(0, headerIdx === -1 ? 8 : Math.min(8, headerIdx)).flat().join(' ')
       const last4 = preambleText.match(/(?:\*{3,}|尾号[\s:：]*)\s*(\d{4})\b/)?.[1]
-        ?? preambleText.match(/\b\d{8,15}(\d{4})\b/)?.[1]
+        ?? preambleText.match(/\b\d{12,15}(\d{4})\b/)?.[1]
       const isCredit = /信用卡|贷记卡|牡丹卡/.test(preambleText)
+      const isDebit = !isCredit && /借记卡|储蓄卡/.test(preambleText)
       if (isCredit) scope = last4 ? '信用卡尾号 ' + last4 : '该信用卡'
+      else if (isDebit) scope = last4 ? '借记卡尾号 ' + last4 : '该借记卡'
       else if (last4) scope = '银行卡尾号 ' + last4
     }
   }
@@ -488,9 +486,18 @@ export function formatClosingBalanceInput(
   return ledgerMinorInput(closing.amountMinor, account.currency)
 }
 
+const commonOtherBankKeywords = '招商|招行|建设|建行|农业|农行|中国银行|中行|浦发|民生|兴业|中信|光大|广发|平安|邮储|华夏'
+const officialBankKeywords: Record<'icbc' | 'bocom', string> = {
+  icbc: '工商|工行',
+  bocom: '交通|交行',
+}
+const ownBankPatterns: Record<'icbc' | 'bocom', RegExp> = {
+  icbc: new RegExp(officialBankKeywords.icbc, 'i'),
+  bocom: new RegExp(officialBankKeywords.bocom, 'i'),
+}
 const otherBankPatterns: Record<'icbc' | 'bocom', RegExp> = {
-  icbc: /交通|交行|招商|招行|建设|建行|农业|农行|中国银行|中行|浦发|民生|兴业|中信|光大|广发|平安|邮储|华夏/i,
-  bocom: /工商|工行|招商|招行|建设|建行|农业|农行|中国银行|中行|浦发|民生|兴业|中信|光大|广发|平安|邮储|华夏/i,
+  icbc: new RegExp(`${officialBankKeywords.bocom}|${commonOtherBankKeywords}`, 'i'),
+  bocom: new RegExp(`${officialBankKeywords.icbc}|${commonOtherBankKeywords}`, 'i'),
 }
 
 export function guessAccountForFunding(accounts: LedgerAccount[], name: string, currency: LedgerCurrency, source: ImportSource): string {
@@ -504,7 +511,7 @@ export function guessAccountForFunding(accounts: LedgerAccount[], name: string, 
     : /借记卡|储蓄卡/.test(name)
       ? 'bank_card'
       : ''
-  const bankRe = source === 'icbc' ? /工商|工行/i : source === 'bocom' ? /交通|交行/i : undefined
+  const bankRe = source === 'icbc' || source === 'bocom' ? ownBankPatterns[source] : undefined
   const accountText = (account: LedgerAccount) => `${account.name} ${account.institution || ''}`
 
   const matches = active.filter(account =>
@@ -522,21 +529,14 @@ export function guessAccountForFunding(accounts: LedgerAccount[], name: string, 
   }
 
   if (bankRe && (source === 'icbc' || source === 'bocom')) {
-    const cardAccounts = active.filter(account => account.preset === 'bank_card' || account.preset === 'credit_card')
+    const cardAccounts = active.filter(account =>
+      preferredPreset ? account.preset === preferredPreset : (account.preset === 'bank_card' || account.preset === 'credit_card'),
+    )
     const bankMatches = cardAccounts.filter(account => bankRe.test(accountText(account)))
-    if (preferredPreset) {
-      const preferredBankMatches = bankMatches.filter(account => account.preset === preferredPreset)
-      if (preferredBankMatches.length === 1) return preferredBankMatches[0]?.id || ''
-      if (preferredBankMatches.length > 1) return ''
-    }
     if (bankMatches.length === 1) return bankMatches[0]?.id || ''
     if (bankMatches.length > 1) return ''
 
     const unaffiliated = cardAccounts.filter(account => !otherBankPatterns[source].test(accountText(account)))
-    if (preferredPreset) {
-      const typed = unaffiliated.filter(account => account.preset === preferredPreset)
-      if (typed.length === 1) return typed[0]?.id || ''
-    }
     if (unaffiliated.length === 1) return unaffiliated[0]?.id || ''
   }
   return ''
