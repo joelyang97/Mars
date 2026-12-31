@@ -1815,3 +1815,500 @@ func TestComputeFinancialHealth(t *testing.T) {
 		})
 	}
 }
+
+func TestAssetLinkCreditAccountRulesIntegration(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "asset_credit_rule_user", "Asset Credit Rule", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	assertValidationErr := func(t *testing.T, err error) {
+		t.Helper()
+		var apiErr *errs.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation || apiErr.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 validation_failed, got %v", err)
+		}
+	}
+
+	zero := int64(0)
+	creditAcc, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "招商信用卡", Preset: "credit_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &zero,
+	})
+	if err != nil {
+		t.Fatalf("create creditAcc: %v", err)
+	}
+
+	// Setup assets for income and expense tests.
+	rec, err := svc.CreateReceivable(ctx, userID, ReceivableInput{
+		Counterparty: "老王", Kind: "loan_out", Currency: "CNY",
+		PrincipalMinor: 100000, StartDate: "2026-12-01", IsOpening: false,
+		AccountID: creditAcc.ID,
+	})
+	if err != nil {
+		t.Fatalf("create receivable on credit account should succeed: %v", err)
+	}
+	if rec.TransactionID == nil || *rec.TransactionID == "" {
+		t.Fatalf("expected receivable creation to create expense transaction")
+	}
+
+	// Write off part of receivable so we can also test recover.
+	if _, err := svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+		Kind: "writeoff", Date: "2026-12-02", AmountMinor: 20000,
+	}); err != nil {
+		t.Fatalf("writeoff receivable: %v", err)
+	}
+
+	invAcc, err := svc.CreateInvestmentAccount(ctx, userID, InvestmentAccountInput{
+		Name: "证券账户", Mode: "simple", Currency: "CNY", OpeningDate: "2026-11-01", OpeningCashMinor: 0,
+	})
+	if err != nil {
+		t.Fatalf("create investment account: %v", err)
+	}
+
+	paOpening, err := svc.CreatePhysicalAsset(ctx, userID, PhysicalAssetInput{
+		Name: "笔记本", Category: "electronics", Currency: "CNY", AcquisitionMode: "opening",
+		AcquiredDate: "2026-11-01", OwnershipRatioBps: 10000, ValuationMode: "manual",
+		InitialValueMinor: 500000,
+	})
+	if err != nil {
+		t.Fatalf("create opening physical asset: %v", err)
+	}
+
+	loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+		Name: "消费贷", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 500000,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+
+	// 1. Income paths MUST reject credit account with 400 validation_failed.
+	t.Run("reject credit account on receivable collect", func(t *testing.T) {
+		_, err := svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+			Kind: "collect", Date: "2026-12-05", AmountMinor: 30000, AccountID: creditAcc.ID,
+		})
+		assertValidationErr(t, err)
+	})
+
+	t.Run("reject credit account on receivable recover", func(t *testing.T) {
+		_, err := svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+			Kind: "recover", Date: "2026-12-05", AmountMinor: 10000, AccountID: creditAcc.ID,
+		})
+		assertValidationErr(t, err)
+	})
+
+	t.Run("reject credit account on investment transfer out", func(t *testing.T) {
+		_, err := svc.AddInvestmentTransfer(ctx, userID, invAcc.ID, InvestmentTransferInput{
+			Direction: "out", Date: "2026-12-05", AmountMinor: 50000, BankAccountID: creditAcc.ID,
+		})
+		assertValidationErr(t, err)
+	})
+
+	t.Run("reject credit account on physical asset disposal with positive proceeds", func(t *testing.T) {
+		_, err := svc.DisposePhysicalAsset(ctx, userID, paOpening.ID, PhysicalDisposalInput{
+			Kind: "sold", Date: "2026-12-05", ProceedsMinor: 300000, FeeMinor: 10000, AccountID: creditAcc.ID,
+		})
+		assertValidationErr(t, err)
+	})
+
+	// 2. Expense paths MUST continue allowing credit account.
+	t.Run("allow credit account on loan repayment", func(t *testing.T) {
+		detail, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-06", PrincipalMinor: 50000, InterestMinor: 5000, AccountID: creditAcc.ID,
+		})
+		if err != nil {
+			t.Fatalf("loan repayment on credit account: %v", err)
+		}
+		if len(detail.Repayments) != 1 || detail.Repayments[0].TransactionID == nil {
+			t.Fatalf("expected repayment with transaction, got %+v", detail.Repayments)
+		}
+	})
+
+	t.Run("allow credit account on loan adjustment prepayment", func(t *testing.T) {
+		detail, err := svc.AdjustLoan(ctx, userID, loan.ID, LoanAdjustmentInput{
+			EffectiveDate: "2026-12-07", Kind: "prepayment", PrepaymentMinor: 40000, AccountID: creditAcc.ID,
+		})
+		if err != nil {
+			t.Fatalf("loan adjustment prepayment on credit account: %v", err)
+		}
+		if len(detail.Repayments) != 2 {
+			t.Fatalf("expected 2 repayments, got %d", len(detail.Repayments))
+		}
+	})
+
+	t.Run("allow credit account on physical asset purchase", func(t *testing.T) {
+		down := int64(80000)
+		pa, err := svc.CreatePhysicalAsset(ctx, userID, PhysicalAssetInput{
+			Name: "显示器", Category: "electronics", Currency: "CNY", AcquisitionMode: "purchase",
+			AcquiredDate: "2026-12-08", OwnershipRatioBps: 10000, ValuationMode: "manual",
+			InitialValueMinor: 80000, DownPaymentMinor: &down, PurchaseAccountID: creditAcc.ID,
+		})
+		if err != nil {
+			t.Fatalf("physical asset purchase on credit account: %v", err)
+		}
+		if pa.ID == "" {
+			t.Fatalf("expected created physical asset ID")
+		}
+	})
+
+	t.Run("allow credit account on investment transfer in", func(t *testing.T) {
+		detail, err := svc.AddInvestmentTransfer(ctx, userID, invAcc.ID, InvestmentTransferInput{
+			Direction: "in", Date: "2026-12-09", AmountMinor: 60000, BankAccountID: creditAcc.ID,
+		})
+		if err != nil {
+			t.Fatalf("investment transfer in on credit account: %v", err)
+		}
+		if len(detail.Transfers) != 1 || detail.Transfers[0].TransactionID == nil {
+			t.Fatalf("expected transfer in with transaction, got %+v", detail.Transfers)
+		}
+	})
+}
+
+func TestAssetLinkNoteAndMonthBoundsIntegration(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "asset_bounds_user", "Asset Bounds", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	assertErrCode := func(t *testing.T, err error, want errs.Code, wantStatus int) {
+		t.Helper()
+		var apiErr *errs.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != want || apiErr.Status != wantStatus {
+			t.Fatalf("expected %d %q, got %v", wantStatus, want, err)
+		}
+	}
+
+	openA := maxMinor - 1000
+	bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "大额卡A", Preset: "bank_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &openA,
+	})
+	if err != nil {
+		t.Fatalf("create bankA: %v", err)
+	}
+	openB := int64(1000)
+	bankB, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "日常卡B", Preset: "bank_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &openB,
+	})
+	if err != nil {
+		t.Fatalf("create bankB: %v", err)
+	}
+	catA, err := svc.CreateCategory(ctx, userID, "大额支出", "expense")
+	if err != nil {
+		t.Fatalf("create catA: %v", err)
+	}
+	catB, err := svc.CreateCategory(ctx, userID, "贷款还款类", "expense")
+	if err != nil {
+		t.Fatalf("create catB: %v", err)
+	}
+	loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+		Name: "边界贷款", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 5000,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+
+	// 1. Note exceeding 500 runes must be rejected with 400 validation_failed.
+	t.Run("reject note longer than 500 runes", func(t *testing.T) {
+		_, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-10", PrincipalMinor: 100, AccountID: bankB.ID, CategoryID: catB.ID,
+			Note: strings.Repeat("注", 501),
+		})
+		assertErrCode(t, err, errs.CodeValidation, http.StatusBadRequest)
+		detail, err := svc.LoanDetail(ctx, userID, loan.ID)
+		if err != nil {
+			t.Fatalf("loan detail: %v", err)
+		}
+		if len(detail.Repayments) != 0 {
+			t.Fatalf("expected 0 repayments after note length rejection, got %d", len(detail.Repayments))
+		}
+	})
+
+	// 2. Monthly expense sum exceeding maxMinor must be rejected with 409 ledger_amount_out_of_range.
+	t.Run("reject monthly expense sum exceeding maxMinor", func(t *testing.T) {
+		if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "expense", Date: "2026-12-05", AmountMinor: maxMinor - 100,
+			AccountID: bankA.ID, CategoryID: catA.ID, Note: "近上限支出",
+		}); err != nil {
+			t.Fatalf("create near-max expense: %v", err)
+		}
+		_, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-10", PrincipalMinor: 0, InterestMinor: 200, AccountID: bankB.ID, CategoryID: catB.ID,
+		})
+		assertErrCode(t, err, "ledger_amount_out_of_range", http.StatusConflict)
+		detail, err := svc.LoanDetail(ctx, userID, loan.ID)
+		if err != nil {
+			t.Fatalf("loan detail: %v", err)
+		}
+		if len(detail.Repayments) != 0 {
+			t.Fatalf("expected 0 repayments after monthly bound rejection, got %d", len(detail.Repayments))
+		}
+	})
+}
+
+func TestAssetLinkFinalStateBudgetValidationIntegration(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+
+	assertOutOfRange := func(t *testing.T, err error) {
+		t.Helper()
+		var apiErr *errs.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "ledger_amount_out_of_range" || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 ledger_amount_out_of_range, got %v", err)
+		}
+	}
+
+	newUserSvc := func(t *testing.T, username string, now time.Time) (*Service, string) {
+		t.Helper()
+		uid := uuid.NewString()
+		if err := auth.NewRepo(pool).CreateUser(ctx, uid, username, username, "hash", "owner"); err != nil {
+			t.Fatalf("create user %s: %v", username, err)
+		}
+		svc := NewService(NewRepo(pool))
+		svc.now = func() time.Time { return now }
+		return svc, uid
+	}
+
+	t.Run("receivable collect create and link validate final budget state and rollback atomically", func(t *testing.T) {
+		nov := time.Date(2026, 11, 15, 12, 0, 0, 0, shanghai)
+		dec := time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai)
+		svc, userID := newUserSvc(t, "asset_budget_rec_user", nov)
+
+		openA := maxMinor - 100
+		bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+			Name: "主卡", Preset: "bank_card", OpeningDate: "2026-11-01", OpeningAmountMinor: &openA,
+		})
+		if err != nil {
+			t.Fatalf("create bankA: %v", err)
+		}
+		catRec, err := svc.CreateCategory(ctx, userID, "应收预算类", "expense")
+		if err != nil {
+			t.Fatalf("create catRec: %v", err)
+		}
+		catOther, err := svc.CreateCategory(ctx, userID, "日常消费", "expense")
+		if err != nil {
+			t.Fatalf("create catOther: %v", err)
+		}
+		if _, err := svc.CreateBudgetMovement(ctx, userID, uuid.NewString(), BudgetMovementInput{
+			Month: "2026-11", Kind: "allocate", AmountMinor: maxMinor - 100, ToCategoryID: &catRec.ID,
+		}); err != nil {
+			t.Fatalf("allocate nov budget: %v", err)
+		}
+
+		// Advance to December so catRec carries over maxMinor-100.
+		svc.now = func() time.Time { return dec }
+
+		// Spend 500 in another category so bankA balance has room for 200 income without account-balance overflow.
+		if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "expense", Date: "2026-12-05", AmountMinor: 500,
+			AccountID: bankA.ID, CategoryID: catOther.ID, Note: "腾出余额空间",
+		}); err != nil {
+			t.Fatalf("create dec expense: %v", err)
+		}
+
+		rec, err := svc.CreateReceivable(ctx, userID, ReceivableInput{
+			Counterparty: "客户甲", Kind: "advance", Currency: "CNY",
+			PrincipalMinor: 500, StartDate: "2026-12-01", IsOpening: true,
+			BudgetCategoryID: catRec.ID,
+		})
+		if err != nil {
+			t.Fatalf("create opening receivable: %v", err)
+		}
+
+		// 1. Create-new-tx path: collecting 200 reduces catRec NetUsedMinor by 200 => AvailableMinor = maxMinor+100.
+		_, err = svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+			Kind: "collect", Date: "2026-12-10", AmountMinor: 200, AccountID: bankA.ID,
+		})
+		assertOutOfRange(t, err)
+
+		detail, err := svc.ReceivableDetail(ctx, userID, rec.ID)
+		if err != nil {
+			t.Fatalf("receivable detail after failed create-tx: %v", err)
+		}
+		if len(detail.Events) != 0 || detail.Receivable.RemainingMinor != 500 {
+			t.Fatalf("expected atomic rollback of receivable event, got events=%d remaining=%d",
+				len(detail.Events), detail.Receivable.RemainingMinor)
+		}
+		txs, err := svc.Transactions(ctx, userID, TransactionFilter{Month: "2026-12"})
+		if err != nil {
+			t.Fatalf("list dec transactions: %v", err)
+		}
+		if txs.Summary.IncomeMinor != 0 {
+			t.Fatalf("expected no income tx persisted after rollback, got income=%d", txs.Summary.IncomeMinor)
+		}
+		if _, err := svc.Budget(ctx, userID, "2026-12"); err != nil {
+			t.Fatalf("budget must remain valid after rollback: %v", err)
+		}
+
+		// 2. Link-existing-tx path: create ordinary income tx first (valid because ordinary income doesn't touch catRec),
+		// then linking it to receivable_collect pushes catRec AvailableMinor to maxMinor+100 and must fail + rollback.
+		cats, err := svc.Categories(ctx, userID, "income", false)
+		if err != nil || len(cats.Categories) == 0 {
+			t.Fatalf("list income categories: %v", err)
+		}
+		incTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "income", Date: "2026-12-10", AmountMinor: 200,
+			AccountID: bankA.ID, CategoryID: cats.Categories[0].ID, Note: "普通收入流水",
+		})
+		if err != nil {
+			t.Fatalf("create ordinary income tx: %v", err)
+		}
+		_, err = svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+			Kind: "collect", Date: "2026-12-10", AmountMinor: 200,
+			AccountID: bankA.ID, TransactionID: incTx.ID, TransactionVersion: incTx.Version,
+		})
+		assertOutOfRange(t, err)
+
+		detail, err = svc.ReceivableDetail(ctx, userID, rec.ID)
+		if err != nil {
+			t.Fatalf("receivable detail after failed link-tx: %v", err)
+		}
+		if len(detail.Events) != 0 || detail.Receivable.RemainingMinor != 500 {
+			t.Fatalf("expected atomic rollback of linked receivable event, got events=%d remaining=%d",
+				len(detail.Events), detail.Receivable.RemainingMinor)
+		}
+		linkable, err := svc.ListLinkableTransactions(ctx, userID, "income", bankA.ID, "CNY")
+		if err != nil {
+			t.Fatalf("list linkable transactions: %v", err)
+		}
+		foundInc := false
+		for _, lt := range linkable {
+			if lt.ID == incTx.ID {
+				foundInc = true
+				break
+			}
+		}
+		if !foundInc {
+			t.Fatalf("expected incTx to remain unlinked after rollback")
+		}
+		if _, err := svc.Budget(ctx, userID, "2026-12"); err != nil {
+			t.Fatalf("budget must remain valid after link rollback: %v", err)
+		}
+	})
+
+	t.Run("link existing expense to investment transfer validates final budget unassigned range", func(t *testing.T) {
+		nov := time.Date(2026, 11, 15, 12, 0, 0, 0, shanghai)
+		dec := time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai)
+		svc, userID := newUserSvc(t, "asset_budget_inv_user", nov)
+
+		openBank := int64(300)
+		bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+			Name: "银行卡", Preset: "bank_card", OpeningDate: "2026-11-01", OpeningAmountMinor: &openBank,
+		})
+		if err != nil {
+			t.Fatalf("create bankA: %v", err)
+		}
+		catA, err := svc.CreateCategory(ctx, userID, "分类A", "expense")
+		if err != nil {
+			t.Fatalf("create catA: %v", err)
+		}
+		catOther, err := svc.CreateCategory(ctx, userID, "大额其他", "expense")
+		if err != nil {
+			t.Fatalf("create catOther: %v", err)
+		}
+		if _, err := svc.CreateBudgetMovement(ctx, userID, uuid.NewString(), BudgetMovementInput{
+			Month: "2026-11", Kind: "allocate", AmountMinor: 300, ToCategoryID: &catA.ID,
+		}); err != nil {
+			t.Fatalf("allocate nov budget: %v", err)
+		}
+
+		svc.now = func() time.Time { return dec }
+
+		openDebt := int64(100)
+		creditAcc, err := svc.CreateAccount(ctx, userID, AccountInput{
+			Name: "信用卡", Preset: "credit_card", OpeningDate: "2026-12-01", OpeningAmountMinor: &openDebt,
+		})
+		if err != nil {
+			t.Fatalf("create creditAcc: %v", err)
+		}
+
+		// Spend 300 in catA (Available -> 0) and maxMinor-300 on creditAcc (funds -> -(maxMinor-200), unassigned -> -(maxMinor-200)).
+		expT1, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "expense", Date: "2026-12-10", AmountMinor: 300,
+			AccountID: bankA.ID, CategoryID: catA.ID, Note: "转投资流水",
+		})
+		if err != nil {
+			t.Fatalf("create expT1: %v", err)
+		}
+		if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "expense", Date: "2026-12-10", AmountMinor: maxMinor - 300,
+			AccountID: creditAcc.ID, CategoryID: catOther.ID, Note: "近上限信用卡支出",
+		}); err != nil {
+			t.Fatalf("create expT2: %v", err)
+		}
+
+		invAcc, err := svc.CreateInvestmentAccount(ctx, userID, InvestmentAccountInput{
+			Name: "券商", Mode: "simple", Currency: "CNY", OpeningDate: "2026-11-01", OpeningCashMinor: 0,
+		})
+		if err != nil {
+			t.Fatalf("create invAcc: %v", err)
+		}
+
+		// Linking expT1 to investment_transfer_in removes it from catA usage => catA Available jumps to 300 => unassigned = -(maxMinor+100).
+		_, err = svc.AddInvestmentTransfer(ctx, userID, invAcc.ID, InvestmentTransferInput{
+			Direction: "in", Date: "2026-12-10", AmountMinor: 300,
+			BankAccountID: bankA.ID, TransactionID: expT1.ID, TransactionVersion: expT1.Version,
+		})
+		assertOutOfRange(t, err)
+
+		invDetail, err := svc.InvestmentAccountDetail(ctx, userID, invAcc.ID, "2026-12-20")
+		if err != nil {
+			t.Fatalf("investment detail: %v", err)
+		}
+		if len(invDetail.Transfers) != 0 {
+			t.Fatalf("expected 0 transfers after rollback, got %d", len(invDetail.Transfers))
+		}
+		if _, err := svc.Budget(ctx, userID, "2026-12"); err != nil {
+			t.Fatalf("budget must remain valid after link rollback: %v", err)
+		}
+	})
+
+	t.Run("budget overspending does not block loan repayment", func(t *testing.T) {
+		dec := time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai)
+		svc, userID := newUserSvc(t, "asset_budget_overspend_user", dec)
+
+		openBank := int64(1000000)
+		bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+			Name: "工资卡", Preset: "bank_card", OpeningDate: "2026-11-01", OpeningAmountMinor: &openBank,
+		})
+		if err != nil {
+			t.Fatalf("create bankA: %v", err)
+		}
+		catLoan, err := svc.CreateCategory(ctx, userID, "房贷月供", "expense")
+		if err != nil {
+			t.Fatalf("create catLoan: %v", err)
+		}
+		loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+			Name: "房贷", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 5000000,
+			CategoryID: &catLoan.ID,
+		})
+		if err != nil {
+			t.Fatalf("create loan: %v", err)
+		}
+
+		// catLoan has 0 budget allocated, yet 5,000 CNY repayment must succeed.
+		detail, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-10", PrincipalMinor: 350000, InterestMinor: 150000, AccountID: bankA.ID,
+		})
+		if err != nil {
+			t.Fatalf("loan repayment exceeding budget should succeed: %v", err)
+		}
+		if len(detail.Repayments) != 1 {
+			t.Fatalf("expected 1 repayment, got %d", len(detail.Repayments))
+		}
+		budget, err := svc.Budget(ctx, userID, "2026-12")
+		if err != nil {
+			t.Fatalf("read budget: %v", err)
+		}
+		row, ok := budget.category(catLoan.ID)
+		if !ok || row.NetUsedMinor != 500000 || row.AvailableMinor != -500000 {
+			t.Fatalf("expected catLoan NetUsedMinor=500000 AvailableMinor=-500000, got %+v (ok=%v)", row, ok)
+		}
+	})
+}

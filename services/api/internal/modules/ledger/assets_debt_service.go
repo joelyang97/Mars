@@ -99,32 +99,8 @@ func linkExistingBankTx(ctx context.Context, tx pgx.Tx, bookID string, spec bank
 }
 
 func createAndLinkBankTx(ctx context.Context, tx pgx.Tx, bookID string, book Book, spec bankTxLinkSpec) (*string, error) {
-	accID, err := canonicalID(spec.AccountID)
-	if err != nil {
-		return nil, err
-	}
-	acc, err := accountForTransaction(ctx, tx, bookID, accID, spec.Date, false)
-	if err != nil {
-		return nil, err
-	}
-	if acc.Currency != spec.Currency {
-		return nil, validation("收付款账户币种与业务币种不一致")
-	}
-
 	catID := spec.CategoryID
-	if catID != "" {
-		catID, err = canonicalID(catID)
-		if err != nil {
-			return nil, err
-		}
-		cat, err := findCategory(ctx, tx, bookID, catID)
-		if err != nil {
-			return nil, err
-		}
-		if cat.Archived || cat.Kind != spec.Kind {
-			return nil, validation("请选择未归档且方向匹配的分类")
-		}
-	} else {
+	if catID == "" {
 		cats, err := categoriesForBook(ctx, tx, bookID, spec.Kind, false)
 		if err != nil {
 			return nil, err
@@ -135,26 +111,40 @@ func createAndLinkBankTx(ctx context.Context, tx pgx.Tx, bookID string, book Boo
 		catID = cats[len(cats)-1].ID
 	}
 
-	newTxID := uuid.NewString()
-	_, err = insertTransaction(ctx, tx, bookID, Transaction{
-		ID: newTxID,
-		TransactionInput: TransactionInput{
-			Kind:        spec.Kind,
-			Date:        spec.Date,
-			AmountMinor: spec.AmountMinor,
-			AccountID:   accID,
-			CategoryID:  catID,
-			Note:        spec.Note,
-		},
-		Currency: spec.Currency,
-	})
+	in, err := normalizeTransaction(TransactionInput{
+		Kind:        spec.Kind,
+		Date:        spec.Date,
+		AmountMinor: spec.AmountMinor,
+		AccountID:   spec.AccountID,
+		CategoryID:  catID,
+		Note:        spec.Note,
+	}, book.Today)
 	if err != nil {
 		return nil, err
 	}
-	c := catID
+	if err := validateNoteLength(in.Note); err != nil {
+		return nil, err
+	}
+
+	entry := Transaction{
+		ID:               uuid.NewString(),
+		TransactionInput: in,
+	}
+	if err := validateTransactionRefs(ctx, tx, bookID, &entry, Transaction{}); err != nil {
+		return nil, err
+	}
+	if entry.Currency != spec.Currency {
+		return nil, validation("收付款账户币种与业务币种不一致")
+	}
+
+	created, err := insertTransaction(ctx, tx, bookID, entry)
+	if err != nil {
+		return nil, err
+	}
+	c := entry.CategoryID
 	if err := insertTxBusinessLink(ctx, tx, bookID, txBusinessLink{
 		ID:            uuid.NewString(),
-		TransactionID: newTxID,
+		TransactionID: created.ID,
 		BusinessType:  spec.BusinessType,
 		BusinessID:    spec.BusinessID,
 		OriginalKind:  spec.Kind,
@@ -163,13 +153,17 @@ func createAndLinkBankTx(ctx context.Context, tx pgx.Tx, bookID string, book Boo
 	}); err != nil {
 		return nil, err
 	}
+	return &created.ID, nil
+}
+
+func validateAssetLinkPostWrite(ctx context.Context, tx pgx.Tx, bookID string, book Book, date, currency string) error {
 	if err := validateBalances(ctx, tx, bookID); err != nil {
-		return nil, err
+		return err
 	}
-	if err := validateBudget(ctx, tx, bookID, book); err != nil {
-		return nil, err
+	if err := validateMonthAmounts(ctx, tx, bookID, date[:7], currency); err != nil {
+		return err
 	}
-	return &newTxID, nil
+	return validateBudget(ctx, tx, bookID, book)
 }
 
 func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, accountID, currency string) ([]LinkableTransaction, error) {
@@ -522,6 +516,11 @@ func (s *Service) RecordLoanRepayment(ctx context.Context, userID, rawLoanID str
 		if err := insertLoanRepayment(ctx, tx, bookID, rep); err != nil {
 			return struct{}{}, err
 		}
+		if txIDPtr != nil {
+			if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.Date, loan.Currency); err != nil {
+				return struct{}{}, err
+			}
+		}
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -636,6 +635,11 @@ func (s *Service) AdjustLoan(ctx context.Context, userID, rawLoanID string, in L
 			}); err != nil {
 				return struct{}{}, err
 			}
+			if txIDPtr != nil {
+				if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.EffectiveDate, loan.Currency); err != nil {
+					return struct{}{}, err
+				}
+			}
 		}
 		adj := LoanAdjustment{
 			ID:                  uuid.NewString(),
@@ -740,6 +744,11 @@ func (s *Service) CreateReceivable(ctx context.Context, userID string, in Receiv
 		}
 		if err := insertReceivable(ctx, tx, bookID, rec); err != nil {
 			return Receivable{}, err
+		}
+		if rec.TransactionID != nil {
+			if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.StartDate, ccy); err != nil {
+				return Receivable{}, err
+			}
 		}
 		return rec, nil
 	})
@@ -864,6 +873,11 @@ func (s *Service) RecordReceivableEvent(ctx context.Context, userID, rawRecID st
 			Note:           note,
 		}); err != nil {
 			return struct{}{}, err
+		}
+		if txIDPtr != nil {
+			if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.Date, rec.Currency); err != nil {
+				return struct{}{}, err
+			}
 		}
 		return struct{}{}, nil
 	})
