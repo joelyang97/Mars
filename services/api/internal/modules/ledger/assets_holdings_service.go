@@ -278,6 +278,11 @@ func (s *Service) AddInvestmentTransfer(ctx context.Context, userID, rawAccID st
 		}); err != nil {
 			return struct{}{}, err
 		}
+		if txIDPtr != nil {
+			if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.Date, acc.Currency); err != nil {
+				return struct{}{}, err
+			}
+		}
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -691,6 +696,11 @@ func (s *Service) CreatePhysicalAsset(ctx context.Context, userID string, in Phy
 		if err := insertPhysicalAsset(ctx, tx, bookID, pa, accPtr, txPtr); err != nil {
 			return PhysicalAsset{}, err
 		}
+		if txPtr != nil {
+			if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.AcquiredDate, ccy); err != nil {
+				return PhysicalAsset{}, err
+			}
+		}
 		return pa, nil
 	})
 }
@@ -785,6 +795,11 @@ func (s *Service) DisposePhysicalAsset(ctx context.Context, userID, rawAssetID s
 		d := in.Date
 		if err := updatePhysicalDisposal(ctx, tx, bookID, assetID, in.Kind, &d, in.ProceedsMinor, in.FeeMinor, accPtr, txPtr); err != nil {
 			return struct{}{}, err
+		}
+		if txPtr != nil {
+			if err := validateAssetLinkPostWrite(ctx, tx, bookID, book, in.Date, pa.Currency); err != nil {
+				return struct{}{}, err
+			}
 		}
 		return struct{}{}, nil
 	})
