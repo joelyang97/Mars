@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 # 本地数据库回归测试：自动从 .env.local 读取 POSTGRES_URL 注入 MARS_TEST_POSTGRES_URL，
-# 绝不打印或泄露连接串。可用 -Packages 覆盖要跑的包路径。
+# 绝不打印或泄露连接串。可用 -Packages 覆盖包路径，用 -Run 过滤单个用例（便于 TDD 快速回归）。
 param(
     [string[]]$Packages = @(
         './services/api/internal/modules/auth',
@@ -9,7 +9,8 @@ param(
         './services/api/internal/modules/rss',
         './services/api/internal/modules/worldclock',
         './services/api/internal/modules/ledger'
-    )
+    ),
+    [string]$Run = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,5 +39,11 @@ foreach ($p in $Packages) {
     }
 }
 
-go test -count=1 @pkgList
+$goArgs = @('test', '-count=1')
+if ($Run) {
+    $goArgs += @('-run', $Run)
+}
+$goArgs += $pkgList
+
+& go @goArgs
 exit $LASTEXITCODE

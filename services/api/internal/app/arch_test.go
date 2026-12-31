@@ -1,10 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -383,5 +386,76 @@ func TestModuleFunctionsParamCount(t *testing.T) {
 		if !seenLegacy[key] {
 			t.Errorf("legacyAllowlist 中的 %q 已收敛或移除，请从白名单删除以保持只减不增", key)
 		}
+	}
+}
+
+// TestGoFmtClean 守卫 services/ 下所有 Go 源码均已通过 gofmt 格式化，
+// 在本地运行 go test ./... 时即可拦截格式偏差，无需等到 CI 失败。
+func TestGoFmtClean(t *testing.T) {
+	servicesRoot := filepath.Join("..", "..", "..")
+
+	err := filepath.WalkDir(servicesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读取 %s 失败: %v", path, err)
+		}
+		normalized := bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
+		formatted, err := format.Source(normalized)
+		if err != nil {
+			t.Fatalf("格式化检查 %s 失败: %v", path, err)
+		}
+		if !bytes.Equal(normalized, formatted) {
+			t.Errorf("%s 未经过 gofmt 格式化，请运行 gofmt -w %s", path, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 services 目录失败: %v", err)
+	}
+}
+
+// TestPowerShellScriptsUTF8BOMAndLF 守卫 scripts/*.ps1 均使用 UTF-8 BOM + LF 编码，
+// 确保 Windows PowerShell 5.1 与 pwsh 7 均可正确读取中文且不产生 CRLF 噪音。
+func TestPowerShellScriptsUTF8BOMAndLF(t *testing.T) {
+	scriptsDir := filepath.Join("..", "..", "..", "..", "scripts")
+	entries, err := os.ReadDir(scriptsDir)
+	if err != nil {
+		t.Fatalf("读取 scripts 目录失败: %v", err)
+	}
+
+	ps1Count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".ps1") {
+			continue
+		}
+		ps1Count++
+		path := filepath.Join(scriptsDir, entry.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("读取 %s 失败: %v", path, err)
+		}
+		if len(data) < 3 || data[0] != 0xEF || data[1] != 0xBB || data[2] != 0xBF {
+			t.Errorf("scripts/%s 缺少 UTF-8 BOM（Windows PowerShell 5.1 读取中文必需）", entry.Name())
+		}
+		if bytes.ContainsRune(data, '\r') {
+			t.Errorf("scripts/%s 包含 CR/CRLF 换行，请统一改为 LF", entry.Name())
+		}
+	}
+	if ps1Count == 0 {
+		t.Fatalf("未在 %s 找到任何 .ps1 脚本", scriptsDir)
 	}
 }

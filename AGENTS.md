@@ -19,11 +19,11 @@ Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`c
 
 | 场景 | 命令 | 说明 |
 | --- | --- | --- |
-| **单用例快速测试（TDD）** | `go test ./services/api/internal/modules/<mod> -run TestXxx` / `node --test apps/web/tests/<file>.test.mjs` | 红-绿循环优先跑最小受影响范围，避免反复跑全量慢测试 |
-| 后端编译/单测/检查 | `go build ./... && go test ./... && go vet ./...` | 改 Go 后必跑 |
+| **单用例快速测试（TDD）** | `go test ./services/api/internal/modules/<mod> -run TestXxx` / `.\scripts\test-db.ps1 -Packages ./services/api/internal/modules/<mod> -Run TestXxx` / `node --test apps/web/tests/<file>.test.mjs` | 红-绿循环优先跑最小受影响范围，避免反复跑全量慢测试 |
+| 后端编译/单测/检查 | `go build ./... && go test ./... && go vet ./...` | 改 Go 后必跑（含 `arch_test.go` 架构与 `gofmt`/`.ps1` 守卫） |
 | 启动后端 / 迁移 | `go run ./services/api/cmd/api migrate` / `serve` | 监听 `:8080` |
 | 本地联动启动前后端 | `pnpm dev`（或 `scripts/dev.ps1`） | 同时启动 Go API（`:8080`）与 Nuxt Web（`:3000`），支持 `-ApiPort` / `-WebPort` / `-Migrate` / `-DisableRssPoll` |
-| 数据库回归测试 | `pnpm test:go:db`（或 `scripts/test-db.ps1`） | 自动从 `.env.local` 注入 `MARS_TEST_POSTGRES_URL`，建随机 `mars_test_*` schema 并清理 |
+| 数据库回归测试 | `pnpm test:go:db`（或 `scripts/test-db.ps1`） | 自动从 `.env.local` 注入 `MARS_TEST_POSTGRES_URL`，支持 `-Packages` / `-Run`，建随机 `mars_test_*` schema 并清理 |
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
 | Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理边界、账单解析与对账、金额和资产 CSV、SSR Cookie 续期以及资产概览独立渲染 |
 | Web 类型检查 | `pnpm --filter @mars/web typecheck` | CI 与前端构建均执行 Nuxt / Vue 严格类型检查 |
@@ -76,21 +76,17 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 - **统一错误体**：`{"error":{"code":"...","message":"..."},"requestId":"..."}`——`requestId` 恒在（缺失为空串），**`code` 是稳定契约，前端只依赖 `code`**。
 - **状态码语义**：`400` 参数错误、`401` 未认证/凭据错、`403` 跨站/无权、`409` 业务冲突、`413` 超 64 KiB（`validation_failed`）、`415` 非 JSON（`validation_failed`）、`429` 限流、`500` 内部错误、`204` 无 body。
 
-## 5. 编码与安全不变量
+## 5. 编码规范、安全红线与自动化守卫
 
-### 安全不变量（细则与设计理由见 ADR 0001 / 0002）
+详细的 Go / TypeScript / Vue 编码与安全复核清单见 [CODING_STANDARDS.md](CODING_STANDARDS.md)（设计理由见 [ADR 0001](docs/adr/0001-modular-monolith.md) / [ADR 0002](docs/adr/0002-proxy-and-session-boundaries.md)）。核心安全不变量：
 
-- **会话与 Cookie**：数据库仅存 token 的 SHA-256（`sessions.token_hash`）；Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/`，生产强制 `Secure` 与 `__Host-` 前缀并由 `config.Load()` 启动校验；仅在剩余时间不足滑动窗口的一半、且过期时间实际延长时续发 `Set-Cookie`。绝对过期时间是续期上限。
-- **代理与跨站**：Go `TRUSTED_PROXIES` 与 Nuxt `NUXT_TRUSTED_PROXIES` 分别只采信各自直接对端；`httpx.SameOriginOnly` 按协议、主机、有效端口比较完整来源。改动代理或同源逻辑须核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
-- **密码与改密**：Argon2id 参数随 PHC 字符串存储，改参数必须保留 `VerifyPassword` 的 rehash 路径；账号不存在须执行 `authn.VerifyDummy` 且返回统一失败文案；改密默认同事务吊销全部会话（`--keep-sessions` 除外），与登录签发/rehash 通过用户行锁协调。
-- **登录限流**：判定顺序固定为**账号维度在前、IP 维度在后**，账号采用 `ratelimit.Reserve` 预约与幂等退还；保持 `Allow(key) (bool, time.Duration)` 签名以便多实例替换。
-- **出站抓取（SSRF 防护）**：所有模块出站 HTTP 抓取一律复用 `internal/httpx/outbound.go`（`httpx.NewSafeHTTPClient` + `httpx.ReadBodyLimited`），禁止在模块内手写 `http.Client`/`Transport` 或 CIDR 黑名单（由 `internal/app/arch_test.go` 守卫）；连接前校验解析出的 IP，重定向逐跳复验，最多 3 跳，服务层通过依赖注入持有客户端以便单测。
+- **会话 / 密码 / 限流**：数据库仅存 token SHA-256，Cookie 为 `HttpOnly` + `SameSite=Lax` + `Path=/`（生产强制 `Secure` + `__Host-`），仅在剩余不足半窗且延长期限时续发；密码校验保留 Argon2id rehash 与未知账号 `authn.VerifyDummy`，改密与登录通过用户行锁协调；登录限流先账号（`ratelimit.Reserve` 预约退还）后 IP。
+- **代理与同源**：Go `TRUSTED_PROXIES` 与 Nuxt `NUXT_TRUSTED_PROXIES` 仅采信直接对端；`httpx.SameOriginOnly` 比较完整来源。改动须核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
+- **出站抓取（SSRF 防护）**：一律复用 `httpx.NewSafeHTTPClient` + `httpx.ReadBodyLimited`（连前验 IP、重定向逐跳复验最多 3 跳、服务层依赖注入），禁止在模块内自建 `http.Client`/`Transport`。
 
-### 代码风格与自动化守卫
+以下机械性规则由自动化测试直接守卫：
 
-详细的 Go / TypeScript / Vue 编码与审查规范见 [CODING_STANDARDS.md](CODING_STANDARDS.md)。以下机械性规则由自动化测试直接守卫：
-
-- **后端（`services/api/internal/app/arch_test.go` & CI）**：`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler 仅走 `httpx.WriteJSON` / `httpx.WriteError` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6。
+- **后端（`services/api/internal/app/arch_test.go` & CI）**：`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler 仅走 `httpx.WriteJSON` / `httpx.WriteError` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6、`scripts/*.ps1` UTF-8 BOM + LF。
 - **前端（`apps/web/tests/arch-guard.test.mjs` & CI）**：`typescript.strict`、禁止单测读取 `.vue` 源码或使用 `eval`。
 
 ## 6. 按需阅读索引
@@ -99,11 +95,12 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 | --- | --- |
 | 代码审查与编码风格细节 | [CODING_STANDARDS.md](CODING_STANDARDS.md) |
 | 了解功能现状、接口和本地初始化 | [README.md](README.md) |
+| 定位账本/预算/资产/对账模块文件 | [docs/ledger-module-map.md](docs/ledger-module-map.md) |
 | 改动记账导入或对账 | [账单解析](apps/web/app/utils/ledger-statement.ts)、[账本路由](services/api/internal/modules/ledger/routes.go)及同模块测试 |
 | 改动资产页面、估值、趋势、汇率或关联流水 | [资产页面与接口](README.md#个人资产)、[资产前端请求](apps/web/app/composables/useLedgerAssets.ts)、[资产概览服务](services/api/internal/modules/ledger/assets_overview_service.go)、[资产迁移](services/api/migrations/0013_ledger_assets.sql) |
 | 改动模块边界、平台包、单实例假设、出站抓取 | [docs/adr/0001-modular-monolith.md](docs/adr/0001-modular-monolith.md) |
 | 改动代理头、64 KiB/300s 边界、SSR Cookie、改密锁行、限流或并发上限 | [docs/adr/0002-proxy-and-session-boundaries.md](docs/adr/0002-proxy-and-session-boundaries.md) |
-| 分支操作、提交格式、版本递增、写 CHANGELOG | [docs/git工作流说明.md](docs/git工作流说明.md) |
+| 分支操作、提交格式、自动交付、PR 审查、版本与 CHANGELOG | [docs/git工作流说明.md](docs/git工作流说明.md) |
 | 改动镜像发布、生产部署、HTTPS 代理或回滚 | [docs/container-publishing.md](docs/container-publishing.md) |
 
 **资产概览**。`/ledger/assets` 用 `useAuthorizedFetch` 的请求链在 SSR 加载概览，趋势在客户端独立加载。报表默认日期由概览响应提供，用户选日与趋势粒度各有自己的更新条件。改动时验证粒度切换只取趋势，日期变化同步两个报表，站内返回概览时各取一次。Go 端使用同一 `REPEATABLE READ` 只读事务批量加载资产数据和多日期余额。改动历史余额、估值或资产关联流水时，运行 Ledger 的 PostgreSQL 回归。
@@ -157,17 +154,4 @@ Single-context (`GLOSSARY.md` at repo root + `docs/adr/`). See `docs/agents/doma
 
 **提交格式**：`type: 中文简述`（`feat` / `fix` / `chore` / `docs` / `refactor` / `perf` / `merge`）。合并分支一律用 `merge:`（或 GitHub PR 默认 Merge commit 标题），**不得用 `feat:` 标记纯合并**；一次提交只做一件事，迁移与使用它的代码放在同一提交中。
 
-### 自动交付到 dev
-
-用户明确授权本次或本仓库默认自动交付后，实现功能、修复和重构时按以下流程执行。咨询和只读审查按各自的任务范围处理。发布和热修复遵循 [Git 工作流](docs/git工作流说明.md)。
-
-1. **开发**。根据需求和验收条件确定范围，检查当前工作区，从最新 `dev` 创建 `feature/<name>` 分支。新增功能按第 4 节执行，修复和重构按涉及范围执行。保留已有的无关改动。
-2. **验证**。按本节完成定义运行适用检查，核对最终 diff 和 `git status`。检查失败时修复并重跑。必需的本地检查因环境或依赖受阻时，报告具体检查和原因，停在验证阶段。
-3. **提交与提 PR**。验证通过后，按本节的提交格式提交本任务改动，推送功能分支，创建目标为 `dev` 的 PR。PR 说明写明验收条件、用户可见变化、涉及的 API 或数据库变更及实际验证结果。
-4. **启用自动合并**。确认 GitHub 已允许自动合并和 merge commit，且 `dev` 的 Ruleset（通过 `GET /rules/branches/dev` 核对，勿仅看旧版 classic protection 接口）要求通过 PR 合并并通过必需的 CI 检查（`Go checks`、`Web checks`）。为 PR 启用自动合并，使用 merge commit。GitHub 在必需检查全部满足后自动合并到 `dev` 并自动删除远端分支。设置缺失或权限不足时，保留 PR 并报告具体阻塞。
-5. **报告状态**。提供 PR 链接、验证结果和当前状态。等待 CI 时标为待合并，确认 GitHub 显示已合并后再报告合并完成（并同步本地 `dev`、删除本地功能分支）。
-
-### PR 审查与复查
-
-- **审查 PR**。收到审查请求时，以目标分支和待审提交为基准，对照原始需求及本文件检查。仅审查的任务保持只读。每条发现给出严重程度、文件行号、触发条件和影响，并记录审查的提交 SHA。
-- **修复后复查**。PR 更新后，针对最新提交检查原问题是否解决、修复是否引入回归，以及该提交对应的必需 CI 检查是否通过。
+自动交付到 `dev` 的完整步骤及 PR 审查/复查细则见 [docs/git工作流说明.md](docs/git工作流说明.md)。

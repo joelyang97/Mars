@@ -2,7 +2,7 @@
 
 本文件沉淀需人工判断的代码风格、结构与测试规范，供 `code-review` 审查与重构参考。机械性红线已由自动化守卫强制执行：
 
-- 后端守卫：`services/api/internal/app/arch_test.go`（安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler `httpx` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6）与 CI `gofmt` 检查；
+- 后端守卫：`services/api/internal/app/arch_test.go`（`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler `httpx` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6、`scripts/*.ps1` UTF-8 BOM + LF）与 CI `gofmt` 检查；
 - 前端守卫：`apps/web/tests/arch-guard.test.mjs`（禁止单测读 `.vue` 源码或使用 `eval`）与 `pnpm --filter @mars/web typecheck`（`typescript.strict`）。
 
 ## 1. Go 后端规范
@@ -35,4 +35,4 @@
 - 代理头与 `SameOriginOnly` 严格按直接可信对端校验，改动须同步核对 `middleware_test.go` 与 `api-proxy.test.mjs`；
 - 密码校验须保留 Argon2id rehash 路径与未知账号 `authn.VerifyDummy`，改密与登录通过用户行锁协调；
 - 登录限流保持「账号维度在前、IP 维度在后」与预约退还语义；
-- PowerShell 脚本保持 5.1 与 pwsh 7 兼容，使用 **UTF-8 BOM + LF**。
+- PowerShell 脚本保持 5.1 与 pwsh 7 兼容（UTF-8 BOM + LF 已由 `arch_test.go` 自动守卫）。

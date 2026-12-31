@@ -145,6 +145,21 @@ curl localhost:8080/healthz # {"status":"ok","version":"v0.1.0"}
 - **发布时**在 `release/*` 分支上把 `[Unreleased]` 改名为 `## [X.Y.Z] - YYYY-MM-DD` 并提交；随后在包含该条目的 `main` 发布合并提交上打 tag。
 - 分类来源是提交类型：`feat → Added`、`fix → Fixed`、`refactor → Changed`、`perf → Changed`；`chore` / `test` / `docs` / `build` 一般不进 CHANGELOG。
 
+## 自动交付到 dev（AI 代理操作规程）
+
+当用户明确授权本次或本仓库默认自动交付后，实现功能、修复和重构按以下流程执行（咨询与只读审查按各自任务范围处理；发布和热修复遵循上文「版本发布」「紧急修复」）：
+
+1. **开发**：根据需求和验收条件确定范围，检查当前工作区，从最新 `dev` 创建 `feature/<name>` 分支；保留已有的无关改动。
+2. **验证**：按 `AGENTS.md` 完成定义运行适用检查，核对最终 diff 和 `git status`。检查失败时修复并重跑；必需的本地检查因环境或依赖受阻时，报告具体检查和原因并停在验证阶段。
+3. **提交与提 PR**：验证通过后按上文提交规范提交，推送功能分支，创建目标为 `dev` 的 PR。PR 说明写明验收条件、用户可见变化、涉及的 API 或数据库变更及实际验证结果。
+4. **启用自动合并**：确认 GitHub 已允许自动合并和 merge commit，且 `dev` 的 Ruleset（通过 `GET /rules/branches/dev` 核对，勿仅看旧版 classic protection 接口）要求通过 PR 合并并通过必需的 CI 检查（`Go checks`、`Web checks`）。为 PR 启用自动合并（merge commit），由 GitHub 在必需检查全部满足后自动合并并删除远端分支；设置缺失或权限不足时保留 PR 并报告具体阻塞。
+5. **报告状态**：提供 PR 链接、验证结果和当前状态。等待 CI 时标为待合并，确认 GitHub 显示已合并后再同步本地 `dev`、删除本地功能分支并报告合并完成。
+
+## PR 审查与复查
+
+- **审查 PR**：以目标分支和待审提交为基准，对照原始需求、`AGENTS.md` 及 [CODING_STANDARDS.md](../CODING_STANDARDS.md) 检查；仅审查的任务保持只读。每条发现给出严重程度、文件行号、触发条件和影响，并记录审查的提交 SHA。
+- **修复后复查**：PR 更新后，针对最新提交检查原问题是否解决、修复是否引入回归，以及该提交对应的必需 CI 检查是否通过。
+
 ## 首次落地说明
 
 本约定引入前，仓库的所有提交都在 `main` 上且没有 tag。为使流程从第一天就成立，已执行一次基线操作：
