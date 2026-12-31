@@ -340,6 +340,42 @@ test('工行信用卡 CSV 识别完整卡号与卡种，并支持按尾号、所
     guessAccountForFunding([icbcDebit, genericCredit], '信用卡尾号 5678', 'CNY', 'icbc'),
     'generic-cc',
   )
+  // 8. 真实工行网银导出格式（无「信用卡/借记卡」字样）：按「记账日期 / 钞/汇 / 子账户类别」区分卡种
+  const realShapeCreditCsv = [
+    '明细查询文件下载',
+    '',
+    '卡号: 4500****0001,卡别名:',
+    '',
+    '子账户类别: 0',
+    '',
+    '交易日期,记账日期,摘要,交易场所,交易国家或地区简称,交易金额(收入),交易金额(支出),交易币种,记账金额(收入),记账金额(支出),记账币种,余额,对方户名,对方账户',
+    '2026-12-29,2026-12-29,境外消费,EXAMPLE MERCHANT,USA,,20.00,美元,,20.00,美元,-20.00,,',
+    '2026-12-24,2026-12-24,转帐,手机银行,CHN,100.00,,美元,100.00,,美元,0.00,,',
+  ].join('\n')
+  const realShapeDebitCsv = [
+    '明细查询文件下载',
+    '',
+    '卡号: 6212****0002,卡别名:',
+    '',
+    '子账户序号: 00000,子账户类别: 活期,子账户别名:',
+    '',
+    '交易日期,摘要,交易详情,交易场所,交易国家或地区简称,钞/汇,交易金额(收入),交易金额(支出),交易币种,记账金额(收入),记账金额(支出),记账币种,余额,对方户名,对方账户',
+    '2026-12-26,消费,,示例商户,CHN,钞,-,-,-,,29.39,人民币,"8,644.59",示例支付机构,2155****0009',
+  ].join('\n')
+  const parsedRealCredit = await readLedgerStatementAuto(new File([realShapeCreditCsv], 'hisdetail-credit.csv'))
+  const parsedRealDebit = await readLedgerStatementAuto(new File([realShapeDebitCsv], 'hisdetail-debit.csv'))
+  assert.equal(parsedRealCredit.statement.fundingSummary[0].funding, '信用卡尾号 0001')
+  assert.equal(parsedRealCredit.statement.rows[0].note, '境外消费 · EXAMPLE MERCHANT')
+  assert.equal(parsedRealCredit.statement.rows[1].kind, 'transfer')
+  assert.equal(parsedRealDebit.statement.fundingSummary[0].funding, '借记卡尾号 0002')
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail, icbcCreditUsd], '信用卡尾号 0001', 'USD', 'icbc'),
+    'icbc-cc-usd',
+  )
+  assert.equal(
+    guessAccountForFunding([icbcDebit, icbcCreditNoTail], '借记卡尾号 0002', 'CNY', 'icbc'),
+    'icbc-debit',
+  )
 })
 
 test('信用卡账户关联官方银行账单视为全量对账，并自动排除聚合渠道重复项', async () => {
@@ -374,11 +410,11 @@ test('信用卡账户关联官方银行账单视为全量对账，并自动排�
   assert.ok(aliStream?.autoExcludedReason)
 })
 
-test('信用卡期末待还仅在账单余额为负时自动回填，避免将 0 或正余额误填为待还', () => {
+test('信用卡期末待还仅在账单余额非正时自动回填，避免将正余额误填为待还', () => {
   const creditAcc = { kind: 'credit', currency: 'CNY' }
   const debitAcc = { kind: 'bank', currency: 'CNY' }
   assert.equal(formatClosingBalanceInput(undefined, creditAcc), '')
-  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 0, funding: '信用卡尾号 5678' }, creditAcc), '')
+  assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 0, funding: '信用卡尾号 5678' }, creditAcc), '0.00')
   assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 50000, funding: '信用卡尾号 5678' }, creditAcc), '')
   assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: -12345, funding: '信用卡尾号 5678' }, creditAcc), '123.45')
   assert.equal(formatClosingBalanceInput({ date: '2026-12-10', amountMinor: 50000, funding: '银行卡尾号 6218' }, debitAcc), '500.00')

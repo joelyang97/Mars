@@ -218,7 +218,7 @@ function bankLine(cell: (...labels: string[]) => string, row: number, date: stri
   const currency = currencyCell ? postedCurrency(currencyCell) : source === 'bocom' ? 'CNY' : undefined
   const entry: StatementLine = {
     row, date, time, reference: '', currency: currency || 'CNY', amountMinor: 0, funding,
-    note: safeText([cell('摘要', '交易摘要', '交易方式'), cell('对方户名', '交易对手')].filter(Boolean).join(' · ')),
+    note: safeText([cell('摘要', '交易摘要', '交易方式'), cell('对方户名', '交易对手', '交易场所')].filter(Boolean).join(' · ')),
   }
   if (!currency) return { ...entry, issue: '无法识别实际记账币种' }
   const income = cell('记账金额(收入)', '收入金额', '收入')
@@ -235,7 +235,8 @@ function bankLine(cell: (...labels: string[]) => string, row: number, date: stri
   entry.direction = received ? 'in' : 'out'
   entry.kind = received ? 'income' : 'expense'
   if (received && /退款|退货|退汇|冲正/.test(entry.note)) entry.kind = 'refund'
-  if (/还款|转账存入|提现|ATM取款|现金支取|零钱充值|余额充值|本人账户|互转/.test(entry.note)) {
+  if (/还款|转账存入|转帐存入|提现|ATM取款|现金支取|零钱充值|余额充值|本人账户|互转/.test(entry.note) ||
+    (received && /^(?:转账|转帐)(?:\s*·|$)/.test(entry.note))) {
     entry.kind = 'transfer'
   }
   return entry
@@ -416,11 +417,13 @@ async function parseLedgerStatement(name: string, source: ImportSource, password
     table = csv ?? decodeStatementCSV(buffer)
     if (source === 'icbc') {
       const headerIdx = findHeaderRowIndex(table, 'icbc')
+      const headerNames = headerIdx !== -1 ? (table[headerIdx] || []).map(clean) : []
       const preambleText = table.slice(0, headerIdx === -1 ? 8 : Math.min(8, headerIdx)).flat().join(' ')
       const last4 = preambleText.match(/(?:\*{3,}|尾号[\s:：]*)\s*(\d{4})\b/)?.[1]
         ?? preambleText.match(/\b\d{12,15}(\d{4})\b/)?.[1]
-      const isCredit = /信用卡|贷记卡|牡丹卡/.test(preambleText)
-      const isDebit = !isCredit && /借记卡|储蓄卡/.test(preambleText)
+      const explicitCredit = /信用卡|贷记卡|牡丹卡/.test(preambleText)
+      const isDebit = !explicitCredit && (/借记卡|储蓄卡|子账户类别[\s:：]*(?:活期|定期)/.test(preambleText) || headerNames.includes('钞/汇'))
+      const isCredit = explicitCredit || (!isDebit && headerNames.includes('交易日期') && headerNames.includes('记账日期'))
       if (isCredit) scope = last4 ? '信用卡尾号 ' + last4 : '该信用卡'
       else if (isDebit) scope = last4 ? '借记卡尾号 ' + last4 : '该借记卡'
       else if (last4) scope = '银行卡尾号 ' + last4
@@ -481,7 +484,7 @@ export function formatClosingBalanceInput(
 ): string {
   if (!closing || !account) return ''
   if (account.kind === 'credit') {
-    return closing.amountMinor < 0 ? ledgerMinorInput(-closing.amountMinor, account.currency) : ''
+    return closing.amountMinor <= 0 ? ledgerMinorInput(-closing.amountMinor, account.currency) : ''
   }
   return ledgerMinorInput(closing.amountMinor, account.currency)
 }
