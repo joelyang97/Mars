@@ -403,7 +403,7 @@ func loanAdjustmentsQuery(bookID string) assetRows[LoanAdjustment] {
 	}
 }
 
-func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID, kind, accountID, currency string) ([]LinkableTransaction, error) {
+func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID string, filter LinkableTransactionFilter) ([]LinkableTransaction, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT t.id::text, t.kind, to_char(t.day, 'YYYY-MM-DD'),
 			t.account_id::text, a.name, COALESCE(t.category_id::text, ''), COALESCE(c.name, ''),
@@ -417,13 +417,14 @@ func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID, kind, acco
 		  AND ($2 = '' OR t.kind = $2)
 		  AND (NULLIF($3, '')::uuid IS NULL OR t.account_id = NULLIF($3, '')::uuid)
 		  AND ($4 = '' OR t.currency = $4)
+		  AND (NULLIF($5, '')::date IS NULL OR t.day = NULLIF($5, '')::date)
 		  AND l.transaction_id IS NULL
 		  AND NOT EXISTS (
 			  SELECT 1 FROM ledger_transactions ref
 			  WHERE ref.book_id = t.book_id AND ref.original_expense_id = t.id
 		  )
 		ORDER BY t.day DESC, t.created_at DESC
-		LIMIT 100`, bookID, kind, accountID, currency)
+		LIMIT 100`, bookID, filter.Kind, filter.AccountID, filter.Currency, filter.Date)
 	if err != nil {
 		return nil, err
 	}
@@ -929,31 +930,17 @@ func insertPhysicalValuation(ctx context.Context, tx pgx.Tx, bookID string, v Ph
 
 func periodCashflowSummary(ctx context.Context, tx pgx.Tx, bookID, startDate, endDate string, includeLoanInterest bool) (incomeMinor, expenseMinor int64, err error) {
 	// Sum CNY income and net expense (expense minus refund) in (startDate, endDate]
-	// excluding transactions linked to non-expense business transfers (receivable/investment/physical purchase/disposal)
-	// and replacing linked loan repayments with only their interest_minor!
-	err = tx.QueryRow(ctx, `
-		WITH linked_tx AS (
-			SELECT transaction_id, business_type, business_id
-			FROM ledger_tx_business_links WHERE book_id = $1::uuid
-		)
-		SELECT
-			COALESCE(SUM(CASE
-				WHEN t.kind = 'income' AND l.transaction_id IS NULL THEN t.amount_minor
-				ELSE 0
-			END), 0)::bigint,
-			COALESCE(SUM(CASE
-				WHEN t.kind = 'expense' AND l.transaction_id IS NULL THEN t.amount_minor
-				WHEN t.kind = 'refund' AND l.transaction_id IS NULL THEN -t.amount_minor
-				WHEN $4::boolean AND l.business_type = 'loan_repayment' THEN COALESCE((
-					SELECT r.interest_minor FROM ledger_loan_repayments r
-					WHERE r.book_id = $1::uuid AND r.id = l.business_id
-				), 0)
-				ELSE 0
-			END), 0)::bigint
-		FROM ledger_transactions t
-		LEFT JOIN linked_tx l ON l.transaction_id = t.id
+	// using the shared cashflow attribution rules (excluding receivable/investment/physical links,
+	// and optionally counting only interest_minor for linked loan repayments).
+	var s transactionSums
+	err = tx.QueryRow(ctx, `SELECT `+cashflowSumColumns("$4::boolean")+`
+		FROM ledger_transactions t `+cashflowBusinessJoin+`
 		WHERE t.book_id = $1::uuid AND t.currency = 'CNY'
 		  AND t.day > $2::text::date AND t.day <= $3::text::date`,
-		bookID, startDate, endDate, includeLoanInterest).Scan(&incomeMinor, &expenseMinor)
-	return incomeMinor, expenseMinor, err
+		bookID, startDate, endDate, includeLoanInterest).Scan(&s.income, &s.expense, &s.refund)
+	if err != nil {
+		return 0, 0, err
+	}
+	summary := s.summary()
+	return summary.IncomeMinor, summary.NetExpenseMinor, nil
 }

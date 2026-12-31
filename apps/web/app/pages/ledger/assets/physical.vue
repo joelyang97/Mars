@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type {
   AssetCurrency,
-  LinkableTransaction,
   PhysicalAssetCategory,
   PhysicalAssetDetail,
 } from '~/utils/ledger-assets'
@@ -59,7 +58,20 @@ const form = reactive({
   purchaseTxId: '',
   note: '',
 })
-const linkableTxs = ref<LinkableTransaction[]>([])
+const {
+  transactions: linkableTxs,
+  load: loadLinkableTxs,
+} = useLinkableTransactionsLoader({
+  kind: 'expense',
+  getSelectedId: () => form.purchaseTxId,
+  clearSelection: () => { form.purchaseTxId = '' },
+})
+
+watch([() => form.acquiredDate, () => form.currency], ([date, currency]) => {
+  if (!showCreate.value) return
+  form.purchaseTxId = ''
+  void loadLinkableTxs(currency, date)
+})
 
 async function openCreate(): Promise<void> {
   form.name = ''
@@ -79,12 +91,7 @@ async function openCreate(): Promise<void> {
   form.note = ''
   createErr.value = ''
   showCreate.value = true
-  try {
-    const res = await api.linkableTransactions({ kind: 'expense' })
-    linkableTxs.value = res.transactions
-  } catch {
-    linkableTxs.value = []
-  }
+  await loadLinkableTxs(form.currency, form.acquiredDate)
 }
 
 async function submitCreate(): Promise<void> {

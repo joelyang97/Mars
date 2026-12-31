@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与硬性事实
 
-Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`calendar`、`rss`、`worldclock` 和 `ledger`。资产管理是 `ledger` 的一部分，共用当前用户的账本。
+Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`calendar`、`todo`、`rss`、`worldclock` 和 `ledger`。资产管理是 `ledger` 的一部分，共用当前用户的账本。
 
 **核对现状**时，先查路由与 handler 确认方法、权限和参数，再用 service、repo、迁移、前端调用与测试确认行为。命令和版本查清单、脚本及 CI。`README.md` 是现状索引，`docs/` 保存设计、ADR 和历史记录。设计与实现有出入时，用代码和测试描述当前行为。
 

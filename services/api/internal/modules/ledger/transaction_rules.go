@@ -318,16 +318,7 @@ func (s *Service) PreviewTransfer(ctx context.Context, userID string, in Transac
 		}
 		balance := *before
 		if old.Date <= in.Date && old.Kind == "transfer" {
-			switch target.ID {
-			case old.ToAccountID:
-				balance -= old.AmountMinor
-			case old.FromAccountID:
-				debit := old.DebitAmountMinor
-				if debit == 0 {
-					debit = old.AmountMinor
-				}
-				balance += debit
-			}
+			balance -= accountPostingDelta(old, target.ID)
 		}
 		if !budgetAmountInRange(balance) {
 			return TransferPreview{}, amountOutOfRange()

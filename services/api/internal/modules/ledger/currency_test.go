@@ -3,6 +3,8 @@ package ledger
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,9 +13,128 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joelabx/mars/services/api/internal/authn"
+	"github.com/joelabx/mars/services/api/internal/errs"
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
 	"github.com/joelabx/mars/services/api/internal/testdb"
 )
+
+func TestNormalizeCurrency(t *testing.T) {
+	t.Run("ledger currency", func(t *testing.T) {
+		for _, tc := range []struct {
+			input   string
+			want    string
+			wantErr bool
+		}{
+			{"", "CNY", false},
+			{"  ", "CNY", false},
+			{"CNY", "CNY", false},
+			{" cny ", "CNY", false},
+			{"USD", "USD", false},
+			{" usd ", "USD", false},
+			{"eur", "EUR", false},
+			{"JPY", "JPY", false},
+			{"HKD", "", true},
+			{"GBP", "", true},
+		} {
+			got, err := normalizeCurrency(tc.input)
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("normalizeCurrency(%q) = (%q, %v), want (%q, err=%v)", tc.input, got, err, tc.want, tc.wantErr)
+			}
+			if tc.wantErr && err != nil {
+				var appErr *errs.Error
+				if !errors.As(err, &appErr) || appErr.Code != "validation_failed" {
+					t.Errorf("normalizeCurrency(%q) err = %v, want validation_failed", tc.input, err)
+				}
+			}
+		}
+	})
+
+	t.Run("asset currency", func(t *testing.T) {
+		for _, tc := range []struct {
+			input   string
+			want    string
+			wantErr bool
+		}{
+			{"", "CNY", false},
+			{"  ", "CNY", false},
+			{"cny", "CNY", false},
+			{" usd ", "USD", false},
+			{"EUR", "EUR", false},
+			{"jpy", "JPY", false},
+			{" hkd ", "HKD", false},
+			{"GBP", "", true},
+		} {
+			got, err := normalizeAssetCurrency(tc.input)
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("normalizeAssetCurrency(%q) = (%q, %v), want (%q, err=%v)", tc.input, got, err, tc.want, tc.wantErr)
+			}
+		}
+	})
+
+	t.Run("fx currency", func(t *testing.T) {
+		for _, tc := range []struct {
+			input   string
+			want    string
+			wantErr bool
+		}{
+			{"", "", true},
+			{"CNY", "", true},
+			{" usd ", "USD", false},
+			{"eur", "EUR", false},
+			{"JPY", "JPY", false},
+			{" hkd ", "HKD", false},
+			{"GBP", "", true},
+		} {
+			got, err := normalizeFXCurrency(tc.input)
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Errorf("normalizeFXCurrency(%q) = (%q, %v), want (%q, err=%v)", tc.input, got, err, tc.want, tc.wantErr)
+			}
+		}
+	})
+}
+
+func TestConvertToCNYMinor(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		currency string
+		amount   int64
+		rate     string
+		want     int64
+		wantCode errs.Code
+	}{
+		{"CNY直通", cny, 12345, "", 12345, ""},
+		{"CNY负数直通", cny, -12345, "", -12345, ""},
+		{"零金额", "USD", 0, "7.2", 0, ""},
+		{"美元正向", "USD", 6000, "7.2", 43200, ""},
+		{"美元带空格汇率", "USD", 6000, " 7.2 ", 43200, ""},
+		{"欧元半分远离零正数", "EUR", 100, "7.125", 713, ""},
+		{"欧元半分远离零负数", "EUR", -100, "7.125", -713, ""},
+		{"港币精确折算", "HKD", 10000, "0.9234", 9234, ""},
+		{"日元整数单位", "JPY", 12000, "0.048", 57600, ""},
+		{"日元小于半分舍入为零", "JPY", 1, "0.004", 0, ""},
+		{"上限刚好不溢出", "USD", maxMinor, "1", maxMinor, ""},
+		{"正数超上限", "USD", maxMinor, "2", 0, "ledger_amount_out_of_range"},
+		{"负数超上限", "USD", -maxMinor, "2", 0, "ledger_amount_out_of_range"},
+		{"最小int64超上限", "USD", math.MinInt64, "1", 0, "ledger_amount_out_of_range"},
+		{"无效汇率", "USD", 100, "abc", 0, "validation_failed"},
+		{"零汇率", "USD", 100, "0", 0, "validation_failed"},
+		{"负汇率", "USD", 100, "-7.2", 0, "validation_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := convertToCNYMinor(tc.currency, tc.amount, tc.rate)
+			if tc.wantCode == "" {
+				if err != nil || got != tc.want {
+					t.Fatalf("convertToCNYMinor(%s, %d, %q) = (%d, %v), want (%d, nil)", tc.currency, tc.amount, tc.rate, got, err, tc.want)
+				}
+				return
+			}
+			var appErr *errs.Error
+			if !errors.As(err, &appErr) || appErr.Code != tc.wantCode || got != 0 {
+				t.Fatalf("convertToCNYMinor(%s, %d, %q) = (%d, %v), want code %q", tc.currency, tc.amount, tc.rate, got, err, tc.wantCode)
+			}
+		})
+	}
+}
 
 func TestRepaymentDebit(t *testing.T) {
 	for _, tc := range []struct {
@@ -22,12 +143,13 @@ func TestRepaymentDebit(t *testing.T) {
 		rate     string
 		amount   int64
 		want     int64
+		wantCode errs.Code
 	}{
-		{"美元", "USD", "007.2000", 6000, 43200},
-		{"欧元半分向上", "EUR", "7.125", 100, 713},
-		{"日元整数", "JPY", "0.048", 12000, 57600},
-		{"小于一分", "JPY", "0.004", 1, 0},
-		{"超过金额范围", "USD", "2", maxMinor, 0},
+		{"美元", "USD", "007.2000", 6000, 43200, ""},
+		{"欧元半分向上", "EUR", "7.125", 100, 713, ""},
+		{"日元整数", "JPY", "0.048", 12000, 57600, ""},
+		{"小于一分", "JPY", "0.004", 1, 0, "validation_failed"},
+		{"超过金额范围", "USD", "2", maxMinor, 0, "ledger_amount_out_of_range"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rate, err := normalizeRate(tc.rate)
@@ -35,10 +157,24 @@ func TestRepaymentDebit(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := repaymentDebit(tc.currency, tc.amount, rate)
-			if got != tc.want || (err != nil) != (tc.want == 0) {
-				t.Fatalf("实际扣款 %d，期望 %d，错误 %v", got, tc.want, err)
+			if tc.wantCode == "" {
+				if err != nil || got != tc.want {
+					t.Fatalf("实际扣款 %d，期望 %d，错误 %v", got, tc.want, err)
+				}
+				return
+			}
+			var appErr *errs.Error
+			if !errors.As(err, &appErr) || appErr.Code != tc.wantCode || got != 0 {
+				t.Fatalf("实际扣款 %d，错误 %v，期望错误码 %q", got, err, tc.wantCode)
 			}
 		})
+	}
+	for _, badRate := range []string{"", "0", "-7.2", "bad"} {
+		got, err := repaymentDebit("USD", 100, badRate)
+		var appErr *errs.Error
+		if !errors.As(err, &appErr) || appErr.Code != "validation_failed" || got != 0 {
+			t.Errorf("repaymentDebit with bad rate %q = (%d, %v), want validation_failed", badRate, got, err)
+		}
 	}
 	for _, input := range []string{"", "0.0000", "-7", "1e-2", "7.123456789", "12,3"} {
 		if _, err := normalizeRate(input); err == nil {

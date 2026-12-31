@@ -11,6 +11,7 @@ import type {
   InvestmentAssetClass,
   InvestmentOverview,
   LinkableTransaction,
+  LinkableTransactionQuery,
   Loan,
   LoanDetail,
   NetWorthChange,
@@ -22,6 +23,50 @@ import type {
   ReceivableDetail,
   ReceivableKind,
 } from '~/utils/ledger-assets'
+import { buildLinkableTransactionQuery } from '~/utils/ledger-assets'
+
+export interface LinkableTransactionsLoaderOptions {
+  kind?: 'expense' | 'income'
+  getSelectedId: () => string
+  clearSelection: () => void
+}
+
+export function useLinkableTransactionsLoader(options: LinkableTransactionsLoaderOptions) {
+  const api = useLedgerAssets()
+  const transactions = ref<LinkableTransaction[]>([])
+  let seq = 0
+
+  function clear(): void {
+    seq++
+    transactions.value = []
+    options.clearSelection()
+  }
+
+  async function load(currency: AssetCurrency, date: string): Promise<void> {
+    const currentSeq = ++seq
+    const query = buildLinkableTransactionQuery({ kind: options.kind, currency, date })
+    if (!query) {
+      transactions.value = []
+      options.clearSelection()
+      return
+    }
+    try {
+      const res = await api.linkableTransactions(query)
+      if (currentSeq !== seq) return
+      transactions.value = res.transactions
+      const selectedId = options.getSelectedId()
+      if (selectedId && !res.transactions.some(t => t.id === selectedId)) {
+        options.clearSelection()
+      }
+    } catch {
+      if (currentSeq !== seq) return
+      transactions.value = []
+      options.clearSelection()
+    }
+  }
+
+  return { transactions, load, clear }
+}
 
 export function useAssetPrivacy() {
   const hidden = useState<boolean>('mars:assets:hideAmounts', () => false)
@@ -44,7 +89,7 @@ export function useLedgerAssets() {
       fetch<NetWorthChange>(`${base}/net-worth-change`, { query: { startDate, endDate }, signal }),
     health: (date?: string, signal?: AbortSignal) =>
       fetch<FinancialHealth>(`${base}/health`, { query: date ? { date } : undefined, signal }),
-    linkableTransactions: (query?: { kind?: 'expense' | 'income'; accountId?: string; currency?: AssetCurrency }, signal?: AbortSignal) =>
+    linkableTransactions: (query?: LinkableTransactionQuery, signal?: AbortSignal) =>
       fetch<{ transactions: LinkableTransaction[] }>(`${base}/linkable-transactions`, { query, signal }),
 
     // FX
