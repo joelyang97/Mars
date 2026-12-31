@@ -7,6 +7,7 @@ import {
   formatRecurrenceSummary,
   groupEntriesByDate,
   TODO_TAG_COLORS,
+  toIntOrZero,
 } from '../app/utils/todo.ts'
 
 test('formatRecurrenceSummary formats solar and lunar rules clearly', () => {
@@ -100,4 +101,20 @@ test('groupEntriesByDate indexes entries by effectiveDate', () => {
   assert.equal(map['2026-12-31']?.length, 2)
   assert.equal(Object.keys(map).length, 1)
   assert.ok(TODO_TAG_COLORS.length >= 6)
+})
+
+test('toIntOrZero normalizes finite numbers and numeric strings and rejects invalid inputs', () => {
+  assert.equal(toIntOrZero(15), 15)
+  assert.equal(toIntOrZero(3.9), 3)
+  assert.equal(toIntOrZero(-2.7), -2)
+  assert.equal(toIntOrZero(' 42 '), 42)
+  assert.equal(toIntOrZero('7.8'), 7)
+  assert.equal(toIntOrZero(''), 0)
+  assert.equal(toIntOrZero('   '), 0)
+  assert.equal(toIntOrZero('abc'), 0)
+  assert.equal(toIntOrZero(Number.NaN), 0)
+  assert.equal(toIntOrZero(Number.POSITIVE_INFINITY), 0)
+  assert.equal(toIntOrZero(null), 0)
+  assert.equal(toIntOrZero(undefined), 0)
+  assert.equal(toIntOrZero({}), 0)
 })

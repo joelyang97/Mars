@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import type {
   AssetCurrency,
-  LinkableTransaction,
   PhysicalAssetCategory,
   PhysicalAssetDetail,
 } from '~/utils/ledger-assets'
 import {
   assetCurrencies,
-  buildLinkableTransactionQuery,
   formatAssetMoney,
   formatSignedAssetMoney,
   parseAssetMinor,
@@ -60,30 +58,14 @@ const form = reactive({
   purchaseTxId: '',
   note: '',
 })
-const linkableTxs = ref<LinkableTransaction[]>([])
-let linkSeq = 0
-
-async function loadLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
-  const seq = ++linkSeq
-  const query = buildLinkableTransactionQuery({ kind: 'expense', currency, date })
-  if (!query) {
-    linkableTxs.value = []
-    form.purchaseTxId = ''
-    return
-  }
-  try {
-    const res = await api.linkableTransactions(query)
-    if (seq !== linkSeq) return
-    linkableTxs.value = res.transactions
-    if (form.purchaseTxId && !res.transactions.some(t => t.id === form.purchaseTxId)) {
-      form.purchaseTxId = ''
-    }
-  } catch {
-    if (seq !== linkSeq) return
-    linkableTxs.value = []
-    form.purchaseTxId = ''
-  }
-}
+const {
+  transactions: linkableTxs,
+  load: loadLinkableTxs,
+} = useLinkableTransactionsLoader({
+  kind: 'expense',
+  getSelectedId: () => form.purchaseTxId,
+  clearSelection: () => { form.purchaseTxId = '' },
+})
 
 watch([() => form.acquiredDate, () => form.currency], ([date, currency]) => {
   if (!showCreate.value) return

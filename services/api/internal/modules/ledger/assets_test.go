@@ -2173,7 +2173,11 @@ func TestAssetLinkFinalStateBudgetValidationIntegration(t *testing.T) {
 			t.Fatalf("expected atomic rollback of linked receivable event, got events=%d remaining=%d",
 				len(detail.Events), detail.Receivable.RemainingMinor)
 		}
-		linkable, err := svc.ListLinkableTransactions(ctx, userID, "income", bankA.ID, "CNY", "")
+		linkable, err := svc.ListLinkableTransactions(ctx, userID, LinkableTransactionFilter{
+			Kind:      "income",
+			AccountID: bankA.ID,
+			Currency:  "CNY",
+		})
 		if err != nil {
 			t.Fatalf("list linkable transactions: %v", err)
 		}

@@ -169,26 +169,26 @@ func validateAssetLinkPostWrite(ctx context.Context, tx pgx.Tx, bookID string, b
 	return validateBudget(ctx, tx, bookID, book)
 }
 
-func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, accountID, currency, date string) ([]LinkableTransaction, error) {
-	if kind != "" && kind != "expense" && kind != "income" {
+func (s *Service) ListLinkableTransactions(ctx context.Context, userID string, filter LinkableTransactionFilter) ([]LinkableTransaction, error) {
+	if filter.Kind != "" && filter.Kind != "expense" && filter.Kind != "income" {
 		return nil, validation("方向须为 expense 或 income")
 	}
-	if accountID != "" {
+	if filter.AccountID != "" {
 		var err error
-		accountID, err = canonicalID(accountID)
+		filter.AccountID, err = canonicalID(filter.AccountID)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if currency != "" {
+	if filter.Currency != "" {
 		var err error
-		currency, err = normalizeAssetCurrency(currency)
+		filter.Currency, err = normalizeAssetCurrency(filter.Currency)
 		if err != nil {
 			return nil, err
 		}
 	}
-	date = strings.TrimSpace(date)
-	if date != "" && !validDay(date) {
+	filter.Date = strings.TrimSpace(filter.Date)
+	if filter.Date != "" && !validDay(filter.Date) {
 		return nil, validation("筛选日期格式无效")
 	}
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) ([]LinkableTransaction, error) {
@@ -199,7 +199,7 @@ func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, ac
 		if err != nil {
 			return nil, err
 		}
-		return listLinkableTransactions(ctx, tx, bookID, kind, accountID, currency, date)
+		return listLinkableTransactions(ctx, tx, bookID, filter)
 	})
 }
 

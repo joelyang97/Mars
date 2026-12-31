@@ -28,8 +28,6 @@ const (
 
 var fxCrossCheckMaxDeviation = big.NewRat(5, 100) // 5%
 
-var assetFXCurrencies = []string{"USD", "EUR", "JPY", "HKD"}
-
 type ecbEnvelope struct {
 	Cube struct {
 		Days []struct {

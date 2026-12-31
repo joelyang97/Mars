@@ -403,7 +403,7 @@ func loanAdjustmentsQuery(bookID string) assetRows[LoanAdjustment] {
 	}
 }
 
-func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID, kind, accountID, currency, date string) ([]LinkableTransaction, error) {
+func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID string, filter LinkableTransactionFilter) ([]LinkableTransaction, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT t.id::text, t.kind, to_char(t.day, 'YYYY-MM-DD'),
 			t.account_id::text, a.name, COALESCE(t.category_id::text, ''), COALESCE(c.name, ''),
@@ -424,7 +424,7 @@ func listLinkableTransactions(ctx context.Context, tx pgx.Tx, bookID, kind, acco
 			  WHERE ref.book_id = t.book_id AND ref.original_expense_id = t.id
 		  )
 		ORDER BY t.day DESC, t.created_at DESC
-		LIMIT 100`, bookID, kind, accountID, currency, date)
+		LIMIT 100`, bookID, filter.Kind, filter.AccountID, filter.Currency, filter.Date)
 	if err != nil {
 		return nil, err
 	}

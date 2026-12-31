@@ -269,6 +269,15 @@ export function groupEntriesByDate<T extends { effectiveDate: string | null }>(
   return map
 }
 
+export function toIntOrZero(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value)
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value)
+    if (Number.isFinite(n)) return Math.trunc(n)
+  }
+  return 0
+}
+
 export function shanghaiTodayISO(): string {
   const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000)
   return formatUtcDate(shifted)

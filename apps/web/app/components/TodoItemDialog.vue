@@ -9,6 +9,7 @@ import {
   LUNAR_MONTH_LABELS,
   shanghaiTodayISO,
   TODO_TAG_COLORS,
+  toIntOrZero,
 } from '~/utils/todo'
 
 const props = defineProps<{
@@ -143,15 +144,6 @@ function toggleWeekday(day: number): void {
   }
 }
 
-function toIntOrZero(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value)
-  if (typeof value === 'string' && value.trim() !== '') {
-    const n = Number(value)
-    if (Number.isFinite(n)) return Math.trunc(n)
-  }
-  return 0
-}
-
 const currentRecurrence = computed<TodoRecurrence>(() => {
   switch (recType.value) {
     case 'daily':
@@ -209,17 +201,17 @@ function schedulePreview(): void {
 
   const payload = buildRecurrencePreviewPayload({
     recurrence: currentRecurrence.value,
-    startDate: startDate.value || shanghaiTodayISO(),
+    startDate: startDate.value.trim() || props.editingItem?.startDate || shanghaiTodayISO(),
     endDate: endDate.value || null,
     editingStartDate: props.editingItem?.startDate ?? null,
     editingActiveFrom: props.editingItem?.activeFrom ?? null,
     count: 4,
   })
 
+  previewLoading.value = true
   previewTimer = setTimeout(async () => {
     previewTimer = null
     if (seq !== previewSeq) return
-    previewLoading.value = true
     try {
       const res = await api.previewRecurrence(payload)
       if (seq !== previewSeq) return
@@ -247,6 +239,7 @@ watch(
 onBeforeUnmount(() => {
   previewSeq++
   clearPreviewTimer()
+  previewLoading.value = false
 })
 
 async function createInlineTag(): Promise<void> {

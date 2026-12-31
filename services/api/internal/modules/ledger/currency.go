@@ -11,8 +11,9 @@ import (
 const cny = "CNY"
 
 var (
-	ledgerCurrencies = []string{cny, "USD", "EUR", "JPY"}
-	assetCurrencies  = []string{cny, "USD", "EUR", "JPY", "HKD"}
+	ledgerCurrencies  = []string{cny, "USD", "EUR", "JPY"}
+	assetCurrencies   = []string{cny, "USD", "EUR", "JPY", "HKD"}
+	assetFXCurrencies = []string{"USD", "EUR", "JPY", "HKD"}
 )
 
 func normalizeCurrencyFromSet(currency string, allowEmptyAsCNY bool, allowed []string, errMsg string) (string, error) {

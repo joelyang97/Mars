@@ -3,11 +3,9 @@ import type {
   AssetCurrency,
   InvestmentAccountDetail,
   InvestmentAssetClass,
-  LinkableTransaction,
 } from '~/utils/ledger-assets'
 import {
   assetCurrencies,
-  buildLinkableTransactionQuery,
   formatAssetMoney,
   formatSignedAssetMoney,
   investmentAssetClasses,
@@ -108,30 +106,14 @@ const detailErr = ref('')
 
 const valForm = reactive({ date: '', value: '', includedTransferIds: [] as string[], note: '' })
 const trForm = reactive({ direction: 'in' as 'in' | 'out', date: '', amount: '', bankAccountId: '', transactionId: '', note: '' })
-const linkableTxs = ref<LinkableTransaction[]>([])
-let linkSeq = 0
-
-async function loadLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
-  const seq = ++linkSeq
-  const query = buildLinkableTransactionQuery({ currency, date })
-  if (!query) {
-    linkableTxs.value = []
-    trForm.transactionId = ''
-    return
-  }
-  try {
-    const res = await api.linkableTransactions(query)
-    if (seq !== linkSeq) return
-    linkableTxs.value = res.transactions
-    if (trForm.transactionId && !res.transactions.some(t => t.id === trForm.transactionId)) {
-      trForm.transactionId = ''
-    }
-  } catch {
-    if (seq !== linkSeq) return
-    linkableTxs.value = []
-    trForm.transactionId = ''
-  }
-}
+const {
+  transactions: linkableTxs,
+  load: loadLinkableTxs,
+  clear: clearLinkableTxs,
+} = useLinkableTransactionsLoader({
+  getSelectedId: () => trForm.transactionId,
+  clearSelection: () => { trForm.transactionId = '' },
+})
 
 watch(() => trForm.date, (date) => {
   if (!activeDetail.value) return
@@ -257,8 +239,7 @@ async function submitTransfer(): Promise<void> {
       note: trForm.note.trim(),
     })
     trForm.amount = ''
-    trForm.transactionId = ''
-    linkableTxs.value = []
+    clearLinkableTxs()
     try {
       await loadLinkableTxs(activeDetail.value.account.currency, trForm.date)
       await refresh()
