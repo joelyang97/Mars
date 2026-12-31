@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mars /todo — 待办主视图</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --warning: #8a6a37;
+    --danger: #a8423a;
+    --danger-soft: #f9ebe9;
+    --font-brand: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Mono", "Consolas", monospace;
+    --radius-sm: 9px;
+    --radius-md: 16px;
+    --max-width: 1120px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { padding: 16px 32px 36px; }
+  .mars-shell { width: min(100%, var(--max-width)); margin: 0 auto; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  }
+  .identity { display: flex; align-items: center; gap: 14px; }
+  .mars-brand {
+    font-family: var(--font-brand); font-size: 1.52rem; font-weight: 600;
+    letter-spacing: 0.2em; text-decoration: none; color: var(--ink);
+  }
+  .topbar-rule { width: 42px; height: 1px; background: var(--line-strong); }
+  .nav-btn {
+    padding: 6px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: var(--paper-raised); font-size: 0.88rem; font-weight: 600;
+    color: var(--ink); text-decoration: none;
+  }
+
+  .hero {
+    display: flex; align-items: center; justify-content: space-between;
+    margin: 22px 0 16px;
+  }
+  .hero h1 { margin: 0; font-size: 1.75rem; font-weight: 700; letter-spacing: -0.02em; }
+  .hero-actions { display: flex; gap: 10px; }
+  .btn-primary {
+    padding: 8px 16px; border: 1px solid var(--accent); border-radius: var(--radius-sm);
+    background: var(--accent); color: #fff; font-weight: 600; font-size: 0.9rem;
+  }
+  .btn-outline {
+    padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: var(--paper-raised); color: var(--ink-soft); font-weight: 600; font-size: 0.9rem;
+  }
+
+  /* Segmented Tabs + Filter */
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 16px;
+  }
+  .tabs {
+    display: inline-flex; padding: 4px; border-radius: 11px;
+    background: var(--paper-deep); border: 1px solid var(--line);
+  }
+  .tab {
+    padding: 6px 16px; border-radius: 8px; font-size: 0.88rem; font-weight: 600; color: var(--ink-soft);
+  }
+  .tab.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29,42,48,0.06);
+  }
+  .tab .cnt {
+    margin-left: 5px; font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted);
+  }
+
+  .filter-bar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 12px 16px; margin-bottom: 18px;
+    background: var(--paper-raised); border: 1px solid var(--line); border-radius: var(--radius-md);
+  }
+  .tag-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 11px; border-radius: 999px; font-size: 0.82rem; font-weight: 500;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink-soft);
+  }
+  .pill.active {
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600;
+  }
+  .pill i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .search-input {
+    width: 240px; padding: 6px 12px; border: 1px solid var(--line);
+    border-radius: var(--radius-sm); background: var(--paper); font-size: 0.85rem;
+  }
+
+  /* Groups */
+  .sections { display: flex; flex-direction: column; gap: 16px; }
+  .section-card {
+    background: var(--paper-raised); border: 1px solid var(--line);
+    border-radius: var(--radius-md); overflow: hidden;
+  }
+  .section-card.overdue { border-color: #e3c2be; }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 18px; background: var(--paper); border-bottom: 1px solid var(--line);
+  }
+  .section-card.overdue .section-head { background: var(--danger-soft); border-bottom-color: #ebd0cd; }
+  .section-title { font-weight: 700; font-size: 0.92rem; display: flex; align-items: center; gap: 8px; }
+  .section-card.overdue .section-title { color: var(--danger); }
+  .badge-cnt {
+    font-family: var(--font-mono); font-size: 0.76rem; padding: 1px 7px;
+    border-radius: 999px; background: var(--paper-raised); border: 1px solid var(--line); color: var(--ink-soft);
+  }
+  .btn-danger-ghost {
+    padding: 4px 11px; border: 1px solid #d9a7a2; border-radius: 7px;
+    background: #fff; color: var(--danger); font-size: 0.8rem; font-weight: 600;
+  }
+
+  .todo-row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 18px; border-bottom: 1px solid var(--line);
+  }
+  .todo-row:last-child { border-bottom: 0; }
+  .chk {
+    width: 18px; height: 18px; flex: none; border-radius: 5px;
+    border: 1.5px solid var(--line-strong); background: #fff;
+  }
+  .todo-row.is-overdue .chk { border-color: var(--danger); }
+  .row-main { flex: 1; min-width: 0; }
+  .row-title-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .row-title { font-weight: 600; font-size: 0.95rem; }
+  .row-note { margin: 2px 0 0; font-size: 0.82rem; color: var(--ink-soft); }
+  .row-meta { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; }
+  .rec-chip {
+    font-size: 0.74rem; padding: 1px 7px; border-radius: 5px;
+    background: var(--accent-soft); color: var(--accent-deep); font-weight: 500;
+  }
+  .rec-chip.lunar { background: #f6efe3; color: var(--warning); }
+  .resched-chip {
+    font-size: 0.72rem; padding: 1px 6px; border-radius: 5px;
+    background: var(--paper-deep); color: var(--ink-soft);
+  }
+  .tag-chip {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 0.74rem;
+    padding: 1px 7px; border-radius: 5px; background: var(--paper); border: 1px solid var(--line); color: var(--ink-soft);
+  }
+  .tag-chip i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+  .row-right { display: flex; align-items: center; gap: 8px; flex: none; }
+  .due-pill {
+    font-family: var(--font-mono); font-size: 0.8rem; color: var(--ink-soft);
+    padding: 2px 8px; border-radius: 6px; background: var(--paper);
+  }
+  .due-pill.overdue { background: var(--danger-soft); color: var(--danger); font-weight: 600; }
+  .due-pill.today { background: var(--accent-soft); color: var(--accent-deep); font-weight: 600; }
+  .act-btn {
+    padding: 4px 9px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--paper-raised); color: var(--ink-soft); font-size: 0.78rem; font-weight: 500;
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="mars-shell">
+    <header class="topbar">
+      <div class="identity">
+        <a class="mars-brand" href="#">MARS</a>
+        <span class="topbar-rule"></span>
+      </div>
+      <a class="nav-btn" href="#">主页 ↗</a>
+    </header>
+
+    <section class="hero">
+      <h1>待办</h1>
+      <div class="hero-actions">
+        <span class="btn-outline">标签管理</span>
+        <span class="btn-primary">+ 新建待办</span>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <div class="tabs">
+        <span class="tab active">待办<span class="cnt">8</span></span>
+        <span class="tab">周期管理<span class="cnt">5</span></span>
+        <span class="tab">已完成</span>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <div class="tag-pills">
+        <span class="pill active">全部标签</span>
+        <span class="pill"><i style="background:#2f7f96"></i>财务</span>
+        <span class="pill"><i style="background:#8a6a37"></i>月底</span>
+        <span class="pill"><i style="background:#2f7657"></i>生活</span>
+        <span class="pill"><i style="background:#616b85"></i>运维</span>
+        <span class="pill"><i style="background:#a8423a"></i>健康</span>
+      </div>
+      <input class="search-input" type="text" placeholder="搜索标题或备注…">
+    </div>
+
+    <div class="sections">
+      <!-- Overdue -->
+      <section class="section-card overdue">
+        <div class="section-head">
+          <div class="section-title">已逾期 <span class="badge-cnt">1</span></div>
+          <span class="btn-danger-ghost">一键跳过全部逾期</span>
+        </div>
+        <div class="todo-row is-overdue">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line">
+              <span class="row-title">信用卡自动扣款核对</span>
+            </div>
+            <p class="row-note">确认招行与工商银行自动还款扣款成功，无异常入账</p>
+            <div class="row-meta">
+              <span class="rec-chip">↻ 公历 · 每月 28 日</span>
+              <span class="tag-chip"><i style="background:#2f7f96"></i>财务</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="due-pill overdue">2026-12-28</span>
+            <span class="act-btn">改期</span>
+            <span class="act-btn">跳过</span>
+            <span class="act-btn">编辑</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Today -->
+      <section class="section-card">
+        <div class="section-head">
+          <div class="section-title">今天 · 2026-12-31 <span class="badge-cnt">2</span></div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">月底对账与下月预算</span></div>
+            <p class="row-note">核对支付宝、微信、银行流水并在记账模块完成下月预算拨款</p>
+            <div class="row-meta">
+              <span class="rec-chip">↻ 公历 · 每月最后一天</span>
+              <span class="tag-chip"><i style="background:#2f7f96"></i>财务</span>
+              <span class="tag-chip"><i style="background:#8a6a37"></i>月底</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="due-pill today">今天</span>
+            <span class="act-btn">改期</span>
+            <span class="act-btn">跳过</span>
+            <span class="act-btn">编辑</span>
+          </div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">元旦出行行李清单</span></div>
+            <div class="row-meta">
+              <span class="tag-chip"><i style="background:#2f7657"></i>生活</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="due-pill today">今天</span>
+            <span class="act-btn">编辑</span>
+            <span class="act-btn">删除</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Upcoming -->
+      <section class="section-card">
+        <div class="section-head">
+          <div class="section-title">即将到来 · 未来 30 天 <span class="badge-cnt">3</span></div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">元旦复盘年度目标</span></div>
+            <div class="row-meta">
+              <span class="rec-chip">↻ 公历 · 每年 1 月 1 日</span>
+              <span class="tag-chip"><i style="background:#616b85"></i>复盘</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="due-pill">2027-01-01</span>
+            <span class="act-btn">改期</span>
+            <span class="act-btn">跳过</span>
+          </div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">房租转账</span></div>
+            <div class="row-meta">
+              <span class="rec-chip">↻ 公历 · 每月 5 日</span>
+              <span class="resched-chip">单期改期（原 01-05）</span>
+              <span class="tag-chip"><i style="background:#2f7f96"></i>财务</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="due-pill">2027-01-04</span>
+            <span class="act-btn">改期</span>
+            <span class="act-btn">跳过</span>
+          </div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">备年货与确认春节车票</span></div>
+            <div class="row-meta">
+              <span class="rec-chip lunar">↻ 农历 · 每年腊月初十</span>
+              <span class="tag-chip"><i style="background:#2f7657"></i>生活</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="due-pill">2027-01-17</span>
+            <span class="act-btn">改期</span>
+            <span class="act-btn">跳过</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Undated -->
+      <section class="section-card">
+        <div class="section-head">
+          <div class="section-title">无日期 <span class="badge-cnt">2</span></div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">整理 NAS 照片自动备份脚本</span></div>
+            <div class="row-meta">
+              <span class="tag-chip"><i style="background:#616b85"></i>运维</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="act-btn">编辑</span>
+            <span class="act-btn">删除</span>
+          </div>
+        </div>
+        <div class="todo-row">
+          <span class="chk"></span>
+          <div class="row-main">
+            <div class="row-title-line"><span class="row-title">核对 2027 年度体检预约项目</span></div>
+            <div class="row-meta">
+              <span class="tag-chip"><i style="background:#a8423a"></i>健康</span>
+            </div>
+          </div>
+          <div class="row-right">
+            <span class="act-btn">编辑</span>
+            <span class="act-btn">删除</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+</body>
+</html>

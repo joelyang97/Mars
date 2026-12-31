@@ -1,13 +1,19 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/joelabx/mars/services/api/internal/errs"
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
 	"github.com/joelabx/mars/services/api/internal/testdb"
 )
@@ -91,6 +97,184 @@ func TestParseECBDailyXML(t *testing.T) {
 	if parsed.Rates["USD"] != "7.2" {
 		t.Fatalf("expected USD=7.2, got %s", parsed.Rates["USD"])
 	}
+}
+
+func TestParseCFETSDailyJSON(t *testing.T) {
+	t.Run("valid payload with 100JPY conversion", func(t *testing.T) {
+		body := []byte(`{
+			"data": {"lastDate": "2026-12-28 9:15", "lastDateEn": "28/12/2026 9:15"},
+			"records": [
+				{"vrtEName": "USD/CNY", "price": "6.7017", "foreignCName": "USD"},
+				{"vrtEName": "EUR/CNY", "price": "7.1628", "foreignCName": "EUR"},
+				{"vrtEName": "100JPY/CNY", "price": "4.1350", "foreignCName": "JPY"},
+				{"vrtEName": "HKD/CNY", "price": "0.85507", "foreignCName": "HKD"},
+				{"vrtEName": "GBP/CNY", "price": "8.5586", "foreignCName": "GBP"}
+			]
+		}`)
+		parsed, err := ParseCFETSDailyJSON(body)
+		if err != nil {
+			t.Fatalf("ParseCFETSDailyJSON error: %v", err)
+		}
+		if parsed.Date != "2026-12-28" {
+			t.Fatalf("expected 2026-12-28, got %s", parsed.Date)
+		}
+		want := map[string]string{
+			"USD": "6.7017",
+			"EUR": "7.1628",
+			"JPY": "0.04135",
+			"HKD": "0.85507",
+		}
+		for ccy, exp := range want {
+			if got := parsed.Rates[ccy]; got != exp {
+				t.Fatalf("currency %s: expected %s, got %s", ccy, exp, got)
+			}
+		}
+		if _, exists := parsed.Rates["GBP"]; exists {
+			t.Fatalf("unexpected non-target currency GBP in parsed rates")
+		}
+	})
+
+	t.Run("fallback to lastDateEn", func(t *testing.T) {
+		body := []byte(`{
+			"data": {"lastDate": "", "lastDateEn": "28/12/2026 9:15"},
+			"records": [{"vrtEName": "USD/CNY", "price": "7.1234"}]
+		}`)
+		parsed, err := ParseCFETSDailyJSON(body)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if parsed.Date != "2026-12-28" || parsed.Rates["USD"] != "7.1234" {
+			t.Fatalf("unexpected parsed result: %+v", parsed)
+		}
+	})
+
+	t.Run("invalid date or empty rates", func(t *testing.T) {
+		if _, err := ParseCFETSDailyJSON([]byte(`{"data":{"lastDate":"bad"},"records":[]}`)); err == nil {
+			t.Fatalf("expected error for invalid date")
+		}
+		if _, err := ParseCFETSDailyJSON([]byte(`{"data":{"lastDate":"2026-12-28 9:15"},"records":[]}`)); err == nil {
+			t.Fatalf("expected error for empty records")
+		}
+	})
+}
+
+func TestResolveDualSourceFX(t *testing.T) {
+	baseCFETS := func(date string) *parsedECBRates {
+		return &parsedECBRates{
+			Date: date,
+			Rates: map[string]string{
+				"USD": "7.0000",
+				"EUR": "7.5000",
+				"JPY": "0.0450",
+				"HKD": "0.9000",
+			},
+		}
+	}
+	baseECB := func(date string) *parsedECBRates {
+		return &parsedECBRates{
+			Date: date,
+			Rates: map[string]string{
+				"USD": "7.0700", // 1.00% diff
+				"EUR": "7.5500", // 0.67% diff
+				"JPY": "0.0455", // 1.11% diff
+				"HKD": "0.9050", // 0.56% diff
+			},
+		}
+	}
+
+	t.Run("EU holiday: CFETS newer date wins", func(t *testing.T) {
+		batch, err := resolveDualSourceFX(baseCFETS("2026-12-28"), nil, baseECB("2026-12-24"), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if batch.Date != "2026-12-28" || batch.Items["USD"].Source != fxSourceCFETS || batch.Items["USD"].Rate != "7.0000" {
+			t.Fatalf("expected CFETS 2026-12-28, got %+v", batch)
+		}
+		if len(batch.Rejected) != 0 || len(batch.Warnings) != 0 {
+			t.Fatalf("expected no rejections/warnings, got rejected=%+v warnings=%+v", batch.Rejected, batch.Warnings)
+		}
+	})
+
+	t.Run("CN holiday: ECB newer date wins", func(t *testing.T) {
+		batch, err := resolveDualSourceFX(baseCFETS("2026-09-30"), nil, baseECB("2026-10-03"), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if batch.Date != "2026-10-03" || batch.Items["USD"].Source != fxSourceECB || batch.Items["USD"].Rate != "7.0700" {
+			t.Fatalf("expected ECB 2026-10-03, got %+v", batch)
+		}
+	})
+
+	t.Run("same date within 5% threshold uses CFETS", func(t *testing.T) {
+		batch, err := resolveDualSourceFX(baseCFETS("2026-12-28"), nil, baseECB("2026-12-28"), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if batch.Date != "2026-12-28" || len(batch.Items) != 4 || len(batch.Rejected) != 0 {
+			t.Fatalf("expected 4 accepted items and 0 rejected, got %+v", batch)
+		}
+		if batch.Items["USD"].Source != fxSourceCFETS || batch.Items["USD"].Rate != "7.0000" {
+			t.Fatalf("expected CFETS primary rate, got %+v", batch.Items["USD"])
+		}
+	})
+
+	t.Run("same date partial deviation > 5% rejects only abnormal currency (Plan A)", func(t *testing.T) {
+		cfets := baseCFETS("2026-12-28")
+		ecb := baseECB("2026-12-28")
+		cfets.Rates["JPY"] = "0.0450"
+		ecb.Rates["JPY"] = "0.0500" // 11.11% > 5%
+
+		batch, err := resolveDualSourceFX(cfets, nil, ecb, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(batch.Items) != 3 {
+			t.Fatalf("expected 3 passing currencies, got %+v", batch.Items)
+		}
+		if _, hasJPY := batch.Items["JPY"]; hasJPY {
+			t.Fatalf("expected JPY to be rejected from Items")
+		}
+		if len(batch.Rejected) != 1 || batch.Rejected[0].Currency != "JPY" {
+			t.Fatalf("expected 1 rejected JPY, got %+v", batch.Rejected)
+		}
+	})
+
+	t.Run("same date all currencies exceed 5% rejects all", func(t *testing.T) {
+		cfets := baseCFETS("2026-12-28")
+		ecb := &parsedECBRates{
+			Date: "2026-12-28",
+			Rates: map[string]string{
+				"USD": "7.5000",
+				"EUR": "8.1000",
+				"JPY": "0.0500",
+				"HKD": "0.9800",
+			},
+		}
+		batch, err := resolveDualSourceFX(cfets, nil, ecb, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(batch.Items) != 0 || len(batch.Rejected) != 4 {
+			t.Fatalf("expected 0 items and 4 rejected, got items=%d rejected=%d", len(batch.Items), len(batch.Rejected))
+		}
+	})
+
+	t.Run("single source fallback", func(t *testing.T) {
+		b1, err := resolveDualSourceFX(baseCFETS("2026-12-28"), nil, nil, errors.New("timeout"))
+		if err != nil || b1.Items["USD"].Source != fxSourceCFETS || len(b1.Warnings) == 0 {
+			t.Fatalf("expected CFETS fallback with warning, got batch=%+v err=%v", b1, err)
+		}
+		b2, err := resolveDualSourceFX(nil, errors.New("503"), baseECB("2026-12-24"), nil)
+		if err != nil || b2.Items["USD"].Source != fxSourceECB || len(b2.Warnings) == 0 {
+			t.Fatalf("expected ECB fallback with warning, got batch=%+v err=%v", b2, err)
+		}
+	})
+
+	t.Run("both sources failed", func(t *testing.T) {
+		if _, err := resolveDualSourceFX(nil, errors.New("cfets err"), nil, errors.New("ecb err")); err == nil {
+			t.Fatalf("expected error when both sources fail")
+		}
+	})
 }
 
 func TestReplayHoldingTradesMovingAverageAndSplit(t *testing.T) {
@@ -632,4 +816,1002 @@ func TestFinancialHealthDoesNotSubtractUnlinkedLoanInterestFromDailyExpenses(t *
 		}
 	}
 	t.Fatal("missing monthly surplus")
+}
+
+func TestFXRatesAndOverrideBehavior(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "fx_behavior_user", "FX Behavior", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	// Uninitialized book returns 4 missing summaries and empty history.
+	emptyList, err := svc.FXRates(ctx, userID, "")
+	if err != nil {
+		t.Fatalf("FXRates on empty book: %v", err)
+	}
+	if emptyList.Book.Initialized || emptyList.AsOfDate != "2026-12-20" || len(emptyList.History) != 0 || len(emptyList.Summaries) != 4 {
+		t.Fatalf("unexpected empty FXRates: %+v", emptyList)
+	}
+	for i, ccy := range []string{"USD", "EUR", "JPY", "HKD"} {
+		s := emptyList.Summaries[i]
+		if s.Currency != ccy || !s.Missing || s.Source != "none" {
+			t.Fatalf("unexpected empty summary[%d]: %+v", i, s)
+		}
+	}
+
+	// Future date rejected with validation_failed.
+	var apiErr *errs.Error
+	if _, err := svc.FXRates(ctx, userID, "2026-12-21"); !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation {
+		t.Fatalf("expected validation error for future FXRates date, got %v", err)
+	}
+	if _, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{Currency: "GBP", RateDate: "2026-12-10", Rate: "9.0"}); !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation {
+		t.Fatalf("expected validation error for unsupported currency, got %v", err)
+	}
+	if _, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{Currency: "USD", RateDate: "2026-12-21", Rate: "7.25"}); !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation {
+		t.Fatalf("expected validation error for future override date, got %v", err)
+	}
+
+	// Manual override persists and enforces 7-day staleness relative to asOfDate.
+	overridden, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-10",
+		Rate:     "7.25",
+	})
+	if err != nil {
+		t.Fatalf("SetFXRateOverride: %v", err)
+	}
+	if !overridden.Book.Initialized || overridden.AsOfDate != "2026-12-20" {
+		t.Fatalf("unexpected override metadata: %+v", overridden)
+	}
+	usdToday := overridden.Summaries[0]
+	if usdToday.Currency != "USD" || usdToday.EffectiveRate != "7.25" || usdToday.Source != "manual" || usdToday.StaleDays != 10 || !usdToday.Expired || usdToday.Missing {
+		t.Fatalf("unexpected USD summary on 2026-12-20: %+v", usdToday)
+	}
+
+	// Querying on 2026-12-15: 5 days stale, not expired.
+	midList, err := svc.FXRates(ctx, userID, "2026-12-15")
+	if err != nil {
+		t.Fatalf("FXRates 2026-12-15: %v", err)
+	}
+	if midList.Summaries[0].EffectiveRate != "7.25" || midList.Summaries[0].StaleDays != 5 || midList.Summaries[0].Expired {
+		t.Fatalf("unexpected USD summary on 2026-12-15: %+v", midList.Summaries[0])
+	}
+
+	// Querying before 2026-12-10: missing.
+	beforeList, err := svc.FXRates(ctx, userID, "2026-12-09")
+	if err != nil {
+		t.Fatalf("FXRates 2026-12-09: %v", err)
+	}
+	if !beforeList.Summaries[0].Missing {
+		t.Fatalf("expected missing USD rate before 2026-12-10, got %+v", beforeList.Summaries[0])
+	}
+
+	// Clearing manual override reverts to missing when no auto rate exists.
+	cleared, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-10",
+		Rate:     "",
+	})
+	if err != nil {
+		t.Fatalf("clear manual override: %v", err)
+	}
+	if !cleared.Summaries[0].Missing || cleared.Summaries[0].Source != "none" {
+		t.Fatalf("expected cleared USD override to revert to missing, got %+v", cleared.Summaries[0])
+	}
+}
+
+func TestFetchFXBodySafeClientAndLimit(t *testing.T) {
+	svc := NewService(nil)
+	if svc.fxClient == nil {
+		t.Fatal("expected NewService to initialize a reusable fxClient")
+	}
+
+	// Default production fxClient must block loopback and previously-missed reserved IPv6 addresses.
+	for _, blockedURL := range []string{
+		"http://127.0.0.1:80/test",
+		"http://[2001:db8::1]/test",
+		"http://[2002::1]/test",
+		"http://[fec0::1]/test",
+	} {
+		if _, err := fetchFXBody(t.Context(), svc.fxClient, blockedURL, "", "测试源"); err == nil {
+			t.Fatalf("expected production fxClient to block %s", blockedURL)
+		}
+	}
+
+	// Local httptest server verifies headers, status handling, and fxMaxBodyBytes limit using an injected client.
+	var gotUA, gotReferer, gotAccept string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			gotUA = r.Header.Get("User-Agent")
+			gotReferer = r.Header.Get("Referer")
+			gotAccept = r.Header.Get("Accept")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/status":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/large":
+			_, _ = w.Write(bytes.Repeat([]byte("a"), fxMaxBodyBytes+1))
+		}
+	}))
+	defer srv.Close()
+
+	body, err := fetchFXBody(t.Context(), srv.Client(), srv.URL+"/ok", "https://example.test/", "测试源")
+	if err != nil {
+		t.Fatalf("fetchFXBody /ok: %v", err)
+	}
+	if string(body) != `{"ok":true}` {
+		t.Fatalf("unexpected body: %q", string(body))
+	}
+	if gotUA != "MarsLedgerFX/1.0" || gotReferer != "https://example.test/" || gotAccept != "application/json" {
+		t.Fatalf("unexpected headers: ua=%q referer=%q accept=%q", gotUA, gotReferer, gotAccept)
+	}
+
+	if _, err := fetchFXBody(t.Context(), srv.Client(), srv.URL+"/status", "", "测试源"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("expected HTTP 503 error, got %v", err)
+	}
+
+	if _, err := fetchFXBody(t.Context(), srv.Client(), srv.URL+"/large", "", "测试源"); err == nil || !strings.Contains(err.Error(), "响应体过大") {
+		t.Fatalf("expected body too large error, got %v", err)
+	}
+}
+
+func TestRefreshFXRates(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "fx_refresh_user", "FX Refresh", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, shanghai) }
+
+	// Seed a manual override for USD on 2026-12-28; auto refresh must preserve it.
+	if _, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-28",
+		Rate:     "7.30",
+	}); err != nil {
+		t.Fatalf("seed manual override: %v", err)
+	}
+
+	t.Run("normal upsert preserves manual override", func(t *testing.T) {
+		svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+			return resolvedFXBatch{
+				Date:       "2026-12-28",
+				SourceText: "中国外汇交易中心中间价（已与欧洲央行交叉校验）",
+				Items: map[string]resolvedFXItem{
+					"USD": {Rate: "7.01", Source: fxSourceCFETS},
+					"EUR": {Rate: "7.60", Source: fxSourceCFETS},
+					"JPY": {Rate: "0.045", Source: fxSourceCFETS},
+					"HKD": {Rate: "0.90", Source: fxSourceCFETS},
+				},
+			}, nil
+		}
+		res, err := svc.RefreshFXRates(ctx, userID)
+		if err != nil {
+			t.Fatalf("RefreshFXRates: %v", err)
+		}
+		if res.UpdatedCount != 4 || res.RateDate != "2026-12-28" || len(res.Rejected) != 0 {
+			t.Fatalf("unexpected refresh result: %+v", res)
+		}
+		// USD keeps manual override 7.3 while AutoRate is updated to 7.01.
+		if res.Summaries[0].Currency != "USD" || res.Summaries[0].EffectiveRate != "7.3" || res.Summaries[0].Source != "manual" || res.Summaries[0].AutoRate != "7.01" {
+			t.Fatalf("expected USD manual override preserved with auto rate 7.01, got %+v", res.Summaries[0])
+		}
+		// EUR uses auto rate 7.60 from cfets.
+		if res.Summaries[1].Currency != "EUR" || res.Summaries[1].EffectiveRate != "7.60" || res.Summaries[1].Source != fxSourceCFETS {
+			t.Fatalf("unexpected EUR summary: %+v", res.Summaries[1])
+		}
+	})
+
+	t.Run("all currencies rejected returns ledger_fx_cross_check_failed", func(t *testing.T) {
+		svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+			return resolvedFXBatch{
+				Date: "2026-12-28",
+				Rejected: []FXRejectedRate{
+					{Currency: "USD", RateDate: "2026-12-28", PrimaryRate: "7.0", BackupRate: "7.8", DeviationPct: "11.43%", Reason: "deviation too high"},
+				},
+				Warnings: []string{"USD 同日双源偏差超过 5%"},
+			}, nil
+		}
+		var apiErr *errs.Error
+		if _, err := svc.RefreshFXRates(ctx, userID); !errors.As(err, &apiErr) || apiErr.Code != errs.Code("ledger_fx_cross_check_failed") || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 ledger_fx_cross_check_failed, got %v", err)
+		}
+	})
+
+	t.Run("fetch failure returns ledger_fx_fetch_failed", func(t *testing.T) {
+		svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+			return resolvedFXBatch{}, errors.New("双源获取汇率均失败")
+		}
+		var apiErr *errs.Error
+		if _, err := svc.RefreshFXRates(ctx, userID); !errors.As(err, &apiErr) || apiErr.Code != errs.Code("ledger_fx_fetch_failed") || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 ledger_fx_fetch_failed, got %v", err)
+		}
+	})
+}
+
+func TestRefreshAllBooksFXRates(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userA, "fx_all_a", "FX All A", "hash", "owner"); err != nil {
+		t.Fatalf("create userA: %v", err)
+	}
+	if err := auth.NewRepo(pool).CreateUser(ctx, userB, "fx_all_b", "FX All B", "hash", "editor"); err != nil {
+		t.Fatalf("create userB: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, shanghai) }
+
+	// Initialize both books (userA with a manual override, userB via an account).
+	if _, err := svc.SetFXRateOverride(ctx, userA, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-28",
+		Rate:     "7.35",
+	}); err != nil {
+		t.Fatalf("init userA book: %v", err)
+	}
+	if _, err := svc.CreateAccount(ctx, userB, AccountInput{
+		Name: "B银行卡", Preset: "bank_card", OpeningDate: "2026-12-01", OpeningAmountMinor: new(int64),
+	}); err != nil {
+		t.Fatalf("init userB book: %v", err)
+	}
+
+	fetchCalls := 0
+	svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+		fetchCalls++
+		return resolvedFXBatch{
+			Date: "2026-12-28",
+			Items: map[string]resolvedFXItem{
+				"USD": {Rate: "7.05", Source: fxSourceCFETS},
+				"EUR": {Rate: "7.65", Source: fxSourceCFETS},
+			},
+		}, nil
+	}
+
+	updated, err := svc.RefreshAllBooksFXRates(ctx)
+	if err != nil {
+		t.Fatalf("RefreshAllBooksFXRates: %v", err)
+	}
+	if updated != 2 || fetchCalls != 1 {
+		t.Fatalf("expected updated=2 fetchCalls=1, got updated=%d fetchCalls=%d", updated, fetchCalls)
+	}
+
+	ratesA, err := svc.FXRates(ctx, userA, "2026-12-28")
+	if err != nil {
+		t.Fatalf("FXRates userA: %v", err)
+	}
+	if ratesA.Summaries[0].EffectiveRate != "7.35" || ratesA.Summaries[0].Source != "manual" || ratesA.Summaries[0].AutoRate != "7.05" {
+		t.Fatalf("expected userA manual override preserved, got %+v", ratesA.Summaries[0])
+	}
+	if ratesA.Summaries[1].EffectiveRate != "7.65" || ratesA.Summaries[1].Source != fxSourceCFETS {
+		t.Fatalf("expected userA EUR auto rate 7.65, got %+v", ratesA.Summaries[1])
+	}
+
+	ratesB, err := svc.FXRates(ctx, userB, "2026-12-28")
+	if err != nil {
+		t.Fatalf("FXRates userB: %v", err)
+	}
+	if ratesB.Summaries[0].EffectiveRate != "7.05" || ratesB.Summaries[0].Source != fxSourceCFETS {
+		t.Fatalf("expected userB USD auto rate 7.05, got %+v", ratesB.Summaries[0])
+	}
+
+	// Fetch failure propagates error with 0 books updated.
+	svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+		return resolvedFXBatch{}, errors.New("network down")
+	}
+	if count, err := svc.RefreshAllBooksFXRates(ctx); err == nil || count != 0 {
+		t.Fatalf("expected error and 0 updated on fetch failure, got count=%d err=%v", count, err)
+	}
+}
+
+func TestBookAssetDataIndexAssets(t *testing.T) {
+	t.Run("groups asset child slices by foreign key and preserves flat slices", func(t *testing.T) {
+		data := bookAssetData{
+			loanRepayments: []LoanRepayment{
+				{ID: "r1", LoanID: "loan-1", Date: "2026-01-15"},
+				{ID: "r2", LoanID: "loan-2", Date: "2026-01-20"},
+				{ID: "r3", LoanID: "loan-1", Date: "2026-02-15"},
+			},
+			loanAdjustments: []LoanAdjustment{
+				{ID: "a1", LoanID: "loan-1", EffectiveDate: "2026-02-01"},
+				{ID: "a2", LoanID: "loan-2", EffectiveDate: "2026-03-01"},
+			},
+			receivableEvents: []ReceivableEvent{
+				{ID: "e1", ReceivableID: "rec-1", Kind: "collect", AmountMinor: 100},
+				{ID: "e2", ReceivableID: "rec-2", Kind: "writeoff", AmountMinor: 200},
+				{ID: "e3", ReceivableID: "rec-1", Kind: "collect", AmountMinor: 300},
+			},
+			physicalVals: []PhysicalValuation{
+				{ID: "v1", AssetID: "pa-1", ValuationDate: "2026-01-01", ValueMinor: 1000},
+				{ID: "v2", AssetID: "pa-2", ValuationDate: "2026-02-01", ValueMinor: 2000},
+				{ID: "v3", AssetID: "pa-1", ValuationDate: "2026-03-01", ValueMinor: 1500},
+			},
+			invValuations: []InvestmentValuation{
+				{ID: "iv1", AccountID: "inv-1", ValuationDate: "2026-03-01", ValueMinor: 5000},
+			},
+		}
+
+		data.indexAssets()
+
+		if len(data.loanRepayments) != 3 || len(data.loanAdjustments) != 2 || len(data.receivableEvents) != 3 || len(data.physicalVals) != 3 {
+			t.Fatalf("expected original flat slices to be preserved")
+		}
+		if got := data.loanRepaymentsByLoan["loan-1"]; len(got) != 2 || got[0].ID != "r1" || got[1].ID != "r3" {
+			t.Fatalf("unexpected loan-1 repayments: %+v", got)
+		}
+		if got := data.loanRepaymentsByLoan["loan-2"]; len(got) != 1 || got[0].ID != "r2" {
+			t.Fatalf("unexpected loan-2 repayments: %+v", got)
+		}
+		if got := data.loanAdjustmentsByLoan["loan-1"]; len(got) != 1 || got[0].ID != "a1" {
+			t.Fatalf("unexpected loan-1 adjustments: %+v", got)
+		}
+		if got := data.loanAdjustmentsByLoan["loan-2"]; len(got) != 1 || got[0].ID != "a2" {
+			t.Fatalf("unexpected loan-2 adjustments: %+v", got)
+		}
+		if got := data.receivableEventsByRec["rec-1"]; len(got) != 2 || got[0].ID != "e1" || got[1].ID != "e3" {
+			t.Fatalf("unexpected rec-1 events: %+v", got)
+		}
+		if got := data.receivableEventsByRec["rec-2"]; len(got) != 1 || got[0].ID != "e2" {
+			t.Fatalf("unexpected rec-2 events: %+v", got)
+		}
+		if got := data.physicalValsByAsset["pa-1"]; len(got) != 2 || got[0].ID != "v1" || got[1].ID != "v3" {
+			t.Fatalf("unexpected pa-1 valuations: %+v", got)
+		}
+		if got := data.physicalValsByAsset["pa-2"]; len(got) != 1 || got[0].ID != "v2" {
+			t.Fatalf("unexpected pa-2 valuations: %+v", got)
+		}
+		if got := data.investmentHistory.valuations["inv-1"]; len(got) != 1 || got[0].ID != "iv1" {
+			t.Fatalf("unexpected investment history valuations: %+v", got)
+		}
+	})
+
+	t.Run("empty data is safe", func(t *testing.T) {
+		var data bookAssetData
+		data.indexAssets()
+
+		if data.loanRepaymentsByLoan == nil || len(data.loanRepaymentsByLoan) != 0 {
+			t.Fatalf("expected non-nil empty loanRepaymentsByLoan, got %#v", data.loanRepaymentsByLoan)
+		}
+		if data.loanAdjustmentsByLoan == nil || len(data.loanAdjustmentsByLoan) != 0 {
+			t.Fatalf("expected non-nil empty loanAdjustmentsByLoan, got %#v", data.loanAdjustmentsByLoan)
+		}
+		if data.receivableEventsByRec == nil || len(data.receivableEventsByRec) != 0 {
+			t.Fatalf("expected non-nil empty receivableEventsByRec, got %#v", data.receivableEventsByRec)
+		}
+		if data.physicalValsByAsset == nil || len(data.physicalValsByAsset) != 0 {
+			t.Fatalf("expected non-nil empty physicalValsByAsset, got %#v", data.physicalValsByAsset)
+		}
+		if len(data.loanRepaymentsByLoan["missing"]) != 0 ||
+			len(data.loanAdjustmentsByLoan["missing"]) != 0 ||
+			len(data.receivableEventsByRec["missing"]) != 0 ||
+			len(data.physicalValsByAsset["missing"]) != 0 {
+			t.Fatalf("expected missing key lookups to be empty")
+		}
+	})
+}
+
+func TestLinkOrCreateBankTxNoopPaths(t *testing.T) {
+	ctx := t.Context()
+	book := Book{Today: "2026-12-20"}
+	cases := []struct {
+		name string
+		spec bankTxLinkSpec
+	}{
+		{
+			name: "empty transaction and empty account",
+			spec: bankTxLinkSpec{
+				BusinessType: "loan_repayment",
+				BusinessID:   uuid.NewString(),
+				Kind:         "expense",
+				Date:         "2026-12-20",
+				AmountMinor:  10000,
+				Currency:     "CNY",
+			},
+		},
+		{
+			name: "empty transaction and zero amount",
+			spec: bankTxLinkSpec{
+				BusinessType: "loan_repayment",
+				BusinessID:   uuid.NewString(),
+				AccountID:    uuid.NewString(),
+				Kind:         "expense",
+				Date:         "2026-12-20",
+				AmountMinor:  0,
+				Currency:     "CNY",
+			},
+		},
+		{
+			name: "empty transaction and negative amount",
+			spec: bankTxLinkSpec{
+				BusinessType: "loan_repayment",
+				BusinessID:   uuid.NewString(),
+				AccountID:    uuid.NewString(),
+				Kind:         "expense",
+				Date:         "2026-12-20",
+				AmountMinor:  -100,
+				Currency:     "CNY",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			txID, err := linkOrCreateBankTx(ctx, nil, uuid.NewString(), book, tc.spec)
+			if err != nil {
+				t.Fatalf("expected nil error, got %v", err)
+			}
+			if txID != nil {
+				t.Fatalf("expected nil txID, got %q", *txID)
+			}
+		})
+	}
+}
+
+func TestBankTxLinkSpecBoundariesIntegration(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "bank_tx_link_user", "Bank Tx Link", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	assertErrCode := func(t *testing.T, err error, want errs.Code) {
+		t.Helper()
+		var apiErr *errs.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != want {
+			t.Fatalf("expected error code %q, got %v", want, err)
+		}
+	}
+
+	opening := int64(10000000)
+	bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "银行卡A", Preset: "bank_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatalf("create bankA: %v", err)
+	}
+	bankB, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "银行卡B", Preset: "bank_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatalf("create bankB: %v", err)
+	}
+	usdBank, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "美元信用卡", Preset: "credit_card", Currency: "USD", OpeningDate: "2026-10-01", OpeningAmountMinor: new(int64),
+	})
+	if err != nil {
+		t.Fatalf("create usdBank: %v", err)
+	}
+	expCat, err := svc.CreateCategory(ctx, userID, "房贷支出", "expense")
+	if err != nil {
+		t.Fatalf("create expCat: %v", err)
+	}
+	incCat, err := svc.CreateCategory(ctx, userID, "回款收入", "income")
+	if err != nil {
+		t.Fatalf("create incCat: %v", err)
+	}
+
+	expTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000, AccountID: bankA.ID, CategoryID: expCat.ID, Note: "支出流水",
+	})
+	if err != nil {
+		t.Fatalf("create expTx: %v", err)
+	}
+	incTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "income", Date: "2026-12-10", AmountMinor: 100000, AccountID: bankA.ID, CategoryID: incCat.ID, Note: "收入流水",
+	})
+	if err != nil {
+		t.Fatalf("create incTx: %v", err)
+	}
+	usdExpTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000, AccountID: usdBank.ID, CategoryID: expCat.ID, Note: "美元支出",
+	})
+	if err != nil {
+		t.Fatalf("create usdExpTx: %v", err)
+	}
+	refundedExpTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000, AccountID: bankA.ID, CategoryID: expCat.ID, Note: "已退款支出",
+	})
+	if err != nil {
+		t.Fatalf("create refundedExpTx: %v", err)
+	}
+	if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "refund", Date: "2026-12-11", AmountMinor: 10000, AccountID: bankA.ID, OriginalExpenseID: refundedExpTx.ID,
+	}); err != nil {
+		t.Fatalf("create refund: %v", err)
+	}
+
+	loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+		Name: "测试贷款", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 5000000,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+
+	// 1. Existing-tx link conflict checks
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version + 1,
+	})
+	assertErrCode(t, err, "ledger_version_conflict")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: incTx.ID, TransactionVersion: incTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_direction_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankB.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_account_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 90000, AccountID: bankA.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_amount_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: usdBank.ID,
+		TransactionID: usdExpTx.ID, TransactionVersion: usdExpTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_currency_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: refundedExpTx.ID, TransactionVersion: refundedExpTx.Version,
+	})
+	assertErrCode(t, err, "ledger_tx_has_refunds")
+
+	// Link expTx once successfully, then verify duplicate linking fails.
+	if _, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	}); err != nil {
+		t.Fatalf("first link repayment: %v", err)
+	}
+	_, err = svc.AdjustLoan(ctx, userID, loan.ID, LoanAdjustmentInput{
+		EffectiveDate: "2026-12-10", Kind: "prepayment", PrepaymentMinor: 100000,
+		AccountID: bankA.ID, TransactionID: expTx.ID,
+	})
+	assertErrCode(t, err, "ledger_tx_already_linked")
+
+	// 2. Create-and-link path: currency mismatch rejected
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-12", PrincipalMinor: 50000, AccountID: usdBank.ID,
+	})
+	assertErrCode(t, err, errs.CodeValidation)
+
+	// 3. Create-and-link path: physical asset disposal without CategoryID auto-creates income tx with default category
+	pa, err := svc.CreatePhysicalAsset(ctx, userID, PhysicalAssetInput{
+		Name: "旧相机", Category: "electronics", Currency: "CNY", AcquisitionMode: "opening",
+		AcquiredDate: "2026-11-01", OwnershipRatioBps: 10000, ValuationMode: "manual",
+		InitialValueMinor: 500000,
+	})
+	if err != nil {
+		t.Fatalf("create physical asset: %v", err)
+	}
+	disposed, err := svc.DisposePhysicalAsset(ctx, userID, pa.ID, PhysicalDisposalInput{
+		Kind: "sold", Date: "2026-12-15", ProceedsMinor: 320000, FeeMinor: 20000, AccountID: bankA.ID,
+	})
+	if err != nil {
+		t.Fatalf("dispose physical asset: %v", err)
+	}
+	if disposed.Asset.DisposalKind != "sold" || disposed.Asset.DisposalProceedsMinor != 320000 {
+		t.Fatalf("unexpected disposed asset: %+v", disposed.Asset)
+	}
+}
+
+func TestComputeNetWorthChange(t *testing.T) {
+	book := Book{Initialized: true, Today: "2026-12-31"}
+	disposalDate := "2026-12-15"
+
+	itemByKey := func(items []NetWorthChangeItem) map[string]NetWorthChangeItem {
+		out := make(map[string]NetWorthChangeItem, len(items))
+		for _, item := range items {
+			out[item.Key] = item
+		}
+		return out
+	}
+
+	cases := []struct {
+		name           string
+		startDate      string
+		endDate        string
+		data           bookAssetData
+		cashflow       periodCashflow
+		wantComplete   bool
+		wantStartNW    int64
+		wantEndNW      int64
+		wantNetChange  *int64
+		wantGrowthPct  *float64
+		wantItems      map[string]int64
+		wantNoKeys     []string
+		wantMinMissing int
+	}{
+		{
+			name:      "complete attribution with cashflow, scope, physical depreciation, and disposal",
+			startDate: "2026-11-30",
+			endDate:   "2026-12-31",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					"2026-11-30": {
+						{
+							Account:      Account{ID: "bank-a", Name: "主卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01", OpeningAmountMinor: 1000000},
+							BalanceMinor: 1000000,
+						},
+					},
+					"2026-12-31": {
+						{
+							Account:      Account{ID: "bank-a", Name: "主卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01", OpeningAmountMinor: 1000000},
+							BalanceMinor: 1380000,
+						},
+						{
+							Account:      Account{ID: "bank-b", Name: "新开卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-12-10", OpeningAmountMinor: 500000},
+							BalanceMinor: 500000,
+						},
+					},
+				},
+				physicalAssets: []PhysicalAsset{
+					{
+						ID:                 "car-1",
+						Name:               "家用车",
+						Category:           "vehicle",
+						Currency:           "CNY",
+						AcquisitionMode:    "purchase",
+						AcquiredDate:       "2026-01-01",
+						OwnershipRatioBps:  10000,
+						ValuationMode:      "depreciation",
+						InitialValueMinor:  12000000,
+						ResidualValueMinor: 3000000,
+						DepreciationMonths: 60,
+					},
+					{
+						ID:                    "phone-1",
+						Name:                  "旧手机",
+						Category:              "electronics",
+						Currency:              "CNY",
+						AcquisitionMode:       "purchase",
+						AcquiredDate:          "2026-01-01",
+						OwnershipRatioBps:     10000,
+						ValuationMode:         "manual",
+						InitialValueMinor:     100000,
+						DisposalDate:          &disposalDate,
+						DisposalKind:          "sold",
+						DisposalProceedsMinor: 90000,
+						DisposalFeeMinor:      10000,
+					},
+				},
+			},
+			cashflow:      periodCashflow{IncomeMinor: 500000, ExpenseMinor: 200000},
+			wantComplete:  true,
+			wantStartNW:   11600000,
+			wantEndNW:     12230000,
+			wantNetChange: func() *int64 { v := int64(630000); return &v }(),
+			wantGrowthPct: func() *float64 { v := 5.43; return &v }(),
+			wantItems: map[string]int64{
+				"cashflow":     300000,
+				"investment":   0,
+				"fx":           0,
+				"depreciation": -150000,
+				"valuation":    -20000,
+				"scope":        500000,
+			},
+			wantNoKeys: []string{"unreconciled", "receivable_loss"},
+		},
+		{
+			name:      "investment gain and fx impact exclude period capital transfer",
+			startDate: "2026-11-30",
+			endDate:   "2026-12-31",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				fxRates: []FXRate{
+					{Currency: "USD", RateDate: "2026-11-30", AutoRate: "7.00", AutoSource: "cfets"},
+					{Currency: "USD", RateDate: "2026-12-31", AutoRate: "7.20", AutoSource: "cfets"},
+				},
+				invAccounts: []InvestmentAccount{
+					{ID: "inv-usd", Name: "美股账户", Mode: "simple", Currency: "USD", OpeningDate: "2026-01-01"},
+				},
+				invValuations: []InvestmentValuation{
+					{ID: "v1", AccountID: "inv-usd", ValuationDate: "2026-11-30", ValueMinor: 100000},
+					{ID: "v2", AccountID: "inv-usd", ValuationDate: "2026-12-31", ValueMinor: 170000},
+				},
+				invTransfers: []InvestmentTransfer{
+					{ID: "t1", InvestmentAccountID: "inv-usd", Date: "2026-12-10", Direction: "in", AmountMinor: 50000},
+				},
+			},
+			cashflow:      periodCashflow{},
+			wantComplete:  true,
+			wantStartNW:   700000,
+			wantEndNW:     1224000,
+			wantNetChange: func() *int64 { v := int64(524000); return &v }(),
+			wantGrowthPct: func() *float64 { v := 74.86; return &v }(),
+			wantItems: map[string]int64{
+				"cashflow":     0,
+				"investment":   140000,
+				"fx":           34000,
+				"depreciation": 0,
+				"valuation":    0,
+				"unreconciled": 350000,
+			},
+		},
+		{
+			name:      "missing FX rate marks Complete=false and clears net change",
+			startDate: "2026-11-30",
+			endDate:   "2026-12-31",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					"2026-11-30": {
+						{
+							Account:      Account{ID: "usd-1", Name: "美元卡", Kind: "bank", Currency: "USD", OpeningDate: "2026-01-01"},
+							BalanceMinor: 10000,
+						},
+					},
+					"2026-12-31": {
+						{
+							Account:      Account{ID: "usd-1", Name: "美元卡", Kind: "bank", Currency: "USD", OpeningDate: "2026-01-01"},
+							BalanceMinor: 12000,
+						},
+					},
+				},
+			},
+			cashflow:       periodCashflow{},
+			wantComplete:   false,
+			wantStartNW:    0,
+			wantEndNW:      0,
+			wantNetChange:  nil,
+			wantGrowthPct:  nil,
+			wantMinMissing: 2,
+			wantNoKeys:     []string{"unreconciled"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.data
+			data.indexAssets()
+
+			got := computeNetWorthChange(book, tc.startDate, tc.endDate, data, tc.cashflow)
+			if got.Complete != tc.wantComplete {
+				t.Fatalf("Complete = %v, want %v (reasons=%v)", got.Complete, tc.wantComplete, got.MissingReasons)
+			}
+			if got.StartNetWorthMinor != tc.wantStartNW || got.EndNetWorthMinor != tc.wantEndNW {
+				t.Fatalf("net worth = (%d -> %d), want (%d -> %d)", got.StartNetWorthMinor, got.EndNetWorthMinor, tc.wantStartNW, tc.wantEndNW)
+			}
+			if tc.wantNetChange == nil {
+				if got.NetChangeMinor != nil {
+					t.Fatalf("NetChangeMinor = %d, want nil", *got.NetChangeMinor)
+				}
+			} else if got.NetChangeMinor == nil || *got.NetChangeMinor != *tc.wantNetChange {
+				t.Fatalf("NetChangeMinor = %v, want %d", got.NetChangeMinor, *tc.wantNetChange)
+			}
+			if tc.wantGrowthPct == nil {
+				if got.GrowthRatePct != nil {
+					t.Fatalf("GrowthRatePct = %v, want nil", *got.GrowthRatePct)
+				}
+			} else if got.GrowthRatePct == nil || math.Abs(*got.GrowthRatePct-*tc.wantGrowthPct) > 0.001 {
+				t.Fatalf("GrowthRatePct = %v, want %.2f", got.GrowthRatePct, *tc.wantGrowthPct)
+			}
+			if len(got.MissingReasons) < tc.wantMinMissing {
+				t.Fatalf("MissingReasons len = %d, want >= %d (%v)", len(got.MissingReasons), tc.wantMinMissing, got.MissingReasons)
+			}
+
+			items := itemByKey(got.Items)
+			for key, wantAmt := range tc.wantItems {
+				item, ok := items[key]
+				if !ok {
+					t.Fatalf("missing attribution item %q in %+v", key, got.Items)
+				}
+				if item.AmountMinor != wantAmt {
+					t.Fatalf("item %q AmountMinor = %d, want %d", key, item.AmountMinor, wantAmt)
+				}
+			}
+			for _, key := range tc.wantNoKeys {
+				if item, ok := items[key]; ok {
+					t.Fatalf("unexpected attribution item %q: %+v", key, item)
+				}
+			}
+		})
+	}
+}
+
+func TestComputeFinancialHealth(t *testing.T) {
+	book := Book{Initialized: true, Today: "2026-12-15"}
+	asOf := "2026-12-15"
+	window := buildFinancialHealthWindow(asOf)
+	if window.StartPrev != "2026-08-31" || window.Start != "2026-09-01" || window.End != "2026-11-30" {
+		t.Fatalf("unexpected financial health window: %+v", window)
+	}
+
+	metricByKey := func(metrics []HealthMetric) map[string]HealthMetric {
+		out := make(map[string]HealthMetric, len(metrics))
+		for _, m := range metrics {
+			out[m.Key] = m
+		}
+		return out
+	}
+
+	type metricExpect struct {
+		status       string
+		value        *float64
+		displayValue string
+	}
+	f64 := func(v float64) *float64 { return &v }
+
+	cases := []struct {
+		name             string
+		data             bookAssetData
+		cashflow3m       periodCashflow
+		wantShortTermDue int64
+		wantPrepayment   int64
+		wantMetrics      map[string]metricExpect
+	}{
+		{
+			name: "usable cash deducts short-term debt and excludes credit deductible",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 100000},
+						{Account: Account{ID: "cc-pos", Name: "信用卡溢缴款", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 50000},
+						{Account: Account{ID: "cc-debt", Name: "信用卡账单", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: -120000},
+					},
+				},
+			},
+			cashflow3m:       periodCashflow{IncomeMinor: 900000, ExpenseMinor: 600000},
+			wantShortTermDue: 120000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":     {status: "warning", value: f64(0.0), displayValue: "0 个月"},
+				"monthly_surplus": {status: "healthy", value: f64(1000.0)},
+				"dti_ratio":       {status: "healthy", value: f64(0.0)},
+				"savings_rate":    {status: "healthy", value: f64(33.3)},
+			},
+		},
+		{
+			name: "zero expense base makes cash_runway unavailable",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 500000},
+					},
+				},
+			},
+			cashflow3m: periodCashflow{IncomeMinor: 0, ExpenseMinor: 0},
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":     {status: "unavailable", displayValue: "暂无支出基数"},
+				"monthly_surplus": {status: "watch", value: f64(0.0)},
+				"dti_ratio":       {status: "unavailable"},
+				"savings_rate":    {status: "unavailable"},
+			},
+		},
+		{
+			name: "regular loan payment separated from prepayment",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 1800000},
+					},
+				},
+				loans: []Loan{
+					{ID: "loan-1", Name: "房贷", Currency: "CNY", Mode: "manual", StartDate: "2026-01-01", InitialPrincipalMinor: 10000000},
+				},
+				loanRepayments: []LoanRepayment{
+					{ID: "r1", LoanID: "loan-1", Date: "2026-10-05", IsPrepayment: false, PrincipalMinor: 200000, InterestMinor: 100000, TotalMinor: 300000},
+					{ID: "r2", LoanID: "loan-1", Date: "2026-11-05", IsPrepayment: true, PrincipalMinor: 900000, InterestMinor: 0, TotalMinor: 900000},
+				},
+			},
+			cashflow3m:     periodCashflow{IncomeMinor: 1500000, ExpenseMinor: 600000},
+			wantPrepayment: 900000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":     {status: "healthy", value: f64(6.0)},
+				"monthly_surplus": {status: "warning", value: f64(-1000.0)},
+				"dti_ratio":       {status: "healthy", value: f64(20.0)},
+				"savings_rate":    {status: "healthy", value: f64(53.3)},
+			},
+		},
+		{
+			name: "watch tier thresholds across runway, dti, debt_to_asset, and savings_rate",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 1400000},
+						{Account: Account{ID: "cc", Name: "信用卡", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: -100000},
+					},
+				},
+				loans: []Loan{
+					{ID: "loan-1", Name: "车贷", Currency: "CNY", Mode: "manual", StartDate: "2026-01-01", InitialPrincipalMinor: 900000},
+				},
+				loanRepayments: []LoanRepayment{
+					{ID: "r1", LoanID: "loan-1", Date: "2026-10-10", IsPrepayment: false, PrincipalMinor: 300000, InterestMinor: 60000, TotalMinor: 360000},
+				},
+			},
+			cashflow3m:       periodCashflow{IncomeMinor: 900000, ExpenseMinor: 640000},
+			wantShortTermDue: 100000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":   {status: "watch", value: f64(3.9)},
+				"dti_ratio":     {status: "watch", value: f64(40.0)},
+				"debt_to_asset": {status: "watch", value: f64(50.0)},
+				"savings_rate":  {status: "watch", value: f64(22.2)},
+			},
+		},
+		{
+			name: "warning tier thresholds across runway, dti, debt_to_asset, and savings_rate",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 500000},
+						{Account: Account{ID: "cc", Name: "信用卡", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: -100000},
+					},
+				},
+				loans: []Loan{
+					{ID: "loan-1", Name: "消费贷", Currency: "CNY", Mode: "manual", StartDate: "2026-01-01", InitialPrincipalMinor: 1000000},
+				},
+				loanRepayments: []LoanRepayment{
+					{ID: "r1", LoanID: "loan-1", Date: "2026-10-10", IsPrepayment: false, PrincipalMinor: 500000, InterestMinor: 100000, TotalMinor: 600000},
+				},
+			},
+			cashflow3m:       periodCashflow{IncomeMinor: 1000000, ExpenseMinor: 850000},
+			wantShortTermDue: 100000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":   {status: "warning", value: f64(0.8)},
+				"dti_ratio":     {status: "warning", value: f64(60.0)},
+				"debt_to_asset": {status: "warning", value: f64(120.0)},
+				"savings_rate":  {status: "warning", value: f64(5.0)},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.data
+			data.indexAssets()
+
+			got := computeFinancialHealth(book, asOf, window, data, tc.cashflow3m)
+			if len(got.Metrics) != 9 {
+				t.Fatalf("expected 9 metrics, got %d", len(got.Metrics))
+			}
+			if got.ShortTermDueMinor != tc.wantShortTermDue {
+				t.Fatalf("ShortTermDueMinor = %d, want %d", got.ShortTermDueMinor, tc.wantShortTermDue)
+			}
+			if got.PrepaymentMinor != tc.wantPrepayment {
+				t.Fatalf("PrepaymentMinor = %d, want %d", got.PrepaymentMinor, tc.wantPrepayment)
+			}
+			metrics := metricByKey(got.Metrics)
+			for key, want := range tc.wantMetrics {
+				m, ok := metrics[key]
+				if !ok {
+					t.Fatalf("missing metric %q", key)
+				}
+				if m.Status != want.status {
+					t.Fatalf("metric %q status = %q, want %q (metric=%+v)", key, m.Status, want.status, m)
+				}
+				if want.displayValue != "" && m.DisplayValue != want.displayValue {
+					t.Fatalf("metric %q DisplayValue = %q, want %q", key, m.DisplayValue, want.displayValue)
+				}
+				if want.value != nil {
+					if m.NumericValue == nil || math.Abs(*m.NumericValue-*want.value) > 0.01 {
+						t.Fatalf("metric %q NumericValue = %v, want %.2f", key, m.NumericValue, *want.value)
+					}
+				} else if want.status == "unavailable" && m.NumericValue != nil {
+					t.Fatalf("metric %q NumericValue = %.2f, want nil for unavailable", key, *m.NumericValue)
+				}
+			}
+		})
+	}
 }

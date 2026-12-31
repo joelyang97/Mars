@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/joelabx/mars/services/api/internal/httpx"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -261,16 +262,17 @@ func TestFetchRejectsInternalAddresses(t *testing.T) {
 
 // 被拒绝必须在建连之前发生：127.0.0.1 上没有任何服务，
 // 如果校验缺失，得到的是「连接被拒」——两者对外归一成同一个常错，
-// 所以这里直接断言内部的 errBlockedAddr 才是真正的证据。
+// 所以这里直接断言 httpx.ErrBlockedAddr 才是真正的证据。
 func TestGuardedDialContextRejectsLoopback(t *testing.T) {
-	f := NewFetcher(2 * time.Second) // 零值 allowLoopback = 生产口径
-	conn, err := f.guardedDialContext(context.Background(), "tcp", "127.0.0.1:1")
+	f := NewFetcher(2 * time.Second) // 生产口径
+	tr := f.client.Transport.(*http.Transport)
+	conn, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:1")
 	if conn != nil {
 		_ = conn.Close()
 		t.Fatal("不应建立连接")
 	}
-	if !errors.Is(err, errBlockedAddr) {
-		t.Fatalf("期望 errBlockedAddr，实际 %v", err)
+	if !errors.Is(err, httpx.ErrBlockedAddr) {
+		t.Fatalf("期望 httpx.ErrBlockedAddr，实际 %v", err)
 	}
 }
 
@@ -282,44 +284,42 @@ func TestCheckIPAllowed(t *testing.T) {
 		"203.0.113.10", "2001:db8::1", "::ffff:100.100.100.200",
 	}
 	for _, raw := range blocked {
-		if err := checkIPAllowed(net.ParseIP(raw), false); !errors.Is(err, errBlockedAddr) {
+		if err := httpx.CheckPublicIP(net.ParseIP(raw)); !errors.Is(err, httpx.ErrBlockedAddr) {
 			t.Fatalf("%s 应被拒绝，实际 err=%v", raw, err)
 		}
 	}
 	for _, raw := range []string{"1.1.1.1", "8.8.8.8", "2001:4860:4860::8888"} {
-		if err := checkIPAllowed(net.ParseIP(raw), false); err != nil {
+		if err := httpx.CheckPublicIP(net.ParseIP(raw)); err != nil {
 			t.Fatalf("%s 应放行，实际 err=%v", raw, err)
 		}
 	}
-	if err := checkIPAllowed(nil, false); !errors.Is(err, errBlockedAddr) {
+	if err := httpx.CheckPublicIP(nil); !errors.Is(err, httpx.ErrBlockedAddr) {
 		t.Fatal("nil 地址应被拒绝")
 	}
-	// allowLoopback 只放行回环，私有网段与链路本地仍然挡。
-	if err := checkIPAllowed(net.ParseIP("127.0.0.1"), true); err != nil {
+	// 测试态回环放行只放行回环，私有网段与链路本地仍然挡。
+	if err := checkIPAllowLoopback(net.ParseIP("127.0.0.1")); err != nil {
 		t.Fatalf("allowLoopback 下回环应放行，实际 err=%v", err)
 	}
-	if err := checkIPAllowed(net.ParseIP("169.254.169.254"), true); !errors.Is(err, errBlockedAddr) {
+	if err := checkIPAllowLoopback(net.ParseIP("169.254.169.254")); !errors.Is(err, httpx.ErrBlockedAddr) {
 		t.Fatal("allowLoopback 不得放行链路本地地址")
 	}
-	if err := checkIPAllowed(net.ParseIP("10.1.2.3"), true); !errors.Is(err, errBlockedAddr) {
+	if err := checkIPAllowLoopback(net.ParseIP("10.1.2.3")); !errors.Is(err, httpx.ErrBlockedAddr) {
 		t.Fatal("allowLoopback 不得放行私有网段")
 	}
 }
 
 // 跳转目标同样要过校验，否则「公网 302 到内网」就能绕过建源时的检查。
-// 这里直接测 CheckRedirect 依赖的 checkHostAllowed：字面量 IP 在建连前就被挡。
+// 这里直接测 CheckRedirect 依赖的 httpx.CheckPublicHost：字面量 IP 在建连前就被挡。
 func TestRedirectTargetValidation(t *testing.T) {
-	f := NewFetcher(2 * time.Second) // 零值 allowLoopback = 生产口径
-
 	for _, host := range []string{"127.0.0.1", "::1", "169.254.169.254", "10.0.0.1", "0.0.0.0", "2002::1", "::ffff:0:192.0.2.1"} {
-		if err := f.checkHostAllowed(host); !errors.Is(err, errBlockedAddr) {
+		if err := httpx.CheckPublicHost(host); !errors.Is(err, httpx.ErrBlockedAddr) {
 			t.Fatalf("跳转目标 %s 应被拒，实际 %v", host, err)
 		}
 	}
-	if err := f.checkHostAllowed("example.com"); err != nil {
+	if err := httpx.CheckPublicHost("example.com"); err != nil {
 		t.Fatalf("域名应交给拨号闸在解析后校验，实际 %v", err)
 	}
-	if err := f.checkHostAllowed(""); !errors.Is(err, errBlockedAddr) {
+	if err := httpx.CheckPublicHost(""); !errors.Is(err, httpx.ErrBlockedAddr) {
 		t.Fatal("空主机名应被拒")
 	}
 }
@@ -347,7 +347,7 @@ func TestFetcherRefusesTooManyRedirects(t *testing.T) {
 
 	_, err := NewFetcherForTest(2*time.Second, true).Fetch(context.Background(), srv.URL)
 	if !errors.Is(err, ErrFetchConnect) {
-		t.Fatalf("超过 %d 次跳转应被拒，实际 %v", maxRedirects, err)
+		t.Fatalf("超过 %d 次跳转应被拒，实际 %v", testMaxRedirects, err)
 	}
 }
 
@@ -368,6 +368,106 @@ func TestFetcherAllowsExactlyThreeRedirects(t *testing.T) {
 	if _, err := NewFetcherForTest(2*time.Second, true).Fetch(t.Context(), srv.URL); err != nil {
 		t.Fatalf("三次跳转应成功: %v", err)
 	}
+}
+
+func TestFetchPublicContractProtection(t *testing.T) {
+	t.Run("非 http/https 或缺主机名返回 ErrFetchConnect", func(t *testing.T) {
+		for _, raw := range []string{"ftp://example.com/feed.xml", "file:///etc/passwd", "http:///feed.xml", "://bad-url"} {
+			if _, err := NewFetcher(2*time.Second).Fetch(context.Background(), raw); !errors.Is(err, ErrFetchConnect) {
+				t.Fatalf("URL %q 期望 ErrFetchConnect，实际 %v", raw, err)
+			}
+		}
+	})
+
+	t.Run("跳转到带 userinfo 或非 http 协议被拒", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			target func(baseURL string) string
+		}{
+			{"带 userinfo", func(baseURL string) string { return strings.Replace(baseURL, "http://", "http://u:p@", 1) + "/feed" }},
+			{"非 http 协议", func(_ string) string { return "ftp://example.com/feed.xml" }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var srv *httptest.Server
+				srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, tc.target(srv.URL), http.StatusFound)
+				}))
+				defer srv.Close()
+
+				if _, err := NewFetcherForTest(2*time.Second, true).Fetch(context.Background(), srv.URL); !errors.Is(err, ErrFetchConnect) {
+					t.Fatalf("期望 ErrFetchConnect，实际 %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("调用方主动取消 ctx 透传 context.Canceled", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			close(started)
+			<-release
+			_, _ = w.Write([]byte(rssSample))
+		}))
+		defer func() { close(release); srv.Close() }()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-started
+			cancel()
+		}()
+
+		_, err := NewFetcherForTest(2*time.Second, true).Fetch(ctx, srv.URL)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("期望 context.Canceled，实际 %v", err)
+		}
+	})
+
+	t.Run("EnableLoopbackForTest 放行回环但仍拦截私有网段跳转", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/redirect-private" {
+				http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+				return
+			}
+			if gotUA := r.Header.Get("User-Agent"); gotUA != "MarsRSS/1.0" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(rssSample))
+		}))
+		defer srv.Close()
+
+		f := NewFetcher(2 * time.Second)
+		EnableLoopbackForTest(f)
+
+		feed, err := f.Fetch(context.Background(), srv.URL)
+		if err != nil {
+			t.Fatalf("启用回环放行后应成功抓取: %v", err)
+		}
+		if len(feed.Items) != 2 {
+			t.Fatalf("期望 2 条，实际 %d", len(feed.Items))
+		}
+		if _, err := f.Fetch(context.Background(), srv.URL+"/redirect-private"); !errors.Is(err, ErrFetchConnect) {
+			t.Fatalf("启用回环放行后仍应拦截链路本地跳转，实际 %v", err)
+		}
+	})
+
+	t.Run("恰好等于 maxBodyBytes 边界允许通过", func(t *testing.T) {
+		prefix := `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>t</title><!--`
+		suffix := `--></channel></rss>`
+		padLen := maxBodyBytes - len(prefix) - len(suffix)
+		exactBody := prefix + strings.Repeat("x", padLen) + suffix
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(exactBody))
+		}))
+		defer srv.Close()
+
+		if _, err := NewFetcherForTest(5*time.Second, true).Fetch(context.Background(), srv.URL); err != nil {
+			t.Fatalf("恰好 %d 字节应成功，实际 %v", maxBodyBytes, err)
+		}
+	})
 }
 
 func TestParseFeedBoundsItemsAndFields(t *testing.T) {

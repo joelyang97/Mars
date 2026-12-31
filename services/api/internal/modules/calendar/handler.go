@@ -9,21 +9,13 @@ import (
 	"github.com/joelabx/mars/services/api/internal/httpx"
 )
 
-type eventResponse struct {
-	ID    string `json:"id"`
-	Date  string `json:"date"`
-	Title string `json:"title"`
-	Note  string `json:"note"`
-}
-
 type dayResponse struct {
-	Date       string          `json:"date"`
-	InMonth    bool            `json:"inMonth"`
-	IsToday    bool            `json:"isToday"`
-	LunarLabel string          `json:"lunarLabel"`
-	JieQi      string          `json:"jieQi"`
-	Holiday    string          `json:"holiday"`
-	Events     []eventResponse `json:"events"`
+	Date       string `json:"date"`
+	InMonth    bool   `json:"inMonth"`
+	IsToday    bool   `json:"isToday"`
+	LunarLabel string `json:"lunarLabel"`
+	JieQi      string `json:"jieQi"`
+	Holiday    string `json:"holiday"`
 }
 
 type monthResponse struct {
@@ -34,10 +26,6 @@ type monthResponse struct {
 	Days           []dayResponse `json:"days"`
 }
 
-type createEventResponse struct {
-	Event eventResponse `json:"event"`
-}
-
 type Handler struct {
 	svc *Service
 }
@@ -45,8 +33,7 @@ type Handler struct {
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
 func (h *Handler) Month(w http.ResponseWriter, r *http.Request) {
-	user, ok := authn.PrincipalFrom(r.Context())
-	if !ok {
+	if _, ok := authn.PrincipalFrom(r.Context()); !ok {
 		httpx.WriteError(w, r, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "未登录"))
 		return
 	}
@@ -60,44 +47,12 @@ func (h *Handler) Month(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	view, err := h.svc.Month(r.Context(), user.UserID, year, month)
+	view, err := h.svc.Month(year, month)
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, toMonthResponse(view))
-}
-
-func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
-	user, ok := authn.PrincipalFrom(r.Context())
-	if !ok {
-		httpx.WriteError(w, r, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "未登录"))
-		return
-	}
-	var in EventInput
-	if err := httpx.DecodeJSON(w, r, &in); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	e, err := h.svc.CreateEvent(r.Context(), user.UserID, in)
-	if err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusCreated, createEventResponse{Event: toEventResponse(e)})
-}
-
-func (h *Handler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
-	user, ok := authn.PrincipalFrom(r.Context())
-	if !ok {
-		httpx.WriteError(w, r, errs.New(errs.CodeUnauthorized, http.StatusUnauthorized, "未登录"))
-		return
-	}
-	if err := h.svc.DeleteEvent(r.Context(), user.UserID, r.PathValue("id")); err != nil {
-		httpx.WriteError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func queryInt(r *http.Request, key string) (int, error) {
@@ -115,10 +70,6 @@ func queryInt(r *http.Request, key string) (int, error) {
 func toMonthResponse(v MonthView) monthResponse {
 	days := make([]dayResponse, 0, len(v.Days))
 	for _, d := range v.Days {
-		events := make([]eventResponse, 0, len(d.Events))
-		for _, e := range d.Events {
-			events = append(events, toEventResponse(e))
-		}
 		days = append(days, dayResponse{
 			Date:       d.Date,
 			InMonth:    d.InMonth,
@@ -126,7 +77,6 @@ func toMonthResponse(v MonthView) monthResponse {
 			LunarLabel: d.LunarLabel,
 			JieQi:      d.JieQi,
 			Holiday:    d.Holiday,
-			Events:     events,
 		})
 	}
 	return monthResponse{
@@ -136,8 +86,4 @@ func toMonthResponse(v MonthView) monthResponse {
 		HasHolidayData: v.HasHolidayData,
 		Days:           days,
 	}
-}
-
-func toEventResponse(e Event) eventResponse {
-	return eventResponse{ID: e.ID, Date: e.Date, Title: e.Title, Note: e.Note}
 }

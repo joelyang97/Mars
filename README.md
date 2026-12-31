@@ -7,7 +7,8 @@
 | 页面 | 功能 |
 | --- | --- |
 | `/login` | 使用通过 CLI 创建的账号登录 |
-| `/` | 月历、农历与节气、个人日程、世界时钟和最新订阅条目。`/world-clock` 跳转到首页的时钟区块 |
+| `/` | 月历、农历与节气、待办快捷区块、世界时钟和最新订阅条目。`/world-clock` 跳转到首页的时钟区块 |
+| `/todo` | 管理单次待办（含无日期）与公历/农历周期任务、自定义标签筛选、单期完成/跳过/改期、一键跳过逾期与完成历史 |
 | `/rss`、`/rss/feeds` | 阅读订阅条目。`owner` 可添加、删除和刷新订阅源 |
 | `/ledger` | 录入与补记收支、转账、信用账户还款和关联退款 |
 | `/ledger/accounts` | 管理账户与收支分类。信用账户支持信用卡、花呗、白条和个人欠账。可补录个人欠账，也可同时记录借款到账 |
@@ -95,9 +96,11 @@ GitHub Actions 在正式 tag 上构建并验收 Go API 与 Nuxt Web 镜像，发
 | auth | POST | `/api/auth/login` | 公开 | `{email,password}` → 200 `{user}` + `Set-Cookie`；失败 401，限流 429 |
 | auth | POST | `/api/auth/logout` | 会话 Cookie，由登出处理器校验 | 成功返回 204 并删除会话、清除 Cookie。会话缺失或失效返回 401 并清除 Cookie |
 | auth | GET | `/api/auth/me` | requireUser | 200 `{user}` / 401 |
-| calendar | GET | `/api/calendar/month` | requireUser | 当前用户某月的日历事件 |
-| calendar | POST | `/api/calendar/events` | requireUser | 新建日历事件 |
-| calendar | DELETE | `/api/calendar/events/{id}` | requireUser | 删除日历事件 |
+| calendar | GET | `/api/calendar/month` | requireUser | 纯无状态万年历视图（42 格公历、农历、节气与节假日） |
+| todo | GET / POST / PATCH / DELETE | `/api/todo/tags`、`/api/todo/tags/{id}` | requireUser | 管理当前用户的自定义待办标签（上限 50 个，大小写不敏感去重） |
+| todo | GET | `/api/todo/board`、`/api/todo/occurrences`、`/api/todo/recurring`、`/api/todo/history` | requireUser | 查询待办分组视图、日期区间实例、周期规则列表与历史完成/跳过记录 |
+| todo | POST / PATCH / DELETE | `/api/todo/items`、`/api/todo/items/{id}` | requireUser | 新建、编辑、启停或彻底删除单次待办与公历/农历周期任务 |
+| todo | POST | `/api/todo/items/{id}/complete`、`/uncomplete`、`/occurrences/{scheduledDate}/{complete,uncomplete,skip,reschedule}`、`/api/todo/overdue/skip-all` | requireUser | 单次完成/取消、周期实例按期完成/取消/跳过/改期及一键跳过全部逾期 |
 | rss | GET | `/api/rss/feeds` | requireUser | 列出订阅源 |
 | rss | POST | `/api/rss/feeds` | requireOwner | 新建订阅源；数量上限 200，超限 409 |
 | rss | DELETE | `/api/rss/feeds/{id}` | requireOwner | 删除订阅源 |

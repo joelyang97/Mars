@@ -32,6 +32,16 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
       const zones = ['Asia/Shanghai', 'Asia/Tokyo', 'Europe/London', 'America/New_York', 'Europe/Paris']
         .map((timezone, index) => ({ id: String(index), timezone }))
       response.end(JSON.stringify({ zones }))
+    } else if (incoming.url === '/api/todo/tags') {
+      response.end(JSON.stringify({ tags: [] }))
+    } else if (incoming.url.startsWith('/api/todo/board')) {
+      response.end(JSON.stringify({ today: '2026-12-31', overdue: [], todayItems: [], upcoming: [], undated: [] }))
+    } else if (incoming.url.startsWith('/api/todo/occurrences')) {
+      response.end(JSON.stringify({ entries: [] }))
+    } else if (incoming.url === '/api/todo/recurring') {
+      response.end(JSON.stringify({ rules: [] }))
+    } else if (incoming.url.startsWith('/api/todo/history')) {
+      response.end(JSON.stringify({ items: [], total: 0 }))
     } else if (incoming.url.startsWith('/api/ledger/assets/')) {
       assetRequests.push(incoming.url)
       if (incoming.url === '/api/ledger/assets/overview') {
@@ -125,7 +135,7 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
   assert.match(homeHTML, brandLink)
   assert.equal(homeHTML.match(/aria-label="移除 [^"]+ 时区"/g)?.length, 4)
   assert.match(homeHTML, /展开全部（5）/)
-  for (const path of ['/rss', '/rss/feeds']) {
+  for (const path of ['/todo', '/rss', '/rss/feeds']) {
     const page = await fetch(origin + path, authenticated)
     assert.equal(page.status, 200, path)
     assert.match(await page.text(), brandLink, path + ' 的品牌链接应返回主页')

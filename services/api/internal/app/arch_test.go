@@ -1,0 +1,182 @@
+package app
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestModulesUseSafeOutboundHTTPClient 守卫所有业务模块（非测试文件）不自行构造
+// http.Client / http.Transport 或直接调用 net/http 顶层出站函数，统一复用
+// internal/httpx/outbound.go 的安全出站客户端，避免 SSRF 防护在多处漂移。
+func TestModulesUseSafeOutboundHTTPClient(t *testing.T) {
+	modulesRoot := filepath.Join("..", "modules")
+	fset := token.NewFileSet()
+
+	forbiddenSelectors := map[string]string{
+		"DefaultClient":    "禁止在业务模块直接使用 http.DefaultClient，请复用 httpx.NewSafeHTTPClient",
+		"DefaultTransport": "禁止在业务模块直接使用 http.DefaultTransport，请复用 httpx.NewSafeHTTPClient",
+		"Get":              "禁止在业务模块直接调用 http.Get，请复用 httpx.NewSafeHTTPClient",
+		"Post":             "禁止在业务模块直接调用 http.Post，请复用 httpx.NewSafeHTTPClient",
+		"PostForm":         "禁止在业务模块直接调用 http.PostForm，请复用 httpx.NewSafeHTTPClient",
+		"Head":             "禁止在业务模块直接调用 http.Head，请复用 httpx.NewSafeHTTPClient",
+	}
+
+	err := filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", path, err)
+		}
+
+		httpAliases := findImportAliases(file, "net/http")
+		if len(httpAliases) == 0 {
+			return nil
+		}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.CompositeLit:
+				sel, ok := node.Type.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pkgIdent, ok := sel.X.(*ast.Ident)
+				if !ok || !httpAliases[pkgIdent.Name] {
+					return true
+				}
+				if sel.Sel.Name == "Client" || sel.Sel.Name == "Transport" {
+					pos := fset.Position(node.Pos())
+					t.Errorf("%s:%d: 禁止在业务模块直接构造 %s.%s{}，请复用 httpx.NewSafeHTTPClient", path, pos.Line, pkgIdent.Name, sel.Sel.Name)
+				}
+			case *ast.SelectorExpr:
+				pkgIdent, ok := node.X.(*ast.Ident)
+				if !ok || !httpAliases[pkgIdent.Name] {
+					return true
+				}
+				if msg, banned := forbiddenSelectors[node.Sel.Name]; banned {
+					pos := fset.Position(node.Pos())
+					t.Errorf("%s:%d: %s", path, pos.Line, msg)
+				}
+			}
+			return true
+		})
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 modules 目录失败: %v", err)
+	}
+}
+
+// TestCalcFilesRemainPure 守卫业务模块中 *_calc.go 纯计算文件不依赖 pgx 或 net/http，
+// 确保估值、净值、健康度等计算可独立于数据库做表驱动单测。
+func TestCalcFilesRemainPure(t *testing.T) {
+	modulesRoot := filepath.Join("..", "modules")
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), "_calc.go") {
+			return nil
+		}
+
+		file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", path, err)
+		}
+
+		for _, imp := range file.Imports {
+			importPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
+			}
+			if importPath == "net/http" || strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+				pos := fset.Position(imp.Pos())
+				t.Errorf("%s:%d: 纯计算文件禁止 import %q", path, pos.Line, importPath)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 modules 目录失败: %v", err)
+	}
+}
+
+// TestPlatformPackagesDoNotImportModules 守卫 ADR 0001 单向依赖红线：
+// 顶层平台包（internal/<pkg>，除 app 与 modules 外）永不 import internal/modules/*。
+func TestPlatformPackagesDoNotImportModules(t *testing.T) {
+	internalRoot := filepath.Join("..")
+	const modulePrefix = "github.com/joelabx/mars/services/api/internal/modules/"
+	fset := token.NewFileSet()
+
+	entries, err := filepath.Glob(filepath.Join(internalRoot, "*"))
+	if err != nil {
+		t.Fatalf("列出 internal 子目录失败: %v", err)
+	}
+
+	for _, entry := range entries {
+		name := filepath.Base(entry)
+		if name == "app" || name == "modules" {
+			continue
+		}
+		err := filepath.WalkDir(entry, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("解析 %s 失败: %v", path, err)
+			}
+			for _, imp := range file.Imports {
+				importPath, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					continue
+				}
+				if strings.HasPrefix(importPath, modulePrefix) {
+					pos := fset.Position(imp.Pos())
+					t.Errorf("%s:%d: 平台包禁止 import 业务模块 %q", path, pos.Line, importPath)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("遍历平台包 %s 失败: %v", entry, err)
+		}
+	}
+}
+
+func findImportAliases(file *ast.File, target string) map[string]bool {
+	aliases := map[string]bool{}
+	for _, imp := range file.Imports {
+		importPath, err := strconv.Unquote(imp.Path.Value)
+		if err != nil || importPath != target {
+			continue
+		}
+		if imp.Name != nil {
+			if imp.Name.Name != "_" && imp.Name.Name != "." {
+				aliases[imp.Name.Name] = true
+			}
+			continue
+		}
+		parts := strings.Split(importPath, "/")
+		aliases[parts[len(parts)-1]] = true
+	}
+	return aliases
+}
