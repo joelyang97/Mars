@@ -13,100 +13,105 @@ import (
 	"github.com/joelabx/mars/services/api/internal/errs"
 )
 
-func linkOrCreateBankTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	bookID string,
-	book Book,
-	businessType string,
-	businessID string,
-	txID string,
-	expectedVersion int64,
-	accountID string,
-	categoryID string,
-	kind string, // "expense" or "income"
-	date string,
-	amountMinor int64,
-	currency string,
-	note string,
-) (*string, error) {
-	if txID != "" {
-		cid, err := canonicalID(txID)
-		if err != nil {
-			return nil, err
-		}
-		existing, err := findTransaction(ctx, tx, bookID, cid)
-		if err != nil {
-			return nil, err
-		}
-		if expectedVersion > 0 && existing.Version != expectedVersion {
-			return nil, conflict("ledger_version_conflict", "关联的银行流水已有更新，请重新核对后再提交")
-		}
-		if existing.Kind != kind {
-			return nil, conflict("ledger_link_direction_mismatch", "关联流水的收支方向与当前业务不符")
-		}
-		if accountID != "" {
-			accID, err := canonicalID(accountID)
-			if err != nil {
-				return nil, err
-			}
-			if existing.AccountID != accID {
-				return nil, conflict("ledger_link_account_mismatch", "关联流水的账户与所选账户不一致")
-			}
-		}
-		if existing.AmountMinor != amountMinor {
-			return nil, conflict("ledger_link_amount_mismatch", "关联流水金额与业务金额不一致，请核对后再保存")
-		}
-		if existing.Currency != currency {
-			return nil, conflict("ledger_link_currency_mismatch", "关联流水币种与业务币种不一致")
-		}
-		if _, err := findTxBusinessLink(ctx, tx, bookID, cid); err == nil {
-			return nil, conflict("ledger_tx_already_linked", "该银行流水已被其他业务关联，请先解除原关联")
-		} else if !errors.Is(err, ErrNotFound) {
-			return nil, err
-		}
-		hasRef, err := hasRefundsForTransaction(ctx, tx, bookID, cid)
-		if err != nil {
-			return nil, err
-		}
-		if hasRef {
-			return nil, conflict("ledger_tx_has_refunds", "该流水已有关联退款，请先处理退款后再关联业务")
-		}
-		var origCat *string
-		if existing.CategoryID != "" {
-			c := existing.CategoryID
-			origCat = &c
-		}
-		if err := insertTxBusinessLink(ctx, tx, bookID, txBusinessLink{
-			ID:            uuid.NewString(),
-			TransactionID: cid,
-			BusinessType:  businessType,
-			BusinessID:    businessID,
-			OriginalKind:  existing.Kind,
-			OriginalCatID: origCat,
-			LinkedAmount:  amountMinor,
-		}); err != nil {
-			return nil, err
-		}
-		return &cid, nil
-	}
+type bankTxLinkSpec struct {
+	BusinessType    string
+	BusinessID      string
+	TransactionID   string
+	ExpectedVersion int64
+	AccountID       string
+	CategoryID      string
+	Kind            string // "expense" or "income"
+	Date            string
+	AmountMinor     int64
+	Currency        string
+	Note            string
+}
 
-	if accountID == "" || amountMinor <= 0 {
+func linkOrCreateBankTx(ctx context.Context, tx pgx.Tx, bookID string, book Book, spec bankTxLinkSpec) (*string, error) {
+	if spec.TransactionID != "" {
+		return linkExistingBankTx(ctx, tx, bookID, spec)
+	}
+	if spec.AccountID == "" || spec.AmountMinor <= 0 {
 		return nil, nil
 	}
-	accID, err := canonicalID(accountID)
+	return createAndLinkBankTx(ctx, tx, bookID, book, spec)
+}
+
+func linkExistingBankTx(ctx context.Context, tx pgx.Tx, bookID string, spec bankTxLinkSpec) (*string, error) {
+	cid, err := canonicalID(spec.TransactionID)
 	if err != nil {
 		return nil, err
 	}
-	acc, err := accountForTransaction(ctx, tx, bookID, accID, date, false)
+	existing, err := findTransaction(ctx, tx, bookID, cid)
 	if err != nil {
 		return nil, err
 	}
-	if acc.Currency != currency {
+	if spec.ExpectedVersion > 0 && existing.Version != spec.ExpectedVersion {
+		return nil, conflict("ledger_version_conflict", "关联的银行流水已有更新，请重新核对后再提交")
+	}
+	if existing.Kind != spec.Kind {
+		return nil, conflict("ledger_link_direction_mismatch", "关联流水的收支方向与当前业务不符")
+	}
+	if spec.AccountID != "" {
+		accID, err := canonicalID(spec.AccountID)
+		if err != nil {
+			return nil, err
+		}
+		if existing.AccountID != accID {
+			return nil, conflict("ledger_link_account_mismatch", "关联流水的账户与所选账户不一致")
+		}
+	}
+	if existing.AmountMinor != spec.AmountMinor {
+		return nil, conflict("ledger_link_amount_mismatch", "关联流水金额与业务金额不一致，请核对后再保存")
+	}
+	if existing.Currency != spec.Currency {
+		return nil, conflict("ledger_link_currency_mismatch", "关联流水币种与业务币种不一致")
+	}
+	if _, err := findTxBusinessLink(ctx, tx, bookID, cid); err == nil {
+		return nil, conflict("ledger_tx_already_linked", "该银行流水已被其他业务关联，请先解除原关联")
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	hasRef, err := hasRefundsForTransaction(ctx, tx, bookID, cid)
+	if err != nil {
+		return nil, err
+	}
+	if hasRef {
+		return nil, conflict("ledger_tx_has_refunds", "该流水已有关联退款，请先处理退款后再关联业务")
+	}
+	var origCat *string
+	if existing.CategoryID != "" {
+		c := existing.CategoryID
+		origCat = &c
+	}
+	if err := insertTxBusinessLink(ctx, tx, bookID, txBusinessLink{
+		ID:            uuid.NewString(),
+		TransactionID: cid,
+		BusinessType:  spec.BusinessType,
+		BusinessID:    spec.BusinessID,
+		OriginalKind:  existing.Kind,
+		OriginalCatID: origCat,
+		LinkedAmount:  spec.AmountMinor,
+	}); err != nil {
+		return nil, err
+	}
+	return &cid, nil
+}
+
+func createAndLinkBankTx(ctx context.Context, tx pgx.Tx, bookID string, book Book, spec bankTxLinkSpec) (*string, error) {
+	accID, err := canonicalID(spec.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	acc, err := accountForTransaction(ctx, tx, bookID, accID, spec.Date, false)
+	if err != nil {
+		return nil, err
+	}
+	if acc.Currency != spec.Currency {
 		return nil, validation("收付款账户币种与业务币种不一致")
 	}
 
-	catID := categoryID
+	catID := spec.CategoryID
 	if catID != "" {
 		catID, err = canonicalID(catID)
 		if err != nil {
@@ -116,11 +121,11 @@ func linkOrCreateBankTx(
 		if err != nil {
 			return nil, err
 		}
-		if cat.Archived || cat.Kind != kind {
+		if cat.Archived || cat.Kind != spec.Kind {
 			return nil, validation("请选择未归档且方向匹配的分类")
 		}
 	} else {
-		cats, err := categoriesForBook(ctx, tx, bookID, kind, false)
+		cats, err := categoriesForBook(ctx, tx, bookID, spec.Kind, false)
 		if err != nil {
 			return nil, err
 		}
@@ -134,14 +139,14 @@ func linkOrCreateBankTx(
 	_, err = insertTransaction(ctx, tx, bookID, Transaction{
 		ID: newTxID,
 		TransactionInput: TransactionInput{
-			Kind:        kind,
-			Date:        date,
-			AmountMinor: amountMinor,
+			Kind:        spec.Kind,
+			Date:        spec.Date,
+			AmountMinor: spec.AmountMinor,
 			AccountID:   accID,
 			CategoryID:  catID,
-			Note:        note,
+			Note:        spec.Note,
 		},
-		Currency: currency,
+		Currency: spec.Currency,
 	})
 	if err != nil {
 		return nil, err
@@ -150,11 +155,11 @@ func linkOrCreateBankTx(
 	if err := insertTxBusinessLink(ctx, tx, bookID, txBusinessLink{
 		ID:            uuid.NewString(),
 		TransactionID: newTxID,
-		BusinessType:  businessType,
-		BusinessID:    businessID,
-		OriginalKind:  kind,
+		BusinessType:  spec.BusinessType,
+		BusinessID:    spec.BusinessID,
+		OriginalKind:  spec.Kind,
 		OriginalCatID: &c,
-		LinkedAmount:  amountMinor,
+		LinkedAmount:  spec.AmountMinor,
 	}); err != nil {
 		return nil, err
 	}
@@ -473,8 +478,19 @@ func (s *Service) RecordLoanRepayment(ctx context.Context, userID, rawLoanID str
 		if catID == "" && loan.CategoryID != nil {
 			catID = *loan.CategoryID
 		}
-		txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, "loan_repayment", repID,
-			in.TransactionID, in.TransactionVersion, in.AccountID, catID, "expense", in.Date, total, loan.Currency, note)
+		txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+			BusinessType:    "loan_repayment",
+			BusinessID:      repID,
+			TransactionID:   in.TransactionID,
+			ExpectedVersion: in.TransactionVersion,
+			AccountID:       in.AccountID,
+			CategoryID:      catID,
+			Kind:            "expense",
+			Date:            in.Date,
+			AmountMinor:     total,
+			Currency:        loan.Currency,
+			Note:            note,
+		})
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -579,8 +595,18 @@ func (s *Service) AdjustLoan(ctx context.Context, userID, rawLoanID string, in L
 			if catID == "" && loan.CategoryID != nil {
 				catID = *loan.CategoryID
 			}
-			txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, "loan_repayment", repID,
-				in.TransactionID, 0, in.AccountID, catID, "expense", in.EffectiveDate, in.PrepaymentMinor, loan.Currency, note)
+			txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+				BusinessType:  "loan_repayment",
+				BusinessID:    repID,
+				TransactionID: in.TransactionID,
+				AccountID:     in.AccountID,
+				CategoryID:    catID,
+				Kind:          "expense",
+				Date:          in.EffectiveDate,
+				AmountMinor:   in.PrepaymentMinor,
+				Currency:      loan.Currency,
+				Note:          note,
+			})
 			if err != nil {
 				return struct{}{}, err
 			}
@@ -694,8 +720,19 @@ func (s *Service) CreateReceivable(ctx context.Context, userID string, in Receiv
 			if note == "" {
 				note = receivableKindLabel(rec.Kind) + " · " + rec.Counterparty
 			}
-			txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, "receivable_create", recID,
-				in.TransactionID, in.TransactionVersion, in.AccountID, in.BudgetCategoryID, "expense", in.StartDate, in.PrincipalMinor, ccy, note)
+			txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+				BusinessType:    "receivable_create",
+				BusinessID:      recID,
+				TransactionID:   in.TransactionID,
+				ExpectedVersion: in.TransactionVersion,
+				AccountID:       in.AccountID,
+				CategoryID:      in.BudgetCategoryID,
+				Kind:            "expense",
+				Date:            in.StartDate,
+				AmountMinor:     in.PrincipalMinor,
+				Currency:        ccy,
+				Note:            note,
+			})
 			if err != nil {
 				return Receivable{}, err
 			}
@@ -799,8 +836,18 @@ func (s *Service) RecordReceivableEvent(ctx context.Context, userID, rawRecID st
 			if note == "" {
 				note = "收回 · " + rec.Counterparty
 			}
-			txIDPtr, err = linkOrCreateBankTx(ctx, tx, bookID, book, "receivable_collect", evID,
-				in.TransactionID, in.TransactionVersion, in.AccountID, "", "income", in.Date, in.AmountMinor, rec.Currency, note)
+			txIDPtr, err = linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+				BusinessType:    "receivable_collect",
+				BusinessID:      evID,
+				TransactionID:   in.TransactionID,
+				ExpectedVersion: in.TransactionVersion,
+				AccountID:       in.AccountID,
+				Kind:            "income",
+				Date:            in.Date,
+				AmountMinor:     in.AmountMinor,
+				Currency:        rec.Currency,
+				Note:            note,
+			})
 			if err != nil {
 				return struct{}{}, err
 			}

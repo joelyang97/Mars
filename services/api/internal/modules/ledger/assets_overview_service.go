@@ -334,14 +334,11 @@ func computeOverviewOn(
 		if loan.StartDate > asOfDate {
 			continue
 		}
-		var reps []LoanRepayment
+		reps := data.loanRepaymentsByLoan[loan.ID]
 		needsRev := 0
-		for _, r := range data.loanRepayments {
-			if r.LoanID == loan.ID {
-				reps = append(reps, r)
-				if r.NeedsReview {
-					needsRev++
-				}
+		for _, r := range reps {
+			if r.NeedsReview {
+				needsRev++
 			}
 		}
 		rem := ComputeLoanRemaining(loan, reps, asOfDate)
@@ -379,13 +376,7 @@ func computeOverviewOn(
 			dueDate := ""
 			dueAmount := rem
 			if loan.Mode == "auto" {
-				var adjs []LoanAdjustment
-				for _, adj := range data.loanAdjustments {
-					if adj.LoanID == loan.ID {
-						adjs = append(adjs, adj)
-					}
-				}
-				sched := BuildLoanSchedule(loan, reps, adjs)
+				sched := BuildLoanSchedule(loan, reps, data.loanAdjustmentsByLoan[loan.ID])
 				for _, s := range sched {
 					if !s.Paid {
 						dueDate = s.DueDate
@@ -431,7 +422,7 @@ func computeOverviewOn(
 
 	// 3. Receivables (asset)
 	for _, rec := range data.receivables {
-		evaluated, active := evaluateReceivableOn(rec, data.receivableEvents, asOfDate)
+		evaluated, active := evaluateReceivableOn(rec, data.receivableEventsByRec[rec.ID], asOfDate)
 		if !active || evaluated.RemainingMinor <= 0 {
 			continue
 		}
@@ -536,13 +527,7 @@ func computeOverviewOn(
 
 	// 5. Physical Assets (asset)
 	for _, pa := range data.physicalAssets {
-		var pVals []PhysicalValuation
-		for _, v := range data.physicalVals {
-			if v.AssetID == pa.ID {
-				pVals = append(pVals, v)
-			}
-		}
-		_, owned, valDate, valSource, active := ComputePhysicalValue(pa, pVals, asOfDate)
+		_, owned, valDate, valSource, active := ComputePhysicalValue(pa, data.physicalValsByAsset[pa.ID], asOfDate)
 		if !active {
 			continue
 		}
@@ -950,12 +935,7 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 			if pa.Currency != cny {
 				continue
 			}
-			var pVals []PhysicalValuation
-			for _, v := range data.physicalVals {
-				if v.AssetID == pa.ID {
-					pVals = append(pVals, v)
-				}
-			}
+			pVals := data.physicalValsByAsset[pa.ID]
 			_, ownedStart, _, _, activeStart := ComputePhysicalValue(pa, pVals, startDate)
 			_, ownedEnd, _, valSrcEnd, activeEnd := ComputePhysicalValue(pa, pVals, endDate)
 			if activeStart && activeEnd {
@@ -1033,21 +1013,18 @@ func (s *Service) NetWorthChange(ctx context.Context, userID, rawStart, rawEnd s
 			}
 		}
 
-		receivableCurrency := make(map[string]string, len(data.receivables))
-		for _, receivable := range data.receivables {
-			receivableCurrency[receivable.ID] = receivable.Currency
-		}
 		var recLoss int64
-		for _, event := range data.receivableEvents {
-			if event.Date <= startDate || event.Date > endDate {
-				continue
-			}
-			currency := receivableCurrency[event.ReceivableID]
-			switch event.Kind {
-			case "writeoff":
-				recLoss -= convertAt(currency, event.AmountMinor, startFX)
-			case "recover":
-				recLoss += convertAt(currency, event.AmountMinor, startFX)
+		for _, receivable := range data.receivables {
+			for _, event := range data.receivableEventsByRec[receivable.ID] {
+				if event.Date <= startDate || event.Date > endDate {
+					continue
+				}
+				switch event.Kind {
+				case "writeoff":
+					recLoss -= convertAt(receivable.Currency, event.AmountMinor, startFX)
+				case "recover":
+					recLoss += convertAt(receivable.Currency, event.AmountMinor, startFX)
+				}
 			}
 		}
 		for _, currency := range assetFXCurrencies {

@@ -245,8 +245,18 @@ func (s *Service) AddInvestmentTransfer(ctx context.Context, userID, rawAccID st
 		} else if note == "" {
 			note = "转入 " + acc.Name
 		}
-		txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, bType, trID,
-			in.TransactionID, in.TransactionVersion, in.BankAccountID, "", txKind, in.Date, in.AmountMinor, acc.Currency, note)
+		txIDPtr, err := linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+			BusinessType:    bType,
+			BusinessID:      trID,
+			TransactionID:   in.TransactionID,
+			ExpectedVersion: in.TransactionVersion,
+			AccountID:       in.BankAccountID,
+			Kind:            txKind,
+			Date:            in.Date,
+			AmountMinor:     in.AmountMinor,
+			Currency:        acc.Currency,
+			Note:            note,
+		})
 		if err != nil {
 			return struct{}{}, err
 		}
@@ -483,6 +493,7 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return res, err
 		}
+		data.indexAssets()
 		loanByID := make(map[string]Loan, len(data.loans))
 		for _, l := range data.loans {
 			loanByID[l.ID] = l
@@ -490,12 +501,7 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 		fxMap := resolveFXForDate(data.fxRates, asOf)
 
 		for _, pa := range data.physicalAssets {
-			var pVals []PhysicalValuation
-			for _, v := range data.physicalVals {
-				if v.AssetID == pa.ID {
-					pVals = append(pVals, v)
-				}
-			}
+			pVals := data.physicalValsByAsset[pa.ID]
 			full, owned, valDate, valSource, active := ComputePhysicalValue(pa, pVals, asOf)
 			pa.CurrentValueMinor = full
 			pa.OwnedValueMinor = owned
@@ -505,13 +511,7 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 			if pa.LinkedLoanID != nil && *pa.LinkedLoanID != "" {
 				if loan, ok := loanByID[*pa.LinkedLoanID]; ok {
 					pa.LinkedLoanName = loan.Name
-					var reps []LoanRepayment
-					for _, r := range data.loanRepayments {
-						if r.LoanID == loan.ID {
-							reps = append(reps, r)
-						}
-					}
-					pa.LinkedLoanDebtMinor = ComputeLoanRemaining(loan, reps, asOf)
+					pa.LinkedLoanDebtMinor = ComputeLoanRemaining(loan, data.loanRepaymentsByLoan[loan.ID], asOf)
 				}
 			}
 			pa.NetEquityMinor = pa.OwnedValueMinor - pa.LinkedLoanDebtMinor
@@ -671,8 +671,18 @@ func (s *Service) CreatePhysicalAsset(ctx context.Context, userID string, in Phy
 				if note == "" {
 					note = "购入 " + pa.Name
 				}
-				txPtr, err = linkOrCreateBankTx(ctx, tx, bookID, book, "physical_purchase", assetID,
-					in.PurchaseTxID, in.PurchaseTxVersion, in.PurchaseAccountID, "", "expense", in.AcquiredDate, payAmount, ccy, note)
+				txPtr, err = linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+					BusinessType:    "physical_purchase",
+					BusinessID:      assetID,
+					TransactionID:   in.PurchaseTxID,
+					ExpectedVersion: in.PurchaseTxVersion,
+					AccountID:       in.PurchaseAccountID,
+					Kind:            "expense",
+					Date:            in.AcquiredDate,
+					AmountMinor:     payAmount,
+					Currency:        ccy,
+					Note:            note,
+				})
 				if err != nil {
 					return PhysicalAsset{}, err
 				}
@@ -756,8 +766,18 @@ func (s *Service) DisposePhysicalAsset(ctx context.Context, userID, rawAssetID s
 			if note == "" {
 				note = "处置 " + pa.Name
 			}
-			txPtr, err = linkOrCreateBankTx(ctx, tx, bookID, book, "physical_disposal", assetID,
-				in.TransactionID, in.TransactionVersion, in.AccountID, "", "income", in.Date, netProceeds, pa.Currency, note)
+			txPtr, err = linkOrCreateBankTx(ctx, tx, bookID, book, bankTxLinkSpec{
+				BusinessType:    "physical_disposal",
+				BusinessID:      assetID,
+				TransactionID:   in.TransactionID,
+				ExpectedVersion: in.TransactionVersion,
+				AccountID:       in.AccountID,
+				Kind:            "income",
+				Date:            in.Date,
+				AmountMinor:     netProceeds,
+				Currency:        pa.Currency,
+				Note:            note,
+			})
 			if err != nil {
 				return struct{}{}, err
 			}

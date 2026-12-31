@@ -1110,3 +1110,304 @@ func TestRefreshAllBooksFXRates(t *testing.T) {
 		t.Fatalf("expected error and 0 updated on fetch failure, got count=%d err=%v", count, err)
 	}
 }
+
+func TestBookAssetDataIndexAssets(t *testing.T) {
+	t.Run("groups asset child slices by foreign key and preserves flat slices", func(t *testing.T) {
+		data := bookAssetData{
+			loanRepayments: []LoanRepayment{
+				{ID: "r1", LoanID: "loan-1", Date: "2026-01-15"},
+				{ID: "r2", LoanID: "loan-2", Date: "2026-01-20"},
+				{ID: "r3", LoanID: "loan-1", Date: "2026-02-15"},
+			},
+			loanAdjustments: []LoanAdjustment{
+				{ID: "a1", LoanID: "loan-1", EffectiveDate: "2026-02-01"},
+				{ID: "a2", LoanID: "loan-2", EffectiveDate: "2026-03-01"},
+			},
+			receivableEvents: []ReceivableEvent{
+				{ID: "e1", ReceivableID: "rec-1", Kind: "collect", AmountMinor: 100},
+				{ID: "e2", ReceivableID: "rec-2", Kind: "writeoff", AmountMinor: 200},
+				{ID: "e3", ReceivableID: "rec-1", Kind: "collect", AmountMinor: 300},
+			},
+			physicalVals: []PhysicalValuation{
+				{ID: "v1", AssetID: "pa-1", ValuationDate: "2026-01-01", ValueMinor: 1000},
+				{ID: "v2", AssetID: "pa-2", ValuationDate: "2026-02-01", ValueMinor: 2000},
+				{ID: "v3", AssetID: "pa-1", ValuationDate: "2026-03-01", ValueMinor: 1500},
+			},
+			invValuations: []InvestmentValuation{
+				{ID: "iv1", AccountID: "inv-1", ValuationDate: "2026-03-01", ValueMinor: 5000},
+			},
+		}
+
+		data.indexAssets()
+
+		if len(data.loanRepayments) != 3 || len(data.loanAdjustments) != 2 || len(data.receivableEvents) != 3 || len(data.physicalVals) != 3 {
+			t.Fatalf("expected original flat slices to be preserved")
+		}
+		if got := data.loanRepaymentsByLoan["loan-1"]; len(got) != 2 || got[0].ID != "r1" || got[1].ID != "r3" {
+			t.Fatalf("unexpected loan-1 repayments: %+v", got)
+		}
+		if got := data.loanRepaymentsByLoan["loan-2"]; len(got) != 1 || got[0].ID != "r2" {
+			t.Fatalf("unexpected loan-2 repayments: %+v", got)
+		}
+		if got := data.loanAdjustmentsByLoan["loan-1"]; len(got) != 1 || got[0].ID != "a1" {
+			t.Fatalf("unexpected loan-1 adjustments: %+v", got)
+		}
+		if got := data.loanAdjustmentsByLoan["loan-2"]; len(got) != 1 || got[0].ID != "a2" {
+			t.Fatalf("unexpected loan-2 adjustments: %+v", got)
+		}
+		if got := data.receivableEventsByRec["rec-1"]; len(got) != 2 || got[0].ID != "e1" || got[1].ID != "e3" {
+			t.Fatalf("unexpected rec-1 events: %+v", got)
+		}
+		if got := data.receivableEventsByRec["rec-2"]; len(got) != 1 || got[0].ID != "e2" {
+			t.Fatalf("unexpected rec-2 events: %+v", got)
+		}
+		if got := data.physicalValsByAsset["pa-1"]; len(got) != 2 || got[0].ID != "v1" || got[1].ID != "v3" {
+			t.Fatalf("unexpected pa-1 valuations: %+v", got)
+		}
+		if got := data.physicalValsByAsset["pa-2"]; len(got) != 1 || got[0].ID != "v2" {
+			t.Fatalf("unexpected pa-2 valuations: %+v", got)
+		}
+		if got := data.investmentHistory.valuations["inv-1"]; len(got) != 1 || got[0].ID != "iv1" {
+			t.Fatalf("unexpected investment history valuations: %+v", got)
+		}
+	})
+
+	t.Run("empty data is safe", func(t *testing.T) {
+		var data bookAssetData
+		data.indexAssets()
+
+		if data.loanRepaymentsByLoan == nil || len(data.loanRepaymentsByLoan) != 0 {
+			t.Fatalf("expected non-nil empty loanRepaymentsByLoan, got %#v", data.loanRepaymentsByLoan)
+		}
+		if data.loanAdjustmentsByLoan == nil || len(data.loanAdjustmentsByLoan) != 0 {
+			t.Fatalf("expected non-nil empty loanAdjustmentsByLoan, got %#v", data.loanAdjustmentsByLoan)
+		}
+		if data.receivableEventsByRec == nil || len(data.receivableEventsByRec) != 0 {
+			t.Fatalf("expected non-nil empty receivableEventsByRec, got %#v", data.receivableEventsByRec)
+		}
+		if data.physicalValsByAsset == nil || len(data.physicalValsByAsset) != 0 {
+			t.Fatalf("expected non-nil empty physicalValsByAsset, got %#v", data.physicalValsByAsset)
+		}
+		if len(data.loanRepaymentsByLoan["missing"]) != 0 ||
+			len(data.loanAdjustmentsByLoan["missing"]) != 0 ||
+			len(data.receivableEventsByRec["missing"]) != 0 ||
+			len(data.physicalValsByAsset["missing"]) != 0 {
+			t.Fatalf("expected missing key lookups to be empty")
+		}
+	})
+}
+
+func TestLinkOrCreateBankTxNoopPaths(t *testing.T) {
+	ctx := t.Context()
+	book := Book{Today: "2026-12-20"}
+	cases := []struct {
+		name string
+		spec bankTxLinkSpec
+	}{
+		{
+			name: "empty transaction and empty account",
+			spec: bankTxLinkSpec{
+				BusinessType: "loan_repayment",
+				BusinessID:   uuid.NewString(),
+				Kind:         "expense",
+				Date:         "2026-12-20",
+				AmountMinor:  10000,
+				Currency:     "CNY",
+			},
+		},
+		{
+			name: "empty transaction and zero amount",
+			spec: bankTxLinkSpec{
+				BusinessType: "loan_repayment",
+				BusinessID:   uuid.NewString(),
+				AccountID:    uuid.NewString(),
+				Kind:         "expense",
+				Date:         "2026-12-20",
+				AmountMinor:  0,
+				Currency:     "CNY",
+			},
+		},
+		{
+			name: "empty transaction and negative amount",
+			spec: bankTxLinkSpec{
+				BusinessType: "loan_repayment",
+				BusinessID:   uuid.NewString(),
+				AccountID:    uuid.NewString(),
+				Kind:         "expense",
+				Date:         "2026-12-20",
+				AmountMinor:  -100,
+				Currency:     "CNY",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			txID, err := linkOrCreateBankTx(ctx, nil, uuid.NewString(), book, tc.spec)
+			if err != nil {
+				t.Fatalf("expected nil error, got %v", err)
+			}
+			if txID != nil {
+				t.Fatalf("expected nil txID, got %q", *txID)
+			}
+		})
+	}
+}
+
+func TestBankTxLinkSpecBoundariesIntegration(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "bank_tx_link_user", "Bank Tx Link", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	assertErrCode := func(t *testing.T, err error, want errs.Code) {
+		t.Helper()
+		var apiErr *errs.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != want {
+			t.Fatalf("expected error code %q, got %v", want, err)
+		}
+	}
+
+	opening := int64(10000000)
+	bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "银行卡A", Preset: "bank_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatalf("create bankA: %v", err)
+	}
+	bankB, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "银行卡B", Preset: "bank_card", OpeningDate: "2026-10-01", OpeningAmountMinor: &opening,
+	})
+	if err != nil {
+		t.Fatalf("create bankB: %v", err)
+	}
+	usdBank, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "美元信用卡", Preset: "credit_card", Currency: "USD", OpeningDate: "2026-10-01", OpeningAmountMinor: new(int64),
+	})
+	if err != nil {
+		t.Fatalf("create usdBank: %v", err)
+	}
+	expCat, err := svc.CreateCategory(ctx, userID, "房贷支出", "expense")
+	if err != nil {
+		t.Fatalf("create expCat: %v", err)
+	}
+	incCat, err := svc.CreateCategory(ctx, userID, "回款收入", "income")
+	if err != nil {
+		t.Fatalf("create incCat: %v", err)
+	}
+
+	expTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000, AccountID: bankA.ID, CategoryID: expCat.ID, Note: "支出流水",
+	})
+	if err != nil {
+		t.Fatalf("create expTx: %v", err)
+	}
+	incTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "income", Date: "2026-12-10", AmountMinor: 100000, AccountID: bankA.ID, CategoryID: incCat.ID, Note: "收入流水",
+	})
+	if err != nil {
+		t.Fatalf("create incTx: %v", err)
+	}
+	usdExpTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000, AccountID: usdBank.ID, CategoryID: expCat.ID, Note: "美元支出",
+	})
+	if err != nil {
+		t.Fatalf("create usdExpTx: %v", err)
+	}
+	refundedExpTx, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000, AccountID: bankA.ID, CategoryID: expCat.ID, Note: "已退款支出",
+	})
+	if err != nil {
+		t.Fatalf("create refundedExpTx: %v", err)
+	}
+	if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "refund", Date: "2026-12-11", AmountMinor: 10000, AccountID: bankA.ID, OriginalExpenseID: refundedExpTx.ID,
+	}); err != nil {
+		t.Fatalf("create refund: %v", err)
+	}
+
+	loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+		Name: "测试贷款", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 5000000,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+
+	// 1. Existing-tx link conflict checks
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version + 1,
+	})
+	assertErrCode(t, err, "ledger_version_conflict")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: incTx.ID, TransactionVersion: incTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_direction_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankB.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_account_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 90000, AccountID: bankA.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_amount_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: usdBank.ID,
+		TransactionID: usdExpTx.ID, TransactionVersion: usdExpTx.Version,
+	})
+	assertErrCode(t, err, "ledger_link_currency_mismatch")
+
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: refundedExpTx.ID, TransactionVersion: refundedExpTx.Version,
+	})
+	assertErrCode(t, err, "ledger_tx_has_refunds")
+
+	// Link expTx once successfully, then verify duplicate linking fails.
+	if _, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 100000, AccountID: bankA.ID,
+		TransactionID: expTx.ID, TransactionVersion: expTx.Version,
+	}); err != nil {
+		t.Fatalf("first link repayment: %v", err)
+	}
+	_, err = svc.AdjustLoan(ctx, userID, loan.ID, LoanAdjustmentInput{
+		EffectiveDate: "2026-12-10", Kind: "prepayment", PrepaymentMinor: 100000,
+		AccountID: bankA.ID, TransactionID: expTx.ID,
+	})
+	assertErrCode(t, err, "ledger_tx_already_linked")
+
+	// 2. Create-and-link path: currency mismatch rejected
+	_, err = svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-12", PrincipalMinor: 50000, AccountID: usdBank.ID,
+	})
+	assertErrCode(t, err, errs.CodeValidation)
+
+	// 3. Create-and-link path: physical asset disposal without CategoryID auto-creates income tx with default category
+	pa, err := svc.CreatePhysicalAsset(ctx, userID, PhysicalAssetInput{
+		Name: "旧相机", Category: "electronics", Currency: "CNY", AcquisitionMode: "opening",
+		AcquiredDate: "2026-11-01", OwnershipRatioBps: 10000, ValuationMode: "manual",
+		InitialValueMinor: 500000,
+	})
+	if err != nil {
+		t.Fatalf("create physical asset: %v", err)
+	}
+	disposed, err := svc.DisposePhysicalAsset(ctx, userID, pa.ID, PhysicalDisposalInput{
+		Kind: "sold", Date: "2026-12-15", ProceedsMinor: 320000, FeeMinor: 20000, AccountID: bankA.ID,
+	})
+	if err != nil {
+		t.Fatalf("dispose physical asset: %v", err)
+	}
+	if disposed.Asset.DisposalKind != "sold" || disposed.Asset.DisposalProceedsMinor != 320000 {
+		t.Fatalf("unexpected disposed asset: %+v", disposed.Asset)
+	}
+}
