@@ -7,22 +7,20 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
-	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/joelabx/mars/services/api/internal/httpx"
 )
 
 const (
 	ecbDailyURL    = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
 	cfetsDailyURL  = "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/fx/ccpr.json"
 	fxMaxBodyBytes = 2 << 20
-	fxMaxRedirects = 3
 	fxFetchTimeout = 10 * time.Second
 
 	fxSourceCFETS = "cfets"
@@ -32,106 +30,6 @@ const (
 var fxCrossCheckMaxDeviation = big.NewRat(5, 100) // 5%
 
 var assetFXCurrencies = []string{"USD", "EUR", "JPY", "HKD"}
-
-var errFXBlockedAddr = errors.New("fx: 目标地址不允许访问")
-
-var fxBlockedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("224.0.0.0/4"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("::/128"),
-	netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("::ffff:0:0:0/96"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"),
-	netip.MustParsePrefix("ff00::/8"),
-}
-
-func checkFXIPAllowed(ip net.IP) error {
-	if ip == nil {
-		return errFXBlockedAddr
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return errFXBlockedAddr
-	}
-	addr = addr.Unmap()
-	for _, prefix := range fxBlockedPrefixes {
-		if prefix.Contains(addr) {
-			return errFXBlockedAddr
-		}
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return errFXBlockedAddr
-	}
-	return nil
-}
-
-func newFXHTTPClient(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = fxFetchTimeout
-	}
-	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, errFXBlockedAddr
-				}
-				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-				if err != nil {
-					return nil, err
-				}
-				dialer := &net.Dialer{Timeout: timeout}
-				var lastErr error
-				for _, ipAddr := range ips {
-					if err := checkFXIPAllowed(ipAddr.IP); err != nil {
-						lastErr = err
-						continue
-					}
-					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-					if err == nil {
-						return conn, nil
-					}
-					lastErr = err
-				}
-				if lastErr == nil {
-					return nil, errFXBlockedAddr
-				}
-				return nil, lastErr
-			},
-			TLSHandshakeTimeout:   timeout,
-			ResponseHeaderTimeout: timeout,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > fxMaxRedirects {
-				return errFXBlockedAddr
-			}
-			if req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-				return errFXBlockedAddr
-			}
-			if ip := net.ParseIP(strings.Trim(req.URL.Hostname(), "[]")); ip != nil {
-				return checkFXIPAllowed(ip)
-			}
-			return nil
-		},
-	}
-}
 
 type ecbEnvelope struct {
 	Cube struct {
@@ -274,8 +172,10 @@ func formatRatRate(r *big.Rat, decimals int) string {
 	return s
 }
 
-func fetchFXBody(ctx context.Context, rawURL, referer, provider string) ([]byte, error) {
-	client := newFXHTTPClient(fxFetchTimeout)
+func fetchFXBody(ctx context.Context, client *http.Client, rawURL, referer, provider string) ([]byte, error) {
+	if client == nil {
+		client = httpx.NewSafeHTTPClient(fxFetchTimeout)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -293,26 +193,26 @@ func fetchFXBody(ctx context.Context, rawURL, referer, provider string) ([]byte,
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("%s返回 HTTP %d", provider, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, fxMaxBodyBytes+1))
+	body, err := httpx.ReadBodyLimited(resp.Body, fxMaxBodyBytes)
 	if err != nil {
+		if errors.Is(err, httpx.ErrBodyTooLarge) {
+			return nil, fmt.Errorf("%s汇率响应体过大", provider)
+		}
 		return nil, fmt.Errorf("读取%s汇率响应失败", provider)
-	}
-	if len(body) > fxMaxBodyBytes {
-		return nil, fmt.Errorf("%s汇率响应体过大", provider)
 	}
 	return body, nil
 }
 
-func fetchECBDailyRates(ctx context.Context) (parsedECBRates, error) {
-	body, err := fetchFXBody(ctx, ecbDailyURL, "", "欧洲央行")
+func fetchECBDailyRates(ctx context.Context, client *http.Client) (parsedECBRates, error) {
+	body, err := fetchFXBody(ctx, client, ecbDailyURL, "", "欧洲央行")
 	if err != nil {
 		return parsedECBRates{}, err
 	}
 	return ParseECBDailyXML(body)
 }
 
-func fetchCFETSDailyRates(ctx context.Context) (parsedECBRates, error) {
-	body, err := fetchFXBody(ctx, cfetsDailyURL, "https://www.chinamoney.com.cn/", "中国外汇交易中心")
+func fetchCFETSDailyRates(ctx context.Context, client *http.Client) (parsedECBRates, error) {
+	body, err := fetchFXBody(ctx, client, cfetsDailyURL, "https://www.chinamoney.com.cn/", "中国外汇交易中心")
 	if err != nil {
 		return parsedECBRates{}, err
 	}
@@ -454,7 +354,7 @@ func resolveDualSourceFX(cfets *parsedECBRates, cfetsErr error, ecb *parsedECBRa
 	return batch, nil
 }
 
-func fetchDualSourceFXRates(ctx context.Context) (resolvedFXBatch, error) {
+func fetchDualSourceFXRates(ctx context.Context, client *http.Client) (resolvedFXBatch, error) {
 	var (
 		cfetsRes parsedECBRates
 		cfetsErr error
@@ -465,11 +365,11 @@ func fetchDualSourceFXRates(ctx context.Context) (resolvedFXBatch, error) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		cfetsRes, cfetsErr = fetchCFETSDailyRates(ctx)
+		cfetsRes, cfetsErr = fetchCFETSDailyRates(ctx, client)
 	}()
 	go func() {
 		defer wg.Done()
-		ecbRes, ecbErr = fetchECBDailyRates(ctx)
+		ecbRes, ecbErr = fetchECBDailyRates(ctx, client)
 	}()
 	wg.Wait()
 
@@ -481,6 +381,13 @@ func fetchDualSourceFXRates(ctx context.Context) (resolvedFXBatch, error) {
 		ecbPtr = &ecbRes
 	}
 	return resolveDualSourceFX(cfetsPtr, cfetsErr, ecbPtr, ecbErr)
+}
+
+func (s *Service) fetchDualSourceFX(ctx context.Context) (resolvedFXBatch, error) {
+	if s.fxFetch != nil {
+		return s.fxFetch(ctx)
+	}
+	return fetchDualSourceFXRates(ctx, s.fxClient)
 }
 
 func normalizeAssetCurrency(currency string) (string, error) {

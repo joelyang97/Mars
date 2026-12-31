@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { LedgerAccount, LedgerKind, LedgerTransaction } from '~/utils/ledger'
-import { ledgerAccountLabel, ledgerError, ledgerKindLabels, ledgerMoney, ledgerTransactionAccounts, ledgerTransactionLabel, ledgerTransactionMoney } from '~/utils/ledger'
+import type { LedgerKind, LedgerTransaction } from '~/utils/ledger'
+import { formatLedgerAccountBalance, formatSignedLedgerMoney, ledgerAccountLabel, ledgerError, ledgerKindLabels, ledgerMoney, ledgerTransactionAccounts, ledgerTransactionLabel, ledgerTransactionMoney } from '~/utils/ledger'
 import type { ImportInput, LedgerImportBatch, LedgerImportClosing, LedgerImportPreview, LedgerImportResult, LedgerImportRow } from '~/utils/ledger-import'
 import type { ImportSource, Statement, StatementEntry } from '~/utils/ledger-statement'
-import { guessAccountForFunding, importChunks, readLedgerStatement } from '~/utils/ledger-statement'
+import { defaultStatementCategory, guessAccountForFunding, importChunks, readLedgerStatement } from '~/utils/ledger-statement'
 
 definePageMeta({ middleware: 'auth' })
 useHead({ title: '导入账单 · Mars' })
@@ -83,10 +83,6 @@ const displayedRows = computed(() => (chunks.value[batchIndex.value] || []).flat
 const accountById = computed(() => new Map(accounts.value.map(account => [account.id, account])))
 const categoriesOf = (kind: string) => categories.value.filter(category => category.kind === kind && !category.archived)
 const accountName = (id: string | undefined) => (id && accountById.value.get(id)?.name) || '待映射账户'
-const balance = (amount: number, account: LedgerAccount | undefined) => account?.kind === 'credit'
-  ? (amount < 0 ? '待还 ' : '可抵扣 ') + ledgerMoney(Math.abs(amount), account.currency)
-  : ledgerMoney(amount, account?.currency)
-const signed = (amount: number, currency: StatementEntry['currency']) => (amount > 0 ? '+' : '') + ledgerMoney(amount, currency)
 
 const funding = computed(() => {
   const labels = new Map<string, { currency: StatementEntry['currency']; oldest: string }>()
@@ -108,11 +104,6 @@ function fundingKey(name: string, currency: StatementEntry['currency']): string 
 
 function guessedAccount(name: string, currency: StatementEntry['currency']): string {
   return guessAccountForFunding(activeAccounts.value, name, currency, source.value)
-}
-
-function defaultCategory(kind: 'expense' | 'income', name: string): string {
-  const list = categoriesOf(kind)
-  return list.find(category => category.name === name)?.id || list[0]?.id || ''
 }
 
 function clearFile() {
@@ -157,8 +148,8 @@ async function openFile() {
     importResult.value = { created: 0, updated: 0, linked: 0 }
     skipped.value = 0
     for (const item of funding.value) mappings.set(item.key, guessedAccount(item.name, item.currency))
-    spendCategory.value = defaultCategory('expense', '其他支出')
-    incomeCategory.value = defaultCategory('income', '其他收入')
+    spendCategory.value = defaultStatementCategory(categories.value, 'expense', '其他支出')
+    incomeCategory.value = defaultStatementCategory(categories.value, 'income', '其他收入')
     step.value = 'mapping'
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '无法读取该账单。'
@@ -591,7 +582,7 @@ const unsubmitted = computed(() => allRows.value.length - submittedKeys.size - s
                 <p v-if="rowIssue(row)" class="ledger-muted">{{ rowIssue(row) }}</p>
               </div>
               <div class="import-line-end">
-                <strong class="ledger-amount">{{ signed(rowAmount(row), row.currency) }}</strong>
+                <strong class="ledger-amount">{{ formatSignedLedgerMoney(rowAmount(row), row.currency) }}</strong>
                 <div class="import-line-actions">
                   <span class="import-tag" :data-status="rowState(row)">{{ rowState(row) }}</span>
                   <button v-if="!row.skipped && rowState(row) !== '跳过' && !settledBatch" class="import-details" type="button"
@@ -733,7 +724,7 @@ const unsubmitted = computed(() => allRows.value.length - submittedKeys.size - s
         <h3>导入后账户余额</h3>
         <dl class="import-dl">
           <template v-for="account in affectedAccounts" :key="account.id">
-            <dt>{{ account.name }}</dt><dd class="ledger-amount">{{ balance(account.balanceMinor, account) }}</dd>
+            <dt>{{ account.name }}</dt><dd class="ledger-amount">{{ formatLedgerAccountBalance(account.balanceMinor, account) }}</dd>
           </template>
         </dl>
       </div>
