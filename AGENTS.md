@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与硬性事实
 
-Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`calendar`、`rss`、`worldclock` 和 `ledger`。资产管理是 `ledger` 的一部分，共用当前用户的账本。
+Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`calendar`、`todo`、`rss`、`worldclock` 和 `ledger`。资产管理是 `ledger` 的一部分，共用当前用户的账本。
 
 **核对现状**时，先查路由与 handler 确认方法、权限和参数，再用 service、repo、迁移、前端调用与测试确认行为。命令和版本查清单、脚本及 CI。`README.md` 是现状索引，`docs/` 保存设计、ADR 和历史记录。设计与实现有出入时，用代码和测试描述当前行为。
 
@@ -23,11 +23,11 @@ Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`c
 | 后端编译/单测/检查 | `go build ./... && go test ./... && go vet ./...` | 改 Go 后必跑 |
 | 启动后端 / 迁移 | `go run ./services/api/cmd/api migrate` / `serve` | 监听 `:8080` |
 | 本地联动启动前后端 | `pnpm dev`（或 `scripts/dev.ps1`） | 同时启动 Go API（`:8080`）与 Nuxt Web（`:3000`），支持 `-ApiPort` / `-WebPort` / `-Migrate` / `-DisableRssPoll` |
-| 数据库回归测试 | `go test -count=1 ./services/api/internal/modules/auth ./services/api/internal/modules/calendar ./services/api/internal/modules/rss ./services/api/internal/modules/worldclock ./services/api/internal/modules/ledger` | 需先设置 `MARS_TEST_POSTGRES_URL`；自动建随机 `mars_test_*` schema 并清理 |
+| 数据库回归测试 | `pnpm test:go:db`（或 `scripts/test-db.ps1`） | 自动从 `.env.local` 注入 `MARS_TEST_POSTGRES_URL`，建随机 `mars_test_*` schema 并清理 |
 | 前端开发 / 构建 | `pnpm install` / `pnpm dev:web` / `pnpm build:web` | `:3000`，`/api/**` 反代到 `:8080` |
 | Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理边界、账单解析与对账、金额和资产 CSV、SSR Cookie 续期以及资产概览独立渲染 |
 | Web 类型检查 | `pnpm --filter @mars/web typecheck` | CI 与前端构建均执行 Nuxt / Vue 严格类型检查 |
-| 端到端冒烟（18 项） | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关闭 RSS 和汇率轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
+| 端到端冒烟 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关闭 RSS 和汇率轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
 
 **PowerShell 与编码**。运行 Windows 脚本使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <path>`。保持 Windows PowerShell 5.1 与 pwsh 7 兼容，`.ps1` 使用 **UTF-8 BOM + LF**，便于 5.1 正确读取中文。
 
@@ -62,8 +62,9 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
    - `handler.go`：仅做解码/调用/编码，出口仅为 `httpx.WriteJSON` / `httpx.WriteError`。
    - `routes.go`：仅登记路由，中间件由组装层注入。
 4. 在 `services/api/internal/app/app.go` 注册依赖与路由。
-5. 新增前端页面 `apps/web/app/pages/<cap>.vue`（按需加 `app/composables/use<Cap>.ts`）。
-6. 运行对应验证命令；涉及架构变更须补 ADR（改依赖方向、引入新中间件/存储、新增跨模块调用方式、更换会话/鉴权模型、引入 OpenAPI codegen）。
+5. 新增前端页面 `apps/web/app/pages/<cap>.vue`（按需加 `app/composables/use<Cap>.ts` 与 `app/utils/<cap>.ts`）。
+6. 按需更新 `apps/web/tests/ssr-session.mjs`（新页面 SSR 回归）与 `scripts/smoke.ps1`（核心接口闭环冒烟）。
+7. 运行对应验证命令；涉及架构变更须补 ADR（改依赖方向、引入新中间件/存储、新增跨模块调用方式、更换会话/鉴权模型、引入 OpenAPI codegen）。
 
 ### 数据库与 API 契约
 
@@ -82,15 +83,18 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 - **登录限流**：判定顺序固定为**账号维度在前、IP 维度在后**，账号采用 `ratelimit.Reserve` 预约与幂等退还；保持 `Allow(key) (bool, time.Duration)` 签名以便多实例替换。
 - **出站抓取（SSRF 防护）**：所有模块出站 HTTP 抓取一律复用 `internal/httpx/outbound.go`（`httpx.NewSafeHTTPClient` + `httpx.ReadBodyLimited`），禁止在模块内手写 `http.Client`/`Transport` 或 CIDR 黑名单（由 `internal/app/arch_test.go` 守卫）；连接前校验解析出的 IP，重定向逐跳复验，最多 3 跳，服务层通过依赖注入持有客户端以便单测。
 
-### 代码风格
+### 代码风格与自动化守卫
 
-- **Go**：`gofmt` 干净；错误使用 `fmt.Errorf("做什么: %w", err)` 包装；handler 仅 `httpx.WriteJSON` / `httpx.WriteError` 双出口；测试用表驱动，纯逻辑必须有不依赖数据库的测试；复杂报表/估值/指标计算放入无 `pgx`/`net/http` 依赖的 `*_calc.go` 纯函数文件（由 `arch_test.go` 守卫），事务方法只做校验、按外键预索引的只读快照加载与编排；内部函数超过 5–6 个位置参数时收敛为具名请求/规格 struct（如 `bankTxLinkSpec`）并按职责拆分路径。
-- **TypeScript / Vue**：`typescript.strict` 开启，禁 `any`；SSR 取数必须走 `useRequestFetch()` / `useAuthorizedFetch()`（经 `useSessionFetch` 的 `onResponse` 转发续期 Cookie，勿用普通 `$fetch`，勿假定 `useRequestFetch` 有 `.raw`）；跨页状态用 `useState`，不引 Pinia；页面用 `<script setup lang="ts">`，`definePageMeta` 置顶层；回跳仅允许 `p.startsWith('/') && !p.startsWith('//')`；401 统一由 `useAuth` / `useAuthorizedFetch` 清状态跳 `/login`，5xx 与网络错误原样抛出；多步骤或复杂状态机的前端业务规则与批次构建下沉至 `app/utils/*.ts` 纯模块由单测直接 `import`，`.vue` 页面仅保留路由、数据加载与步骤壳层，禁止测试读取 `.vue` 源码或使用 `eval`（由 `apps/web/tests/arch-guard.test.mjs` 守卫）。
+详细的 Go / TypeScript / Vue 编码与审查规范见 [CODING_STANDARDS.md](CODING_STANDARDS.md)。以下机械性规则由自动化测试直接守卫：
+
+- **后端（`services/api/internal/app/arch_test.go` & CI）**：`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler 仅走 `httpx.WriteJSON` / `httpx.WriteError` 双出口、模块表隔离。
+- **前端（`apps/web/tests/arch-guard.test.mjs` & CI）**：`typescript.strict`、禁止单测读取 `.vue` 源码或使用 `eval`。
 
 ## 6. 按需阅读索引
 
 | 当前任务 | 先读文档 |
 | --- | --- |
+| 代码审查与编码风格细节 | [CODING_STANDARDS.md](CODING_STANDARDS.md) |
 | 了解功能现状、接口和本地初始化 | [README.md](README.md) |
 | 改动记账导入或对账 | [账单解析](apps/web/app/utils/ledger-statement.ts)、[账本路由](services/api/internal/modules/ledger/routes.go)及同模块测试 |
 | 改动资产页面、估值、趋势、汇率或关联流水 | [资产页面与接口](README.md#个人资产)、[资产前端请求](apps/web/app/composables/useLedgerAssets.ts)、[资产概览服务](services/api/internal/modules/ledger/assets_overview_service.go)、[资产迁移](services/api/migrations/0013_ledger_assets.sql) |

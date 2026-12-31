@@ -261,27 +261,32 @@ type transactionSums struct {
 	income, expense, refund int64
 }
 
-const transactionBusinessJoin = `
+const cashflowBusinessJoin = `
 	LEFT JOIN ledger_tx_business_links l ON l.book_id = t.book_id AND l.transaction_id = t.id
 	LEFT JOIN ledger_loan_repayments lr ON lr.book_id = t.book_id AND l.business_type = 'loan_repayment' AND lr.id = l.business_id`
 
-const transactionSumColumns = `
+// cashflowSumColumns 返回统一收支口径的 (income, expense, refund) 聚合列，
+// 依赖调用方在 FROM 子句中包含 cashflowBusinessJoin（表别名为 t、l、lr）。
+// includeLoanInterestExpr 为 SQL 布尔表达式（如 "TRUE" 或 "$4::boolean"）。
+func cashflowSumColumns(includeLoanInterestExpr string) string {
+	return `
 	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'income' AND l.transaction_id IS NULL), 0)::bigint,
 	COALESCE(sum(CASE WHEN l.business_type = 'loan_repayment' THEN COALESCE(lr.interest_minor, 0) ELSE t.amount_minor END)
-		FILTER (WHERE t.kind = 'expense' AND (l.transaction_id IS NULL OR l.business_type = 'loan_repayment')), 0)::bigint,
+		FILTER (WHERE t.kind = 'expense' AND (l.transaction_id IS NULL OR (` + includeLoanInterestExpr + ` AND l.business_type = 'loan_repayment'))), 0)::bigint,
 	COALESCE(sum(t.amount_minor) FILTER (WHERE t.kind = 'refund' AND l.transaction_id IS NULL), 0)::bigint`
+}
 
 func sumTransactions(ctx context.Context, tx pgx.Tx, bookID string, f TransactionFilter) (transactionSums, error) {
 	var s transactionSums
-	err := tx.QueryRow(ctx, `SELECT `+transactionSumColumns+`
-		FROM ledger_transactions t `+transactionBusinessJoin+` WHERE `+filterTransactions,
+	err := tx.QueryRow(ctx, `SELECT `+cashflowSumColumns("TRUE")+`
+		FROM ledger_transactions t `+cashflowBusinessJoin+` WHERE `+filterTransactions,
 		bookID, f.Month+"-01", f.AccountID, f.CategoryID, f.Kind, f.Currency).Scan(&s.income, &s.expense, &s.refund)
 	return s, err
 }
 
 func reportMonthSums(ctx context.Context, tx pgx.Tx, bookID, firstMonth, lastMonth, currency string) (map[string]transactionSums, error) {
-	rows, err := tx.Query(ctx, `SELECT to_char(t.day, 'YYYY-MM'), `+transactionSumColumns+`
-		FROM ledger_transactions t `+transactionBusinessJoin+`
+	rows, err := tx.Query(ctx, `SELECT to_char(t.day, 'YYYY-MM'), `+cashflowSumColumns("TRUE")+`
+		FROM ledger_transactions t `+cashflowBusinessJoin+`
 		WHERE t.book_id = $1::uuid AND t.day >= $2::text::date AND t.day < ($3::text::date + interval '1 month')
 			AND t.currency = $4 AND t.kind <> 'transfer'
 		GROUP BY 1`, bookID, firstMonth+"-01", lastMonth+"-01", currency)
@@ -307,8 +312,8 @@ type expenseCategorySums struct {
 }
 
 func reportCategorySums(ctx context.Context, tx pgx.Tx, bookID, month, currency string) ([]expenseCategorySums, error) {
-	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, `+transactionSumColumns+`
-		FROM ledger_transactions t `+transactionBusinessJoin+`
+	rows, err := tx.Query(ctx, `SELECT c.id::text, c.name, `+cashflowSumColumns("TRUE")+`
+		FROM ledger_transactions t `+cashflowBusinessJoin+`
 		JOIN ledger_categories c ON c.book_id = t.book_id AND c.id = `+transactionCategory+`
 		WHERE `+filterTransactionMonth+` AND t.kind IN ('expense', 'refund') AND t.currency = $3
 		GROUP BY c.id, c.name`, bookID, month+"-01", currency)

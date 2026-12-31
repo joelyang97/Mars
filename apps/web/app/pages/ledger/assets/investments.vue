@@ -3,7 +3,6 @@ import type {
   AssetCurrency,
   InvestmentAccountDetail,
   InvestmentAssetClass,
-  LinkableTransaction,
 } from '~/utils/ledger-assets'
 import {
   assetCurrencies,
@@ -107,7 +106,24 @@ const detailErr = ref('')
 
 const valForm = reactive({ date: '', value: '', includedTransferIds: [] as string[], note: '' })
 const trForm = reactive({ direction: 'in' as 'in' | 'out', date: '', amount: '', bankAccountId: '', transactionId: '', note: '' })
-const linkableTxs = ref<LinkableTransaction[]>([])
+const {
+  transactions: linkableTxs,
+  load: loadLinkableTxs,
+  clear: clearLinkableTxs,
+} = useLinkableTransactionsLoader({
+  getSelectedId: () => trForm.transactionId,
+  clearSelection: () => { trForm.transactionId = '' },
+})
+
+watch(() => trForm.date, (date) => {
+  if (!activeDetail.value) return
+  trForm.transactionId = ''
+  void loadLinkableTxs(activeDetail.value.account.currency, date)
+})
+
+watch(() => trForm.direction, () => {
+  trForm.transactionId = ''
+})
 const holdForm = reactive({
   assetClass: 'mutual_fund' as InvestmentAssetClass,
   symbol: '',
@@ -146,8 +162,7 @@ async function openDetail(id: string): Promise<void> {
     trForm.bankAccountId = bankAccounts.value[0]?.id ?? ''
     trForm.transactionId = ''
     trForm.note = ''
-    const linkRes = await api.linkableTransactions({ currency: activeDetail.value.account.currency })
-    linkableTxs.value = linkRes.transactions
+    await loadLinkableTxs(activeDetail.value.account.currency, trForm.date)
 
     holdForm.currency = activeDetail.value.account.currency
     holdForm.name = ''
@@ -224,11 +239,9 @@ async function submitTransfer(): Promise<void> {
       note: trForm.note.trim(),
     })
     trForm.amount = ''
-    trForm.transactionId = ''
-    linkableTxs.value = []
+    clearLinkableTxs()
     try {
-      const linkRes = await api.linkableTransactions({ currency: activeDetail.value.account.currency })
-      linkableTxs.value = linkRes.transactions
+      await loadLinkableTxs(activeDetail.value.account.currency, trForm.date)
       await refresh()
     } catch {
       detailErr.value = '投资转账已保存。重新打开详情可刷新可关联流水。'

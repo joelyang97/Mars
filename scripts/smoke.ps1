@@ -171,6 +171,22 @@ function Json-Body([string]$e, [string]$p) { "{`"email`":`"$e`",`"password`":`"$
     Check '/me 返回正确邮箱' ($r.Body -match [regex]::Escape($email)) $r.Body
     Check '/me 不泄露 password_hash' (-not ($r.Body -match 'password')) $r.Body
 
+    $todoBody = '{"kind":"recurring","title":"smoke-monthly","note":"","startDate":"2026-12-01","recurrence":{"type":"monthly_last_day"}}'
+    $r = Invoke-Curl -Method POST -Path '/api/todo/items' -Body $todoBody -Jar
+    $todoId = ''
+    if ($r.Status -eq 201 -and $r.Body) {
+        try { $todoId = ($r.Body | ConvertFrom-Json).item.id } catch {}
+    }
+    Check '新建周期待办 201' (($r.Status -eq 201) -and [bool]$todoId) "$($r.Status) $($r.Body)"
+    $r = Invoke-Curl -Method GET -Path '/api/todo/recurring' -Jar
+    Check '周期规则列表可见新建项' (($r.Status -eq 200) -and ($r.Body -match 'smoke-monthly')) "$($r.Status)"
+    if ($todoId) {
+        $r = Invoke-Curl -Method DELETE -Path "/api/todo/items/$todoId" -Jar
+        Check '删除周期待办 204' ($r.Status -eq 204) "$($r.Status)"
+    } else {
+        Check '删除周期待办 204' $false 'create failed'
+    }
+
     $r = Invoke-Curl -Method POST -Path '/api/auth/login' -Body (Json-Body $email $password) `
         -BaseURL $webBase -Headers @("Origin: $webBase")
     Check '经 Nitro 反代的同源写请求放行' ($r.Status -eq 200) "$($r.Status) $($r.Body)"

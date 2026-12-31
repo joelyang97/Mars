@@ -9,7 +9,7 @@ defineProps<{ title: string }>()
         <NuxtLink to="/" class="ledger-brand" aria-label="MARS 主页">MARS</NuxtLink>
         <nav aria-label="记账导航" class="ledger-nav">
           <NuxtLink to="/ledger" exact-active-class="ledger-current">流水</NuxtLink>
-          <NuxtLink to="/ledger/budget" exact-active-class="ledger-current">预算</NuxtLink>
+          <NuxtLink to="/ledger/budget" active-class="ledger-current">预算</NuxtLink>
           <NuxtLink to="/ledger/reports" exact-active-class="ledger-current">统计</NuxtLink>
           <NuxtLink to="/ledger/assets" active-class="ledger-current">资产</NuxtLink>
           <NuxtLink to="/ledger/accounts" exact-active-class="ledger-current">账户与分类</NuxtLink>

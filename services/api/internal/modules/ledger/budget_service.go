@@ -72,6 +72,9 @@ func (s *Service) Budget(ctx context.Context, userID, month string) (Budget, err
 		if err != nil {
 			return result, err
 		}
+		if err := attachBudgetPlans(ctx, tx, bookID, &result); err != nil {
+			return Budget{}, err
+		}
 		result.ForeignDebtMinor, err = foreignDebtsOn(ctx, tx, bookID, budget.AsOfDate)
 		return result, err
 	})

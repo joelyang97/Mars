@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type {
   AssetCurrency,
-  LinkableTransaction,
   LoanDetail,
   ReceivableDetail,
   ReceivableKind,
@@ -114,8 +113,6 @@ async function submitLoan(): Promise<void> {
 const activeLoan = ref<LoanDetail | null>(null)
 const detailBusy = ref(false)
 const detailErr = ref('')
-const linkableExpenseTxs = ref<LinkableTransaction[]>([])
-const linkableIncomeTxs = ref<LinkableTransaction[]>([])
 
 const repayForm = reactive({
   date: '',
@@ -126,6 +123,16 @@ const repayForm = reactive({
   categoryId: '',
   transactionId: '',
   note: '',
+})
+
+const {
+  transactions: loanLinkableTxs,
+  load: loadLoanLinkableTxs,
+  clear: clearLoanLinkableTxs,
+} = useLinkableTransactionsLoader({
+  kind: 'expense',
+  getSelectedId: () => repayForm.transactionId,
+  clearSelection: () => { repayForm.transactionId = '' },
 })
 
 const adjustForm = reactive({
@@ -164,8 +171,7 @@ async function openLoanDetail(id: string): Promise<void> {
     repayForm.accountId = normalAccounts.value[0]?.id ?? ''
     repayForm.categoryId = activeLoan.value.loan.categoryId ?? expenseCategories.value[0]?.id ?? ''
 
-    const linkRes = await api.linkableTransactions({ kind: 'expense', currency: activeLoan.value.loan.currency })
-    linkableExpenseTxs.value = linkRes.transactions
+    await loadLoanLinkableTxs(activeLoan.value.loan.currency, repayForm.date)
 
     adjustForm.effectiveDate = today
     adjustForm.prepayment = ''
@@ -203,12 +209,12 @@ async function submitRepayment(): Promise<void> {
     detailErr.value = '请输入有效的本金与利息金额'
     return
   }
-  const linkedTx = linkableExpenseTxs.value.find(t => t.id === repayForm.transactionId)
+  const linkedTx = loanLinkableTxs.value.find(t => t.id === repayForm.transactionId)
   detailBusy.value = true
   detailErr.value = ''
   try {
     activeLoan.value = await api.recordLoanRepayment(activeLoan.value.loan.id, {
-      date: linkedTx ? linkedTx.date : repayForm.date,
+      date: repayForm.date,
       periodNo: repayForm.periodNo,
       isPrepayment: false,
       principalMinor: p,
@@ -220,10 +226,9 @@ async function submitRepayment(): Promise<void> {
       note: repayForm.note.trim(),
     })
     syncRepayFormToNextPeriod(activeLoan.value)
-    linkableExpenseTxs.value = []
+    clearLoanLinkableTxs()
     try {
-      const linkRes = await api.linkableTransactions({ kind: 'expense', currency: activeLoan.value.loan.currency })
-      linkableExpenseTxs.value = linkRes.transactions
+      await loadLoanLinkableTxs(activeLoan.value.loan.currency, repayForm.date)
       await refresh()
     } catch {
       detailErr.value = '还款已保存。重新打开详情可刷新可关联流水。'
@@ -293,6 +298,15 @@ const recForm = reactive({
   note: '',
 })
 
+const {
+  transactions: recCreateLinkableTxs,
+  load: loadRecCreateLinkableTxs,
+} = useLinkableTransactionsLoader({
+  kind: 'expense',
+  getSelectedId: () => recForm.transactionId,
+  clearSelection: () => { recForm.transactionId = '' },
+})
+
 async function openCreateReceivable(): Promise<void> {
   recForm.counterparty = ''
   recForm.kind = 'loan_out'
@@ -307,12 +321,7 @@ async function openCreateReceivable(): Promise<void> {
   recForm.note = ''
   recErr.value = ''
   showRecDialog.value = true
-  try {
-    const res = await api.linkableTransactions({ kind: 'expense' })
-    linkableExpenseTxs.value = res.transactions
-  } catch {
-    linkableExpenseTxs.value = []
-  }
+  await loadRecCreateLinkableTxs(recForm.currency, recForm.startDate)
 }
 
 async function submitReceivable(): Promise<void> {
@@ -321,7 +330,7 @@ async function submitReceivable(): Promise<void> {
     recErr.value = '请输入大于零的应收金额'
     return
   }
-  const linkedTx = linkableExpenseTxs.value.find(t => t.id === recForm.transactionId)
+  const linkedTx = recCreateLinkableTxs.value.find(t => t.id === recForm.transactionId)
   recBusy.value = true
   recErr.value = ''
   try {
@@ -330,7 +339,7 @@ async function submitReceivable(): Promise<void> {
       kind: recForm.kind,
       currency: recForm.currency,
       principalMinor: minor,
-      startDate: linkedTx ? linkedTx.date : recForm.startDate,
+      startDate: recForm.startDate,
       dueDate: recForm.dueDate || null,
       isOpening: recForm.isOpening,
       accountId: recForm.isOpening ? '' : (linkedTx ? linkedTx.accountId : recForm.accountId),
@@ -359,6 +368,16 @@ const recEvForm = reactive({
   note: '',
 })
 
+const {
+  transactions: recEventLinkableTxs,
+  load: loadRecEventLinkableTxs,
+  clear: clearRecEventLinkableTxs,
+} = useLinkableTransactionsLoader({
+  kind: 'income',
+  getSelectedId: () => recEvForm.transactionId,
+  clearSelection: () => { recEvForm.transactionId = '' },
+})
+
 async function openRecDetail(id: string): Promise<void> {
   detailErr.value = ''
   detailBusy.value = true
@@ -371,8 +390,7 @@ async function openRecDetail(id: string): Promise<void> {
     recEvForm.lossCategoryId = expenseCategories.value[0]?.id ?? ''
     recEvForm.transactionId = ''
     recEvForm.note = ''
-    const linkRes = await api.linkableTransactions({ kind: 'income', currency: activeRec.value.receivable.currency })
-    linkableIncomeTxs.value = linkRes.transactions
+    await loadRecEventLinkableTxs(activeRec.value.receivable.currency, recEvForm.date)
   } catch (err: unknown) {
     detailErr.value = ledgerError(err, '读取应收款详情失败')
   } finally {
@@ -387,13 +405,13 @@ async function submitRecEvent(): Promise<void> {
     detailErr.value = '请输入大于零的金额'
     return
   }
-  const linkedTx = recEvForm.kind === 'writeoff' ? undefined : linkableIncomeTxs.value.find(t => t.id === recEvForm.transactionId)
+  const linkedTx = recEvForm.kind === 'writeoff' ? undefined : recEventLinkableTxs.value.find(t => t.id === recEvForm.transactionId)
   detailBusy.value = true
   detailErr.value = ''
   try {
     activeRec.value = await api.recordReceivableEvent(activeRec.value.receivable.id, {
       kind: recEvForm.kind,
-      date: linkedTx ? linkedTx.date : recEvForm.date,
+      date: recEvForm.date,
       amountMinor: minor,
       accountId: recEvForm.kind === 'writeoff' ? '' : (linkedTx ? linkedTx.accountId : recEvForm.accountId),
       lossCategoryId: recEvForm.kind === 'writeoff' ? recEvForm.lossCategoryId : '',
@@ -403,10 +421,9 @@ async function submitRecEvent(): Promise<void> {
     })
     recEvForm.transactionId = ''
     recEvForm.amount = hidden.value ? '' : ledgerMinorInput(activeRec.value.receivable.remainingMinor, activeRec.value.receivable.currency)
-    linkableIncomeTxs.value = []
+    clearRecEventLinkableTxs()
     try {
-      const linkRes = await api.linkableTransactions({ kind: 'income', currency: activeRec.value.receivable.currency })
-      linkableIncomeTxs.value = linkRes.transactions
+      await loadRecEventLinkableTxs(activeRec.value.receivable.currency, recEvForm.date)
       await refresh()
     } catch {
       detailErr.value = '应收变动已保存。重新打开详情可刷新可关联流水。'
@@ -417,6 +434,24 @@ async function submitRecEvent(): Promise<void> {
     detailBusy.value = false
   }
 }
+
+watch(() => repayForm.date, (date) => {
+  if (!activeLoan.value) return
+  repayForm.transactionId = ''
+  void loadLoanLinkableTxs(activeLoan.value.loan.currency, date)
+})
+
+watch([() => recForm.startDate, () => recForm.currency], ([date, currency]) => {
+  if (!showRecDialog.value) return
+  recForm.transactionId = ''
+  void loadRecCreateLinkableTxs(currency, date)
+})
+
+watch(() => recEvForm.date, (date) => {
+  if (!activeRec.value) return
+  recEvForm.transactionId = ''
+  void loadRecEventLinkableTxs(activeRec.value.receivable.currency, date)
+})
 </script>
 
 <template>
@@ -618,7 +653,7 @@ async function submitRecEvent(): Promise<void> {
             关联已导入/已有银行扣款流水（可选，选中后不重复扣款）
             <select v-model="repayForm.transactionId">
               <option value="">不关联已有流水（按上方扣款账户新建）</option>
-              <option v-for="tx in linkableExpenseTxs" :key="tx.id" :value="tx.id">
+              <option v-for="tx in loanLinkableTxs" :key="tx.id" :value="tx.id">
                 {{ tx.date }} · {{ tx.accountName }} · {{ formatAssetMoney(tx.amountMinor, tx.currency, hidden) }} {{ tx.note ? `(${tx.note})` : '' }}
               </option>
             </select>
@@ -762,7 +797,7 @@ async function submitRecEvent(): Promise<void> {
             关联已有银行扣款流水（可选，避免重复扣款）
             <select v-model="recForm.transactionId">
               <option value="">不关联已有流水（按上方付款账户新建）</option>
-              <option v-for="tx in linkableExpenseTxs" :key="tx.id" :value="tx.id">
+              <option v-for="tx in recCreateLinkableTxs" :key="tx.id" :value="tx.id">
                 {{ tx.date }} · {{ tx.accountName }} · {{ formatAssetMoney(tx.amountMinor, tx.currency, hidden) }} {{ tx.note ? `(${tx.note})` : '' }}
               </option>
             </select>
@@ -820,7 +855,7 @@ async function submitRecEvent(): Promise<void> {
             关联已有银行入账流水（可选，避免重复入账）
             <select v-model="recEvForm.transactionId">
               <option value="">不关联已有流水（按上方收款账户新建）</option>
-              <option v-for="tx in linkableIncomeTxs" :key="tx.id" :value="tx.id">
+              <option v-for="tx in recEventLinkableTxs" :key="tx.id" :value="tx.id">
                 {{ tx.date }} · {{ tx.accountName }} · {{ formatAssetMoney(tx.amountMinor, tx.currency, hidden) }} {{ tx.note ? `(${tx.note})` : '' }}
               </option>
             </select>

@@ -205,3 +205,126 @@ func TestFormatRecurrenceSummary(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestPreviewOccurrences(t *testing.T) {
+	tests := []struct {
+		name  string
+		spec  ScheduleSpec
+		count int
+		want  []string
+	}{
+		{
+			name: "yearly feb 29 clamps to feb 28 in non-leap years and keeps feb 29 in leap year",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceYearly, Month: 2, Day: 29},
+				StartDate: "2027-01-01",
+			},
+			count: 4,
+			want:  []string{"2027-02-28", "2028-02-29", "2029-02-28", "2030-02-28"},
+		},
+		{
+			name: "daily starting on 2100-12-31 does not emit 2101 dates",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceDaily, Interval: 1},
+				StartDate: "2100-12-31",
+			},
+			count: 4,
+			want:  []string{"2100-12-31"},
+		},
+		{
+			name: "daily with activeFrom preserves anchor phase",
+			spec: ScheduleSpec{
+				Rule:       RecurrenceRule{Type: RecurrenceDaily, Interval: 3},
+				StartDate:  "2026-12-01",
+				ActiveFrom: "2026-12-05",
+			},
+			count: 4,
+			want:  []string{"2026-12-07", "2026-12-10", "2026-12-13", "2026-12-16"},
+		},
+		{
+			name: "respects endDate when fewer than count occurrences exist",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceDaily, Interval: 3},
+				StartDate: "2026-12-01",
+				EndDate:   "2026-12-05",
+			},
+			count: 4,
+			want:  []string{"2026-12-01", "2026-12-04"},
+		},
+		{
+			name: "lunar yearly last day (Chuxi) previews exact solar dates",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceLunarYearlyLastDay},
+				StartDate: "2026-01-01",
+			},
+			count: 4,
+			want:  []string{"2026-02-16", "2027-02-05", "2028-01-25", "2029-02-12"},
+		},
+		{
+			name: "lunar monthly day includes leap month",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceLunarMonthlyDay, Day: 1},
+				StartDate: "2025-06-20",
+			},
+			count: 3,
+			want:  []string{"2025-06-25", "2025-07-25", "2025-08-23"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := PreviewOccurrences(tc.spec, tc.count)
+			if err != nil {
+				t.Fatalf("PreviewOccurrences returned error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreviewOccurrences_Invalid(t *testing.T) {
+	invalidCases := []struct {
+		name string
+		spec ScheduleSpec
+	}{
+		{
+			name: "yearly april 31",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceYearly, Month: 4, Day: 31},
+				StartDate: "2026-01-01",
+			},
+		},
+		{
+			name: "yearly feb 30",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceYearly, Month: 2, Day: 30},
+				StartDate: "2026-01-01",
+			},
+		},
+		{
+			name: "endDate before startDate",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceDaily, Interval: 1},
+				StartDate: "2026-12-10",
+				EndDate:   "2026-12-01",
+			},
+		},
+		{
+			name: "interval exceeds 365",
+			spec: ScheduleSpec{
+				Rule:      RecurrenceRule{Type: RecurrenceDaily, Interval: 366},
+				StartDate: "2026-01-01",
+			},
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := PreviewOccurrences(tc.spec, 4); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

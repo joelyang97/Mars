@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"io/fs"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -179,4 +180,128 @@ func findImportAliases(file *ast.File, target string) map[string]bool {
 		aliases[parts[len(parts)-1]] = true
 	}
 	return aliases
+}
+
+// TestHandlersUseHttpxDualExit 守卫所有业务模块 handler 出口仅为 httpx.WriteJSON /
+// httpx.WriteError，禁止直接调用 ResponseWriter.WriteHeader 或 Write（会绕过 nosniff 等统一头）。
+func TestHandlersUseHttpxDualExit(t *testing.T) {
+	modulesRoot := filepath.Join("..", "modules")
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		if d.Name() != "handler.go" && !strings.HasSuffix(d.Name(), "_handler.go") {
+			return nil
+		}
+
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", path, err)
+		}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if sel.Sel.Name == "WriteHeader" || sel.Sel.Name == "Write" {
+				pos := fset.Position(call.Pos())
+				t.Errorf("%s:%d: handler 禁止直接调用 %s()，请统一使用 httpx.WriteJSON / httpx.WriteError", path, pos.Line, sel.Sel.Name)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 modules 目录失败: %v", err)
+	}
+}
+
+// TestModuleTableOwnership 守卫 ADR 0001 模块表隔离红线：
+// 任何业务模块的非测试 SQL 不得直接读写其他模块拥有的表（如 auth.users / auth.sessions / todo_* / rss_* / ledger_*）。
+func TestModuleTableOwnership(t *testing.T) {
+	modulesRoot := filepath.Join("..", "modules")
+	fset := token.NewFileSet()
+
+	// 表名或前缀 -> 唯一归属模块
+	exactOwner := map[string]string{
+		"users":           "auth",
+		"sessions":        "auth",
+		"user_time_zones": "worldclock",
+	}
+	prefixOwner := []struct {
+		prefix string
+		owner  string
+	}{
+		{"rss_", "rss"},
+		{"todo_", "todo"},
+		{"ledger_", "ledger"},
+	}
+
+	sqlTableRe := regexp.MustCompile(`(?i)\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?`)
+
+	ownerOf := func(table string) string {
+		tLower := strings.ToLower(table)
+		if owner, ok := exactOwner[tLower]; ok {
+			return owner
+		}
+		for _, p := range prefixOwner {
+			if strings.HasPrefix(tLower, p.prefix) {
+				return p.owner
+			}
+		}
+		return ""
+	}
+
+	err := filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(modulesRoot, path)
+		if err != nil {
+			return err
+		}
+		mod := strings.Split(filepath.ToSlash(rel), "/")[0]
+
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", path, err)
+		}
+
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			raw, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			for _, m := range sqlTableRe.FindAllStringSubmatch(raw, -1) {
+				table := m[1]
+				owner := ownerOf(table)
+				if owner != "" && owner != mod {
+					pos := fset.Position(lit.Pos())
+					t.Errorf("%s:%d: 模块 %q 禁止跨模块 SQL 访问 %q（归属模块 %q）", path, pos.Line, mod, table, owner)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 modules 目录失败: %v", err)
+	}
 }

@@ -6,7 +6,19 @@ import {
   ledgerMinorInput,
   ledgerMoney,
   parseLedgerMinor,
+  parseMinorAmount,
 } from '../app/utils/ledger.ts'
+import { sharedAssetOnlyMoneyParseCases, sharedLedgerMoneyParseCases } from './ledger-money-cases.mjs'
+
+test('parseLedgerMinor and parseMinorAmount share core boundary cases', () => {
+  for (const tc of sharedLedgerMoneyParseCases) {
+    assert.equal(parseLedgerMinor(tc.input, tc.currency), tc.want, tc.name)
+    assert.equal(parseMinorAmount(tc.input, tc.currency), tc.want, `parseMinorAmount: ${tc.name}`)
+  }
+  for (const tc of sharedAssetOnlyMoneyParseCases) {
+    assert.equal(parseMinorAmount(tc.input, tc.currency), tc.want, `parseMinorAmount: ${tc.name}`)
+  }
+})
 
 test('ledger money round-trips exact cents up to the API limit', () => {
   for (const [text, minor] of [['0.01', 1], ['28.5', 2850], ['-0.02', -2], ['90071992547409.91', Number.MAX_SAFE_INTEGER]]) {

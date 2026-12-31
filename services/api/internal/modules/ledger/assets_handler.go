@@ -32,7 +32,12 @@ func (h *Handler) financialHealth(w http.ResponseWriter, r *http.Request, userID
 
 func (h *Handler) linkableTransactions(w http.ResponseWriter, r *http.Request, userID string) {
 	q := r.URL.Query()
-	list, err := h.service.ListLinkableTransactions(r.Context(), userID, q.Get("kind"), q.Get("accountId"), q.Get("currency"))
+	list, err := h.service.ListLinkableTransactions(r.Context(), userID, LinkableTransactionFilter{
+		Kind:      q.Get("kind"),
+		AccountID: q.Get("accountId"),
+		Currency:  q.Get("currency"),
+		Date:      q.Get("date"),
+	})
 	respond(w, r, http.StatusOK, map[string]any{"transactions": list}, err)
 }
 

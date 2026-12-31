@@ -101,22 +101,6 @@ func equalImportPosting(a, b Transaction) bool {
 		a.ExchangeRate == b.ExchangeRate
 }
 
-func importPostingDelta(t Transaction, fn func(string, int64)) {
-	switch t.Kind {
-	case "transfer":
-		debit := t.DebitAmountMinor
-		if debit == 0 {
-			debit = t.AmountMinor
-		}
-		fn(t.FromAccountID, -debit)
-		fn(t.ToAccountID, t.AmountMinor)
-	case "expense":
-		fn(t.AccountID, -t.AmountMinor)
-	case "income", "refund":
-		fn(t.AccountID, t.AmountMinor)
-	}
-}
-
 func checkImportRefundRoom(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -356,18 +340,18 @@ func computeBalanceImpacts(
 	deltas := make(map[string]int64)
 	var closingDelta int64
 	for _, change := range changes {
-		importPostingDelta(change.old, func(id string, amount int64) {
-			deltas[id] -= amount
-			if closing != nil && id == closing.AccountID && change.old.Date <= closing.Date {
-				closingDelta -= amount
+		for _, p := range accountPostings(change.old) {
+			deltas[p.AccountID] -= p.DeltaMinor
+			if closing != nil && p.AccountID == closing.AccountID && change.old.Date <= closing.Date {
+				closingDelta -= p.DeltaMinor
 			}
-		})
-		importPostingDelta(change.next, func(id string, amount int64) {
-			deltas[id] += amount
-			if closing != nil && id == closing.AccountID && change.next.Date <= closing.Date {
-				closingDelta += amount
+		}
+		for _, p := range accountPostings(change.next) {
+			deltas[p.AccountID] += p.DeltaMinor
+			if closing != nil && p.AccountID == closing.AccountID && change.next.Date <= closing.Date {
+				closingDelta += p.DeltaMinor
 			}
-		})
+		}
 	}
 	balances := make([]ImportAccountImpact, 0, len(deltas))
 	accounts, err := accountsForBook(ctx, tx, bookID)

@@ -15,17 +15,20 @@ type BudgetCategory struct {
 	NetAssignedMinor int64  `json:"netAssignedMinor"`
 	NetUsedMinor     int64  `json:"netUsedMinor"`
 	AvailableMinor   int64  `json:"availableMinor"`
+	PlannedMinor     *int64 `json:"plannedMinor"`
 }
 
 type Budget struct {
-	Book             Book             `json:"book"`
-	Month            string           `json:"month"`
-	AsOfDate         string           `json:"asOfDate"`
-	CanEdit          bool             `json:"canEdit"`
-	BudgetFundsMinor int64            `json:"budgetFundsMinor"`
-	UnassignedMinor  int64            `json:"unassignedMinor"`
-	Categories       []BudgetCategory `json:"categories"`
-	ForeignDebtMinor map[string]int64 `json:"foreignDebtMinor,omitempty"`
+	Book              Book             `json:"book"`
+	Month             string           `json:"month"`
+	AsOfDate          string           `json:"asOfDate"`
+	CanEdit           bool             `json:"canEdit"`
+	BudgetFundsMinor  int64            `json:"budgetFundsMinor"`
+	UnassignedMinor   int64            `json:"unassignedMinor"`
+	HasPlan           bool             `json:"hasPlan"`
+	PlannedTotalMinor int64            `json:"plannedTotalMinor"`
+	Categories        []BudgetCategory `json:"categories"`
+	ForeignDebtMinor  map[string]int64 `json:"foreignDebtMinor,omitempty"`
 }
 
 type BudgetMovementInput struct {
@@ -155,6 +158,7 @@ func applyBudgetTransaction(t Transaction, balances map[string]budgetBalance, fu
 	case "income", "refund":
 		return apply(t.AccountID, t.AmountMinor)
 	case "transfer":
+		// 预算仅统计人民币资金池：外币还款只扣减转出人民币账户的实扣额，不将外币信用卡入账计入预算资金。
 		if t.DebitAmountMinor > 0 {
 			_, err := apply(t.FromAccountID, -t.DebitAmountMinor)
 			return 0, err

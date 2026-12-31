@@ -70,6 +70,12 @@ func TestImportAndBudgetRoutes(t *testing.T) {
 	}
 
 	call(http.MethodGet, "/budget", nil, false, 401)
+	call(http.MethodGet, "/budget/plans", nil, false, 401)
+	call(http.MethodGet, "/budget/plans/year", nil, false, 401)
+	call(http.MethodPut, "/budget/plans", nil, false, 401)
+	call(http.MethodPost, "/budget/plans/copy", nil, false, 401)
+	call(http.MethodPost, "/budget/plans/apply", nil, false, 401)
+	call(http.MethodGet, "/budget/review", nil, false, 401)
 	call(http.MethodPost, "/imports/preview", nil, false, 401)
 	call(http.MethodPost, "/imports/commit", nil, false, 401)
 	if body := call(http.MethodPost, "/imports/preview", map[string]bool{"extra": true}, true, 400); !bytes.Contains(body, []byte("validation_failed")) {
@@ -129,4 +135,149 @@ func TestLedgerTextLengthLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestListLinkableTransactionsDateFilter(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "linkable_date_filter_user", "linkable_date_filter_user", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	openBank := int64(2000000)
+	bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "工资卡", Preset: "bank_card", OpeningDate: "2026-11-01", OpeningAmountMinor: &openBank,
+	})
+	if err != nil {
+		t.Fatalf("create bankA: %v", err)
+	}
+	expCats, err := svc.Categories(ctx, userID, "expense", false)
+	if err != nil || len(expCats.Categories) == 0 {
+		t.Fatalf("list expense categories: %v", err)
+	}
+	catID := expCats.Categories[0].ID
+
+	txDay10, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 10000,
+		AccountID: bankA.ID, CategoryID: catID, Note: "12月10日可关联",
+	})
+	if err != nil {
+		t.Fatalf("create txDay10: %v", err)
+	}
+	txDay10Linked, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 20000,
+		AccountID: bankA.ID, CategoryID: catID, Note: "12月10日已关联",
+	})
+	if err != nil {
+		t.Fatalf("create txDay10Linked: %v", err)
+	}
+	txDay10Refunded, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 30000,
+		AccountID: bankA.ID, CategoryID: catID, Note: "12月10日有退款",
+	})
+	if err != nil {
+		t.Fatalf("create txDay10Refunded: %v", err)
+	}
+	if _, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "refund", Date: "2026-12-11", AmountMinor: 5000,
+		AccountID: bankA.ID, OriginalExpenseID: txDay10Refunded.ID, Note: "部分退款",
+	}); err != nil {
+		t.Fatalf("create refund: %v", err)
+	}
+	loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+		Name: "消费贷", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 500000, CategoryID: &catID,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+	if _, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+		Date: "2026-12-10", PrincipalMinor: 15000, InterestMinor: 5000,
+		AccountID: bankA.ID, TransactionID: txDay10Linked.ID, TransactionVersion: txDay10Linked.Version,
+	}); err != nil {
+		t.Fatalf("link txDay10Linked: %v", err)
+	}
+	txDay09, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-09", AmountMinor: 12000,
+		AccountID: bankA.ID, CategoryID: catID, Note: "12月9日可关联",
+	})
+	if err != nil {
+		t.Fatalf("create txDay09: %v", err)
+	}
+	txPrevMonth, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-11-30", AmountMinor: 15000,
+		AccountID: bankA.ID, CategoryID: catID, Note: "11月30日可关联",
+	})
+	if err != nil {
+		t.Fatalf("create txPrevMonth: %v", err)
+	}
+
+	cfg := authn.CookieConfig{Name: "test_sid"}
+	session := &authn.SessionMiddleware{Cfg: cfg, Auth: func(context.Context, []byte) (*authn.Principal, time.Time, error) {
+		return &authn.Principal{UserID: userID, Role: "owner"}, time.Time{}, nil
+	}}
+	mux := http.NewServeMux()
+	NewHandler(svc).Register(mux, session.RequireUser)
+
+	get := func(t *testing.T, path string, wantStatus int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/ledger"+path, nil)
+		req.AddCookie(&http.Cookie{Name: cfg.Name, Value: "test-session"})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != wantStatus {
+			t.Fatalf("GET %s: want status %d, got %d (%s)", path, wantStatus, rec.Code, rec.Body.String())
+		}
+		return rec.Body.Bytes()
+	}
+
+	t.Run("filters by exact date when date query param is provided", func(t *testing.T) {
+		var body struct {
+			Transactions []LinkableTransaction `json:"transactions"`
+		}
+		if err := json.Unmarshal(get(t, "/assets/linkable-transactions?kind=expense&date=2026-12-10", http.StatusOK), &body); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if len(body.Transactions) != 1 || body.Transactions[0].ID != txDay10.ID {
+			t.Fatalf("expected only txDay10 (%s), got %+v", txDay10.ID, body.Transactions)
+		}
+	})
+
+	t.Run("preserves backwards-compatible unfiltered list when date is omitted", func(t *testing.T) {
+		var body struct {
+			Transactions []LinkableTransaction `json:"transactions"`
+		}
+		if err := json.Unmarshal(get(t, "/assets/linkable-transactions?kind=expense", http.StatusOK), &body); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		wantIDs := map[string]bool{
+			txDay10.ID:     true,
+			txDay09.ID:     true,
+			txPrevMonth.ID: true,
+		}
+		if len(body.Transactions) != len(wantIDs) {
+			t.Fatalf("expected %d linkable txs, got %d (%+v)", len(wantIDs), len(body.Transactions), body.Transactions)
+		}
+		for _, item := range body.Transactions {
+			if !wantIDs[item.ID] {
+				t.Fatalf("unexpected tx %s in unfiltered result", item.ID)
+			}
+		}
+	})
+
+	t.Run("rejects invalid date with 400 validation_failed", func(t *testing.T) {
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(get(t, "/assets/linkable-transactions?kind=expense&date=2026-13-40", http.StatusBadRequest), &body); err != nil {
+			t.Fatalf("unmarshal error response: %v", err)
+		}
+		if body.Error.Code != "validation_failed" {
+			t.Fatalf("expected validation_failed, got %q", body.Error.Code)
+		}
+	})
 }

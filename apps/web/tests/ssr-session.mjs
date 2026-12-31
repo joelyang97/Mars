@@ -42,6 +42,41 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
       response.end(JSON.stringify({ rules: [] }))
     } else if (incoming.url.startsWith('/api/todo/history')) {
       response.end(JSON.stringify({ items: [], total: 0 }))
+    } else if (incoming.url.startsWith('/api/ledger/budget/plans')) {
+      response.end(JSON.stringify({
+        book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-25', currentMonth: '2026-12' },
+        month: '2027-01', canEdit: true, maxPlanMonth: '2031-12', plannedTotalMinor: 150000,
+        reference: { recentMonths: 3, avgIncomeMinor: 1500000, avgNetExpenseMinor: 420000 },
+        categories: [{ categoryId: 'cat-1', name: '餐饮', archived: false, plannedMinor: 150000, lastMonthPlannedMinor: 150000, lastMonthActualMinor: 120000 }],
+      }))
+    } else if (incoming.url.startsWith('/api/ledger/budget/review')) {
+      response.end(JSON.stringify({
+        book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-25', currentMonth: '2026-12' },
+        scope: 'year', baseline: 'plan', month: null, year: 2026, cutoffMonth: '2026-12',
+        summary: {
+          hasBaseline: true, plannedTotalMinor: 1800000, ytdPlannedMinor: 1800000, remainingPlannedMinor: 0,
+          envelopeTotalMinor: 1800000, actualTotalMinor: 1500000, baselineCoveredActualMinor: 1500000,
+          unplannedActualMinor: 0, unplannedCategoryCount: 0, varianceMinor: 300000, executionRateBps: 8333,
+          overspentCategoryCount: 0, overspentMonthCount: 0,
+        },
+        monthlyTrend: [], categories: [],
+        adjustments: {
+          allocate: { count: 12, amountMinor: 1800000 }, move: { count: 0, amountMinor: 0 },
+          coverOverspending: { count: 0, amountMinor: 0 }, return: { count: 0, amountMinor: 0 },
+          unplannedTotalCount: 0, unplannedTotalAmountMinor: 0, topCategories: [],
+        },
+        carryover: {
+          asOfMonth: '2026-12', totalEndingCarryoverMinor: 300000, budgetFundsMinor: 2000000,
+          carryoverShareBps: 1500, topCategories: [], stagnantCategories: [],
+        },
+      }))
+    } else if (incoming.url.startsWith('/api/ledger/budget')) {
+      response.end(JSON.stringify({
+        book: { initialized: true, currency: 'CNY', timeZone: 'Asia/Shanghai', today: '2026-12-25', currentMonth: '2026-12' },
+        month: '2026-12', asOfDate: '2026-12-25', canEdit: true,
+        budgetFundsMinor: 2000000, unassignedMinor: 500000, hasPlan: true, plannedTotalMinor: 150000,
+        categories: [{ categoryId: 'cat-1', name: '餐饮', archived: false, carryoverMinor: 0, netAssignedMinor: 100000, netUsedMinor: 80000, availableMinor: 20000, plannedMinor: 150000 }],
+      }))
     } else if (incoming.url.startsWith('/api/ledger/assets/')) {
       assetRequests.push(incoming.url)
       if (incoming.url === '/api/ledger/assets/overview') {
@@ -148,4 +183,15 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
   assert.ok(assetsHTML.includes('>¥1,234.56</'), 'SSR 应显示资产概览')
   assert.ok(assetsHTML.includes('正在加载净资产趋势'), 'SSR 应先渲染趋势占位')
   assert.deepEqual(assetRequests, ['/api/ledger/assets/overview'])
+
+  for (const [path, marker] of [
+    ['/ledger/budget', '按计划一键拨款'],
+    ['/ledger/budget/plan', '预算计划'],
+    ['/ledger/budget/review', '预算复盘'],
+  ]) {
+    const page = await fetch(origin + path, authenticated)
+    assert.equal(page.status, 200, path)
+    const html = await page.text()
+    assert.ok(html.includes(marker), `${path} SSR 应渲染 ${marker}`)
+  }
 })

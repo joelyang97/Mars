@@ -199,6 +199,13 @@ type LinkableTransaction struct {
 	Version      int64  `json:"version"`
 }
 
+type LinkableTransactionFilter struct {
+	Kind      string
+	AccountID string
+	Currency  string
+	Date      string
+}
+
 // --- P1 Loans ---
 
 type Loan struct {
