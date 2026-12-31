@@ -7,6 +7,7 @@ import type {
 } from '~/utils/ledger-assets'
 import {
   assetCurrencies,
+  buildLinkableTransactionQuery,
   formatAssetMoney,
   formatSignedAssetMoney,
   investmentAssetClasses,
@@ -108,6 +109,39 @@ const detailErr = ref('')
 const valForm = reactive({ date: '', value: '', includedTransferIds: [] as string[], note: '' })
 const trForm = reactive({ direction: 'in' as 'in' | 'out', date: '', amount: '', bankAccountId: '', transactionId: '', note: '' })
 const linkableTxs = ref<LinkableTransaction[]>([])
+let linkSeq = 0
+
+async function loadLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
+  const seq = ++linkSeq
+  const query = buildLinkableTransactionQuery({ currency, date })
+  if (!query) {
+    linkableTxs.value = []
+    trForm.transactionId = ''
+    return
+  }
+  try {
+    const res = await api.linkableTransactions(query)
+    if (seq !== linkSeq) return
+    linkableTxs.value = res.transactions
+    if (trForm.transactionId && !res.transactions.some(t => t.id === trForm.transactionId)) {
+      trForm.transactionId = ''
+    }
+  } catch {
+    if (seq !== linkSeq) return
+    linkableTxs.value = []
+    trForm.transactionId = ''
+  }
+}
+
+watch(() => trForm.date, (date) => {
+  if (!activeDetail.value) return
+  trForm.transactionId = ''
+  void loadLinkableTxs(activeDetail.value.account.currency, date)
+})
+
+watch(() => trForm.direction, () => {
+  trForm.transactionId = ''
+})
 const holdForm = reactive({
   assetClass: 'mutual_fund' as InvestmentAssetClass,
   symbol: '',
@@ -146,8 +180,7 @@ async function openDetail(id: string): Promise<void> {
     trForm.bankAccountId = bankAccounts.value[0]?.id ?? ''
     trForm.transactionId = ''
     trForm.note = ''
-    const linkRes = await api.linkableTransactions({ currency: activeDetail.value.account.currency })
-    linkableTxs.value = linkRes.transactions
+    await loadLinkableTxs(activeDetail.value.account.currency, trForm.date)
 
     holdForm.currency = activeDetail.value.account.currency
     holdForm.name = ''
@@ -227,8 +260,7 @@ async function submitTransfer(): Promise<void> {
     trForm.transactionId = ''
     linkableTxs.value = []
     try {
-      const linkRes = await api.linkableTransactions({ currency: activeDetail.value.account.currency })
-      linkableTxs.value = linkRes.transactions
+      await loadLinkableTxs(activeDetail.value.account.currency, trForm.date)
       await refresh()
     } catch {
       detailErr.value = '投资转账已保存。重新打开详情可刷新可关联流水。'

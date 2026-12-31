@@ -11,6 +11,7 @@ import type {
   InvestmentAssetClass,
   InvestmentOverview,
   LinkableTransaction,
+  LinkableTransactionQuery,
   Loan,
   LoanDetail,
   NetWorthChange,
@@ -44,7 +45,7 @@ export function useLedgerAssets() {
       fetch<NetWorthChange>(`${base}/net-worth-change`, { query: { startDate, endDate }, signal }),
     health: (date?: string, signal?: AbortSignal) =>
       fetch<FinancialHealth>(`${base}/health`, { query: date ? { date } : undefined, signal }),
-    linkableTransactions: (query?: { kind?: 'expense' | 'income'; accountId?: string; currency?: AssetCurrency }, signal?: AbortSignal) =>
+    linkableTransactions: (query?: LinkableTransactionQuery, signal?: AbortSignal) =>
       fetch<{ transactions: LinkableTransaction[] }>(`${base}/linkable-transactions`, { query, signal }),
 
     // FX

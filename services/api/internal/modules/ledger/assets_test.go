@@ -2173,7 +2173,7 @@ func TestAssetLinkFinalStateBudgetValidationIntegration(t *testing.T) {
 			t.Fatalf("expected atomic rollback of linked receivable event, got events=%d remaining=%d",
 				len(detail.Events), detail.Receivable.RemainingMinor)
 		}
-		linkable, err := svc.ListLinkableTransactions(ctx, userID, "income", bankA.ID, "CNY")
+		linkable, err := svc.ListLinkableTransactions(ctx, userID, "income", bankA.ID, "CNY", "")
 		if err != nil {
 			t.Fatalf("list linkable transactions: %v", err)
 		}
@@ -2309,6 +2309,173 @@ func TestAssetLinkFinalStateBudgetValidationIntegration(t *testing.T) {
 		row, ok := budget.category(catLoan.ID)
 		if !ok || row.NetUsedMinor != 500000 || row.AvailableMinor != -500000 {
 			t.Fatalf("expected catLoan NetUsedMinor=500000 AvailableMinor=-500000, got %+v (ok=%v)", row, ok)
+		}
+	})
+}
+
+func TestAssetLinkExistingTransactionSameDayValidation(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai)
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "asset_same_day_user", "asset_same_day_user", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return now }
+
+	openBank := int64(2000000)
+	bankA, err := svc.CreateAccount(ctx, userID, AccountInput{
+		Name: "工资卡", Preset: "bank_card", OpeningDate: "2026-11-01", OpeningAmountMinor: &openBank,
+	})
+	if err != nil {
+		t.Fatalf("create bankA: %v", err)
+	}
+	expCats, err := svc.Categories(ctx, userID, "expense", false)
+	if err != nil || len(expCats.Categories) == 0 {
+		t.Fatalf("list expense categories: %v", err)
+	}
+	incCats, err := svc.Categories(ctx, userID, "income", false)
+	if err != nil || len(incCats.Categories) == 0 {
+		t.Fatalf("list income categories: %v", err)
+	}
+
+	assertValidationFailed := func(t *testing.T, err error) {
+		t.Helper()
+		var appErr *errs.Error
+		if !errors.As(err, &appErr) {
+			t.Fatalf("expected *errs.Error, got %v", err)
+		}
+		if appErr.Status != http.StatusBadRequest || appErr.Code != "validation_failed" {
+			t.Fatalf("expected 400 validation_failed, got status=%d code=%q msg=%q", appErr.Status, appErr.Code, appErr.Message)
+		}
+		if strings.TrimSpace(appErr.Message) == "" {
+			t.Fatalf("expected non-empty Chinese validation message")
+		}
+	}
+
+	loan, err := svc.CreateLoan(ctx, userID, LoanInput{
+		Name: "车贷", Mode: "manual", StartDate: "2026-11-01", InitialPrincipalMinor: 1000000,
+		CategoryID: &expCats.Categories[0].ID,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+
+	txSameMonthDiffDay, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-09", AmountMinor: 100000,
+		AccountID: bankA.ID, CategoryID: expCats.Categories[0].ID, Note: "同月跨日扣款",
+	})
+	if err != nil {
+		t.Fatalf("create txSameMonthDiffDay: %v", err)
+	}
+	txCrossMonth, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-11-30", AmountMinor: 100000,
+		AccountID: bankA.ID, CategoryID: expCats.Categories[0].ID, Note: "跨月扣款",
+	})
+	if err != nil {
+		t.Fatalf("create txCrossMonth: %v", err)
+	}
+	txSameDay, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+		Kind: "expense", Date: "2026-12-10", AmountMinor: 100000,
+		AccountID: bankA.ID, CategoryID: expCats.Categories[0].ID, Note: "同日扣款",
+	})
+	if err != nil {
+		t.Fatalf("create txSameDay: %v", err)
+	}
+
+	t.Run("rejects same-month different-day linking and rolls back", func(t *testing.T) {
+		_, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-10", PrincipalMinor: 80000, InterestMinor: 20000,
+			AccountID: bankA.ID, TransactionID: txSameMonthDiffDay.ID, TransactionVersion: txSameMonthDiffDay.Version,
+		})
+		assertValidationFailed(t, err)
+
+		detail, err := svc.LoanDetail(ctx, userID, loan.ID)
+		if err != nil {
+			t.Fatalf("loan detail: %v", err)
+		}
+		if len(detail.Repayments) != 0 {
+			t.Fatalf("expected rollback with 0 repayments, got %d", len(detail.Repayments))
+		}
+	})
+
+	t.Run("rejects cross-month linking and rolls back", func(t *testing.T) {
+		_, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-10", PrincipalMinor: 80000, InterestMinor: 20000,
+			AccountID: bankA.ID, TransactionID: txCrossMonth.ID, TransactionVersion: txCrossMonth.Version,
+		})
+		assertValidationFailed(t, err)
+
+		detail, err := svc.LoanDetail(ctx, userID, loan.ID)
+		if err != nil {
+			t.Fatalf("loan detail: %v", err)
+		}
+		if len(detail.Repayments) != 0 {
+			t.Fatalf("expected rollback with 0 repayments, got %d", len(detail.Repayments))
+		}
+	})
+
+	t.Run("allows exact same-day linking", func(t *testing.T) {
+		detail, err := svc.RecordLoanRepayment(ctx, userID, loan.ID, LoanRepaymentInput{
+			Date: "2026-12-10", PrincipalMinor: 80000, InterestMinor: 20000,
+			AccountID: bankA.ID, TransactionID: txSameDay.ID, TransactionVersion: txSameDay.Version,
+		})
+		if err != nil {
+			t.Fatalf("expected same-day link to succeed, got %v", err)
+		}
+		if len(detail.Repayments) != 1 || detail.Repayments[0].TransactionID == nil || *detail.Repayments[0].TransactionID != txSameDay.ID {
+			t.Fatalf("unexpected repayment detail: %+v", detail.Repayments)
+		}
+	})
+
+	t.Run("enforces same-day rule on receivable collect linking", func(t *testing.T) {
+		rec, err := svc.CreateReceivable(ctx, userID, ReceivableInput{
+			Counterparty: "朋友甲", Kind: "loan_out", Currency: "CNY",
+			PrincipalMinor: 50000, StartDate: "2026-11-10", IsOpening: true,
+		})
+		if err != nil {
+			t.Fatalf("create receivable: %v", err)
+		}
+		incDiffDay, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "income", Date: "2026-12-11", AmountMinor: 50000,
+			AccountID: bankA.ID, CategoryID: incCats.Categories[0].ID, Note: "跨日回款",
+		})
+		if err != nil {
+			t.Fatalf("create incDiffDay: %v", err)
+		}
+		incSameDay, err := svc.CreateTransaction(ctx, userID, uuid.NewString(), TransactionInput{
+			Kind: "income", Date: "2026-12-12", AmountMinor: 50000,
+			AccountID: bankA.ID, CategoryID: incCats.Categories[0].ID, Note: "同日回款",
+		})
+		if err != nil {
+			t.Fatalf("create incSameDay: %v", err)
+		}
+
+		_, err = svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+			Kind: "collect", Date: "2026-12-12", AmountMinor: 50000,
+			AccountID: bankA.ID, TransactionID: incDiffDay.ID, TransactionVersion: incDiffDay.Version,
+		})
+		assertValidationFailed(t, err)
+
+		recDetail, err := svc.ReceivableDetail(ctx, userID, rec.ID)
+		if err != nil {
+			t.Fatalf("receivable detail: %v", err)
+		}
+		if len(recDetail.Events) != 0 {
+			t.Fatalf("expected rollback with 0 receivable events, got %d", len(recDetail.Events))
+		}
+
+		recDetail, err = svc.RecordReceivableEvent(ctx, userID, rec.ID, ReceivableEventInput{
+			Kind: "collect", Date: "2026-12-12", AmountMinor: 50000,
+			AccountID: bankA.ID, TransactionID: incSameDay.ID, TransactionVersion: incSameDay.Version,
+		})
+		if err != nil {
+			t.Fatalf("expected same-day receivable collect link to succeed, got %v", err)
+		}
+		if len(recDetail.Events) != 1 || recDetail.Receivable.RemainingMinor != 0 {
+			t.Fatalf("unexpected receivable detail: %+v", recDetail)
 		}
 	})
 }

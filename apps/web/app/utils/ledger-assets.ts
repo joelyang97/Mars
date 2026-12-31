@@ -234,6 +234,13 @@ export interface LinkableTransaction {
   version: number
 }
 
+export interface LinkableTransactionQuery {
+  kind?: 'expense' | 'income'
+  accountId?: string
+  currency?: AssetCurrency
+  date?: string
+}
+
 export interface Loan {
   id: string
   name: string
@@ -555,6 +562,23 @@ export function formatSignedAssetMoney(minor: number, currency: AssetCurrency = 
 
 export function parseAssetMinor(value: string, currency: AssetCurrency = 'CNY'): number | null {
   return parseMinorAmount(value, currency)
+}
+
+export function buildLinkableTransactionQuery(input: {
+  kind?: 'expense' | 'income'
+  accountId?: string
+  currency?: AssetCurrency
+  date: string
+}): LinkableTransactionQuery | null {
+  const date = input.date.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return null
+  }
+  const query: LinkableTransactionQuery = { date }
+  if (input.kind) query.kind = input.kind
+  if (input.accountId) query.accountId = input.accountId
+  if (input.currency) query.currency = input.currency
+  return query
 }
 
 function csvEscape(v: string): string {
