@@ -1,4 +1,4 @@
-import type { LedgerAccount, LedgerCurrency, LedgerKind, LedgerPreset } from './ledger'
+import type { LedgerAccount, LedgerCategory, LedgerCategoryKind, LedgerCurrency, LedgerKind, LedgerPreset } from './ledger'
 
 export const importSources = {
   alipay: { label: '支付宝', accept: '.csv', guide: '我的 → 账单 → 开具交易流水证明 → 用于个人对账。选择解压后的 CSV。' },
@@ -457,6 +457,15 @@ export async function readLedgerStatementAuto(file: File, preferredSource?: Impo
   }
   const statement = await parseLedgerStatement(file.name, source, password, buffer ?? await file.arrayBuffer(), csv)
   return { source, statement }
+}
+
+export function defaultStatementCategory(
+  categories: readonly LedgerCategory[],
+  kind: LedgerCategoryKind,
+  name: string,
+): string {
+  const list = categories.filter(category => category.kind === kind && !category.archived)
+  return list.find(category => category.name === name)?.id || list[0]?.id || ''
 }
 
 export function guessAccountForFunding(accounts: LedgerAccount[], name: string, currency: LedgerCurrency, source: ImportSource): string {

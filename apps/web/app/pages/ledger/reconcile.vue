@@ -1,41 +1,35 @@
 <script setup lang="ts">
-import type { LedgerAccount, LedgerAccountKind, LedgerCurrency } from '~/utils/ledger'
+import type { ReconcileFileQueueItem } from '~/components/LedgerReconcileSetupStep.vue'
+import type { ReconcileDiffTab } from '~/components/LedgerReconcileReviewStep.vue'
 import {
-  ledgerAccountLabel,
+  formatLedgerAccountBalance,
+  formatSignedLedgerMoney,
   ledgerError,
-  ledgerKindLabels,
   ledgerMinorInput,
-  ledgerMoney,
-  ledgerTransactionAccounts,
-  ledgerTransactionLabel,
-  ledgerTransactionMoney,
   parseLedgerMinor,
 } from '~/utils/ledger'
 import type {
   AccountSourceStream,
   ImportSource,
   ParsedStatementFile,
-  Statement,
 } from '~/utils/ledger-statement'
 import {
   autoAssignAccountSources,
-  importSources,
+  defaultStatementCategory,
   mergeAccountStatements,
   readLedgerStatement,
   readLedgerStatementAuto,
   statementCoverage,
 } from '~/utils/ledger-statement'
 import type { CrossAccountTransferPair } from '~/utils/ledger-reconcile'
-import {
-  reconciliationFitsRequest,
-  statementSignedDelta,
-} from '~/utils/ledger-reconcile'
+import { reconciliationFitsRequest } from '~/utils/ledger-reconcile'
 import type {
   AccountReviewState,
   AccountScopeConfig,
   BuildBatchContext,
   DiscrepancyAction,
   ExtraAction,
+  MissingEdit,
   ReconcileCommitContext,
 } from '~/utils/ledger-reconcile-workflow'
 import {
@@ -44,8 +38,6 @@ import {
   detectActiveCrossTransferPairs,
   initAccountReviewState,
   pendingTransferSources as findPendingTransferSources,
-  transferPairForIn as findTransferPairForIn,
-  transferPairForOut as findTransferPairForOut,
 } from '~/utils/ledger-reconcile-workflow'
 
 definePageMeta({ middleware: 'auth' })
@@ -60,26 +52,6 @@ const { data: options, error: optionsError, refresh: refreshOptions } = await us
 })
 
 type Step = 'setup' | 'scope' | 'review' | 'done'
-type DiffTab = 'issues' | 'matched' | 'blocked' | 'all'
-
-interface FileQueueItem {
-  id: string
-  file: File
-  fileName: string
-  source: ImportSource | 'auto'
-  resolvedSource?: ImportSource
-  password: string
-  status: 'parsing' | 'ready' | 'needs_input' | 'error'
-  error?: string
-  statement?: Statement
-}
-
-const groupLabels: Record<LedgerAccountKind, string> = {
-  bank: '银行卡',
-  wallet: '支付余额',
-  credit: '信用欠款',
-  cash: '现金',
-}
 
 const steps: { id: Step; label: string }[] = [
   { id: 'setup', label: '1. 多选账户与账单' },
@@ -90,7 +62,7 @@ const steps: { id: Step; label: string }[] = [
 const step = ref<Step>('setup')
 const preferredSource = ref<ImportSource | 'auto'>('auto')
 const selectedAccountIds = reactive(new Set<string>())
-const fileQueue = ref<FileQueueItem[]>([])
+const fileQueue = ref<ReconcileFileQueueItem[]>([])
 const scopeConfigs = ref<AccountScopeConfig[]>([])
 const spendCategory = ref('')
 const incomeCategory = ref('')
@@ -100,8 +72,7 @@ const pageError = ref('')
 
 const reviewStates = ref<AccountReviewState[]>([])
 const activeAccountId = ref('')
-const diffTab = ref<DiffTab>('issues')
-const expandedKey = ref('')
+const diffTab = ref<ReconcileDiffTab>('issues')
 const submitting = ref(false)
 const submittingProgress = ref('')
 const sessionBatchId = ref('')
@@ -112,11 +83,8 @@ const accounts = computed(() => options.value?.accounts || [])
 const activeAccounts = computed(() => accounts.value.filter(a => !a.archived))
 const accountById = computed(() => new Map(accounts.value.map(a => [a.id, a])))
 const categories = computed(() => options.value?.categories || [])
-const categoriesOf = (kind: string) => categories.value.filter(c => c.kind === kind && !c.archived)
-
-const accountGroups = computed(() => (Object.entries(groupLabels) as [LedgerAccountKind, string][])
-  .map(([kind, label]) => ({ kind, label, accounts: activeAccounts.value.filter(a => a.kind === kind) }))
-  .filter(g => g.accounts.length > 0))
+const selectedAccountIdList = computed(() => Array.from(selectedAccountIds))
+const selectedAccounts = computed(() => activeAccounts.value.filter(a => selectedAccountIds.has(a.id)))
 
 const parsedFiles = computed<ParsedStatementFile[]>(() => fileQueue.value.flatMap(item =>
   item.status === 'ready' && item.statement && item.resolvedSource
@@ -145,18 +113,11 @@ const allAvailableStreams = computed(() => {
   return streams
 })
 
-const selectedAccounts = computed(() => activeAccounts.value.filter(a => selectedAccountIds.has(a.id)))
-
-function defaultCategory(kind: 'expense' | 'income', name: string): string {
-  const list = categoriesOf(kind)
-  return list.find(c => c.name === name)?.id || list[0]?.id || ''
-}
-
 // 初始化预选账户（支持从账户页 ?accountId=... 跳转）和默认分类
 watch(options, (value) => {
   if (!value) return
-  if (!spendCategory.value) spendCategory.value = defaultCategory('expense', '其他支出')
-  if (!incomeCategory.value) incomeCategory.value = defaultCategory('income', '其他收入')
+  if (!spendCategory.value) spendCategory.value = defaultStatementCategory(value.categories, 'expense', '其他支出')
+  if (!incomeCategory.value) incomeCategory.value = defaultStatementCategory(value.categories, 'income', '其他收入')
   if (selectedAccountIds.size === 0) {
     const queryAccount = typeof route.query.accountId === 'string' ? route.query.accountId : ''
     if (queryAccount && value.accounts.some(a => a.id === queryAccount && !a.archived)) {
@@ -169,18 +130,6 @@ watch(options, (value) => {
 
 function accountName(id: string | undefined): string {
   return (id && accountById.value.get(id)?.name) || '账户'
-}
-
-function formatAccountBalance(amount: number, account: LedgerAccount | undefined): string {
-  if (account?.kind === 'credit') {
-    return (amount < 0 ? '待还 ' : '可抵扣 ') + ledgerMoney(Math.abs(amount), account.currency)
-  }
-  return ledgerMoney(amount, account?.currency)
-}
-
-function formatSigned(amount: number, currency: LedgerCurrency = 'CNY'): string {
-  if (amount === 0) return '余额不变'
-  return (amount > 0 ? '+' : '') + ledgerMoney(amount, currency)
 }
 
 function toggleAccount(id: string): void {
@@ -197,7 +146,7 @@ function toggleAllAccounts(): void {
   }
 }
 
-async function parseQueueItem(item: FileQueueItem): Promise<void> {
+async function parseQueueItem(item: ReconcileFileQueueItem): Promise<void> {
   item.status = 'parsing'
   item.error = undefined
   try {
@@ -222,7 +171,7 @@ async function parseQueueItem(item: FileQueueItem): Promise<void> {
 async function handleSelectFiles(files: File[]): Promise<void> {
   pageError.value = ''
   for (const file of files) {
-    const item: FileQueueItem = reactive({
+    const item: ReconcileFileQueueItem = reactive({
       id: crypto.randomUUID(),
       file,
       fileName: file.name,
@@ -239,10 +188,21 @@ function removeFile(id: string): void {
   fileQueue.value = fileQueue.value.filter(item => item.id !== id)
 }
 
-async function changeFileSource(item: FileQueueItem, event: Event): Promise<void> {
-  if (!(event.target instanceof HTMLSelectElement)) return
-  item.source = event.target.value as ImportSource | 'auto'
+async function changeFileSource(id: string, source: ImportSource | 'auto'): Promise<void> {
+  const item = fileQueue.value.find(entry => entry.id === id)
+  if (!item) return
+  item.source = source
   await parseQueueItem(item)
+}
+
+function updateFilePassword(id: string, password: string): void {
+  const item = fileQueue.value.find(entry => entry.id === id)
+  if (item) item.password = password
+}
+
+async function retryParseFile(id: string): Promise<void> {
+  const item = fileQueue.value.find(entry => entry.id === id)
+  if (item) await parseQueueItem(item)
 }
 
 function recomputeConfig(config: AccountScopeConfig): void {
@@ -294,20 +254,26 @@ function enterScopeStep(): void {
   step.value = 'scope'
 }
 
-function addManualStream(config: AccountScopeConfig, event: Event): void {
-  if (!(event.target instanceof HTMLSelectElement) || !event.target.value) return
-  const streamId = event.target.value
-  event.target.value = ''
-  if (config.streams.some(s => s.id === streamId)) return
+function addManualStream(accountId: string, streamId: string): void {
+  const config = scopeConfigs.value.find(cfg => cfg.accountId === accountId)
+  if (!config || config.streams.some(s => s.id === streamId)) return
   const found = allAvailableStreams.value.find(s => s.id === streamId)
   if (!found) return
   config.streams.push({ ...found, selected: true })
   recomputeConfig(config)
 }
 
-function toggleStream(config: AccountScopeConfig, stream: AccountSourceStream): void {
+function toggleStream(accountId: string, streamId: string): void {
+  const config = scopeConfigs.value.find(cfg => cfg.accountId === accountId)
+  const stream = config?.streams.find(s => s.id === streamId)
+  if (!config || !stream) return
   stream.selected = !stream.selected
   recomputeConfig(config)
+}
+
+function updateScopeField(accountId: string, field: 'startDate' | 'endDate' | 'closingInput', value: string): void {
+  const config = scopeConfigs.value.find(cfg => cfg.accountId === accountId)
+  if (config) config[field] = value
 }
 
 function configScope(config: AccountScopeConfig): 'full' | 'partial' {
@@ -318,10 +284,12 @@ function configScope(config: AccountScopeConfig): 'full' | 'partial' {
 
 const participatingConfigs = computed(() => scopeConfigs.value.filter(cfg => cfg.streams.some(s => s.selected)))
 
-const scopeOpeningRisks = computed(() => participatingConfigs.value.filter(cfg => {
-  const account = accountById.value.get(cfg.accountId)
-  return Boolean(account && account.openingAmountMinor !== 0 && cfg.startDate === account.openingDate && !checkedOpening.has(cfg.accountId))
-}))
+const scopeOpeningRiskIds = computed(() => participatingConfigs.value
+  .filter(cfg => {
+    const account = accountById.value.get(cfg.accountId)
+    return Boolean(account && account.openingAmountMinor !== 0 && cfg.startDate === account.openingDate && !checkedOpening.has(cfg.accountId))
+  })
+  .map(cfg => cfg.accountId))
 
 function parseClosingMinor(config: AccountScopeConfig): number | undefined {
   const raw = config.closingInput.trim()
@@ -333,6 +301,10 @@ function parseClosingMinor(config: AccountScopeConfig): number | undefined {
   return account.kind === 'credit' ? -Math.abs(minor) : minor
 }
 
+function hasAccountIssues(state: AccountReviewState): boolean {
+  return state.diff.discrepancies.length > 0 || state.diff.missingInSystem.length > 0 || state.diff.extraInSystem.length > 0
+}
+
 async function startReconcile(): Promise<void> {
   if (loadingSnapshots.value) return
   pageError.value = ''
@@ -341,7 +313,7 @@ async function startReconcile(): Promise<void> {
     pageError.value = '请至少为一个账户勾选对应的账单来源。'
     return
   }
-  if (scopeOpeningRisks.value.length > 0) {
+  if (scopeOpeningRiskIds.value.length > 0) {
     pageError.value = '请先确认涉及账户期初日的核对勾选。'
     return
   }
@@ -379,24 +351,7 @@ async function startReconcile(): Promise<void> {
 }
 
 const crossTransferPairs = computed<CrossAccountTransferPair[]>(() => detectActiveCrossTransferPairs(reviewStates.value))
-
-function transferPairForOut(accountId: string, billKey: string): CrossAccountTransferPair | undefined {
-  return findTransferPairForOut(crossTransferPairs.value, accountId, billKey)
-}
-
-function transferPairForIn(accountId: string, billKey: string): CrossAccountTransferPair | undefined {
-  return findTransferPairForIn(crossTransferPairs.value, accountId, billKey)
-}
-
 const activeReview = computed(() => reviewStates.value.find(r => r.accountId === activeAccountId.value))
-
-function hasAccountIssues(state: AccountReviewState): boolean {
-  return state.diff.discrepancies.length > 0 || state.diff.missingInSystem.length > 0 || state.diff.extraInSystem.length > 0
-}
-
-function accountIssueCount(state: AccountReviewState): number {
-  return state.diff.discrepancies.length + state.diff.missingInSystem.length + state.diff.extraInSystem.length
-}
 
 function buildBatchContext(): BuildBatchContext {
   return {
@@ -431,9 +386,7 @@ async function refreshPreviewForState(state: AccountReviewState, signal?: AbortS
   state.previewError = ''
   try {
     const result = await api.previewReconciliation(batch, signal)
-    if (!signal?.aborted) {
-      state.preview = result
-    }
+    if (!signal?.aborted) state.preview = result
   } catch (cause) {
     if (!signal?.aborted) {
       state.preview = undefined
@@ -462,54 +415,6 @@ watch(
     })()
   },
 )
-
-function accountBalanceImpacts(state: AccountReviewState) {
-  if (state.preview?.balances?.length) return state.preview.balances
-  const account = accountById.value.get(state.accountId)
-  if (!account) return []
-  return [{
-    accountId: account.id,
-    currency: account.currency,
-    beforeMinor: state.preview?.beforeBalanceMinor ?? account.balanceMinor,
-    afterMinor: state.preview?.afterBalanceMinor ?? account.balanceMinor,
-  }]
-}
-
-function accountClosingInfo(state: AccountReviewState) {
-  if (!state.preview || state.preview.statementBalanceMinor === undefined) return undefined
-  return {
-    accountId: state.accountId,
-    date: state.config.endDate,
-    amountMinor: state.preview.statementBalanceMinor,
-    projectedMinor: state.preview.projectedClosingMinor,
-  }
-}
-
-function previewRowByKey(state: AccountReviewState, key: string) {
-  return state.preview?.rows.find(r => r.key === key)
-}
-
-function previewDeleteById(state: AccountReviewState, id: string) {
-  return state.preview?.deletes.find(d => d.transactionId === id)
-}
-
-function issueLabel(code: string | undefined): string {
-  switch (code) {
-    case 'before_opening': return '早于账户期初日，请先在账户页校准'
-    case 'refund_original': return '请选择对应的原支出'
-    case 'refund_limit': return '所选退款合计超过原支出金额'
-    case 'currency': return '账单与账户币种不匹配'
-    case 'same_target': return '同批已存在指向同一笔流水的操作'
-    case 'missing_target': return '目标流水已变化，请刷新快照'
-    case 'kind_changed': return '交易类型不一致，请选择「删旧建新」'
-    case 'has_refunds': return '该支出已有关联退款，不能单独删除（请保留或同时删除退款）'
-    case 'business_link': return '请先解除该流水的资产关联'
-    case 'wrong_account': return '流水未涉及当前对账账户'
-    case 'invalid_fields': return '请核对日期、账户、分类或汇率'
-    case 'ledger_rules': return '不符合现有记账规则'
-    default: return ''
-  }
-}
 
 const workflowCommitContext: ReconcileCommitContext = {
   api,
@@ -586,21 +491,15 @@ async function confirmAllAccounts(): Promise<void> {
   }
 }
 
-function resetAll(): void {
-  fileQueue.value = []
-  scopeConfigs.value = []
-  reviewStates.value = []
-  activeAccountId.value = ''
-  pageError.value = ''
-  step.value = 'setup'
+function selectReviewAccount(accountId: string): void {
+  activeAccountId.value = accountId
+  const target = reviewStates.value.find(item => item.accountId === accountId)
+  if (target) diffTab.value = hasAccountIssues(target) ? 'issues' : 'matched'
 }
 
-const unsettledCount = computed(() => reviewStates.value.filter(r => !r.settled).length)
-
-function setMissingSelected(key: string, event: Event): void {
-  const current = activeReview.value
-  const edit = current?.missingEdits[key]
-  if (edit && event.target instanceof HTMLInputElement) edit.selected = event.target.checked
+function updateMissingEdit(billKey: string, patch: Partial<MissingEdit>): void {
+  const edit = activeReview.value?.missingEdits[billKey]
+  if (edit) Object.assign(edit, patch)
 }
 
 function setDiscrepancyAction(id: string, action: DiscrepancyAction): void {
@@ -611,11 +510,19 @@ function setExtraAction(id: string, action: ExtraAction): void {
   if (activeReview.value) activeReview.value.extraActions[id] = action
 }
 
-function setUnlinkChecked(key: string, event: Event): void {
-  if (activeReview.value && event.target instanceof HTMLInputElement) {
-    activeReview.value.unlinkKeys[key] = !event.target.checked
-  }
+function setUnlinkKey(billKey: string, unlinked: boolean): void {
+  if (activeReview.value) activeReview.value.unlinkKeys[billKey] = unlinked
 }
+
+function resetAll(): void {
+  fileQueue.value = []
+  scopeConfigs.value = []
+  reviewStates.value = []
+  activeAccountId.value = ''
+  pageError.value = ''
+  step.value = 'setup'
+}
+
 const settledResults = computed(() => reviewStates.value.flatMap(r => (r.settled ? [{ state: r, result: r.settled }] : [])))
 const changedAccountCount = computed(() => settledResults.value.filter(({ result }) =>
   result.reconciliation.createdCount + result.reconciliation.updatedCount + result.reconciliation.deletedCount > 0,
@@ -650,591 +557,65 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
       <button class="ledger-button" type="button" @click="refreshOptions()">重试</button>
     </p>
 
-    <!-- STEP 1: 多选账户 + 多份账单文件 -->
-    <section v-if="step === 'setup'" class="ledger-stack">
-      <div class="reconcile-card ledger-stack">
-        <div class="ledger-section-head">
-          <div>
-            <h2>选择要对账的账户（可多选）</h2>
-            <p class="ledger-muted">支持同时勾选多个账户联合对账，各账户独立追踪对账截止日与余额。</p>
-          </div>
-          <div class="ledger-actions">
-            <span class="reconcile-tag" data-tone="accent">已选 {{ selectedAccountIds.size }} 个账户</span>
-            <button v-if="activeAccounts.length > 1" class="ledger-button" type="button" @click="toggleAllAccounts">
-              {{ selectedAccountIds.size === activeAccounts.length ? '仅留 1 个' : '全选' }}
-            </button>
-          </div>
-        </div>
+    <LedgerReconcileSetupStep
+      v-if="step === 'setup'"
+      v-model:preferred-source="preferredSource"
+      :active-accounts="activeAccounts"
+      :selected-account-ids="selectedAccountIdList"
+      :file-queue="fileQueue"
+      :parsed-file-count="parsedFiles.length"
+      :submitting="submitting"
+      :has-options-error="Boolean(optionsError)"
+      @toggle-account="toggleAccount"
+      @toggle-all-accounts="toggleAllAccounts"
+      @select-files="handleSelectFiles"
+      @change-file-source="changeFileSource"
+      @update-file-password="updateFilePassword"
+      @retry-parse-file="retryParseFile"
+      @remove-file="removeFile"
+      @next="enterScopeStep"
+    />
 
-        <p v-if="!activeAccounts.length" class="ledger-empty">
-          还没有未归档账户。<NuxtLink to="/ledger/accounts">去账户与分类新建账户</NuxtLink>
-        </p>
+    <LedgerReconcileScopeStep
+      v-else-if="step === 'scope'"
+      v-model:spend-category="spendCategory"
+      v-model:income-category="incomeCategory"
+      :accounts="accounts"
+      :categories="categories"
+      :scope-configs="scopeConfigs"
+      :scope-opening-risk-ids="scopeOpeningRiskIds"
+      :all-available-streams="allAvailableStreams"
+      :today="options?.today || ''"
+      :loading-snapshots="loadingSnapshots"
+      @confirm-opening="checkedOpening.add($event)"
+      @toggle-stream="toggleStream"
+      @add-manual-stream="addManualStream"
+      @update-scope-field="updateScopeField"
+      @prev="step = 'setup'"
+      @start="startReconcile"
+    />
 
-        <div v-for="group in accountGroups" :key="group.kind" class="ledger-stack">
-          <h3 class="group-heading">{{ group.label }}</h3>
-          <div class="account-check-grid">
-            <label
-              v-for="account in group.accounts"
-              :key="account.id"
-              class="account-check-card"
-              :data-checked="selectedAccountIds.has(account.id)"
-            >
-              <input
-                type="checkbox"
-                :checked="selectedAccountIds.has(account.id)"
-                @change="toggleAccount(account.id)"
-              >
-              <div class="account-check-body">
-                <div class="ledger-section-head">
-                  <strong>{{ ledgerAccountLabel(account) }}</strong>
-                  <span class="ledger-amount">{{ formatAccountBalance(account.balanceMinor, account) }}</span>
-                </div>
-                <small class="ledger-muted">
-                  {{ account.lastReconciledDate ? `上次全量对账至 ${account.lastReconciledDate}` : '尚未完成全量对账' }}
-                </small>
-              </div>
-            </label>
-          </div>
-        </div>
-      </div>
-
-      <LedgerStatementPicker
-        v-model:source="preferredSource"
-        heading="导入外部账单文件（支持多文件）"
-        multiple
-        :disabled="submitting"
-        @select-files="handleSelectFiles"
-      />
-
-      <div v-if="fileQueue.length" class="reconcile-card ledger-stack">
-        <div class="ledger-section-head">
-          <h2>已添加账单文件（{{ fileQueue.length }}）</h2>
-          <span class="ledger-muted">已成功解析 {{ parsedFiles.length }} 份 · 同渠道多月重叠流水将自动去重</span>
-        </div>
-        <article v-for="item in fileQueue" :key="item.id" class="file-row">
-          <div class="file-row-head">
-            <div>
-              <strong>{{ item.fileName }}</strong>
-              <p v-if="item.status === 'ready' && item.statement" class="ledger-muted">
-                共 {{ item.statement.rows.length }} 行
-                <template v-if="item.statement.dateRange"> · {{ item.statement.dateRange.start }} ~ {{ item.statement.dateRange.end }}</template>
-                <template v-if="item.statement.fundingSummary.length"> · {{ item.statement.fundingSummary.map(f => `${f.funding}(${f.count}笔)`).join('、') }}</template>
-              </p>
-              <p v-else-if="item.status === 'parsing'" class="ledger-muted">正在浏览器本地解析…</p>
-              <p v-else class="ledger-error">{{ item.error }}</p>
-            </div>
-            <div class="ledger-actions">
-              <span
-                class="reconcile-tag"
-                :data-tone="item.status === 'ready' ? 'success' : item.status === 'parsing' ? 'neutral' : 'warn'"
-              >{{ item.status === 'ready' ? '已解析' : item.status === 'parsing' ? '解析中' : '待处理' }}</span>
-              <select
-                class="compact-select"
-                aria-label="选择渠道"
-                :value="item.resolvedSource || item.source"
-                @change="changeFileSource(item, $event)"
-              >
-                <option value="auto">自动识别</option>
-                <option v-for="(info, key) in importSources" :key="key" :value="key">{{ info.label }}</option>
-              </select>
-              <button class="ledger-button ledger-button-danger" type="button" @click="removeFile(item.id)">移除</button>
-            </div>
-          </div>
-          <div v-if="item.status === 'needs_input' && (item.source === 'bocom' || item.fileName.toLowerCase().endsWith('.pdf'))" class="ledger-actions">
-            <input v-model="item.password" class="compact-input" type="password" placeholder="输入交行 PDF 打开密码" autocomplete="off">
-            <button class="ledger-button" type="button" @click="parseQueueItem(item)">解锁解析</button>
-          </div>
-        </article>
-      </div>
-
-      <div class="reconcile-footer">
-        <p class="ledger-muted">文件仅在浏览器本地读取解析。</p>
-        <button
-          class="ledger-button ledger-button-primary"
-          type="button"
-          :disabled="!selectedAccountIds.size || !parsedFiles.length || !!optionsError"
-          @click="enterScopeStep"
-        >下一步：映射来源与范围</button>
-      </div>
-    </section>
-
-    <!-- STEP 2: 按账户映射来源、区间与期末余额 -->
-    <section v-else-if="step === 'scope'" class="ledger-stack">
-      <div v-if="scopeOpeningRisks.length" class="reconcile-card ledger-stack">
-        <h2>核对期初余额</h2>
-        <label v-for="cfg in scopeOpeningRisks" :key="cfg.accountId" class="reconcile-check">
-          <input type="checkbox" @change="checkedOpening.add(cfg.accountId)">
-          <span>
-            已核对 {{ accountName(cfg.accountId) }} 的期初余额（期初日 {{ accountById.get(cfg.accountId)?.openingDate }}）未重复包含本次对账起始日流水。
-          </span>
-        </label>
-      </div>
-
-      <div v-for="cfg in scopeConfigs" :key="cfg.accountId" class="reconcile-card ledger-stack">
-        <div class="ledger-section-head">
-          <div class="ledger-actions">
-            <h2>{{ accountName(cfg.accountId) }}</h2>
-            <span class="reconcile-tag" :data-tone="configScope(cfg) === 'full' ? 'accent' : 'warn'">
-              {{ configScope(cfg) === 'full' ? '全量对账' : '渠道核对（部分）' }}
-            </span>
-            <span v-if="cfg.duplicateRemovedCount > 0" class="reconcile-tag" data-tone="success">
-              多文件已合并去重 {{ cfg.duplicateRemovedCount }} 笔
-            </span>
-          </div>
-          <span class="ledger-amount">
-            当前 {{ formatAccountBalance(accountById.get(cfg.accountId)?.balanceMinor || 0, accountById.get(cfg.accountId)) }}
-          </span>
-        </div>
-
-        <p v-if="configScope(cfg) === 'partial' && cfg.streams.some(s => s.selected)" class="reconcile-banner" data-tone="warn">
-          未导入该账户的官方全量明细，本次采用「渠道核对（部分）」模式：仅核对账单内流水，不会将其他渠道的系统流水误判为系统多记，也不会更新账户的全量对账截止日。
-        </p>
-
-        <div class="ledger-stack">
-          <div v-if="cfg.streams.length" class="stream-chips">
-            <label v-for="stream in cfg.streams" :key="stream.id" class="stream-chip" :data-selected="stream.selected">
-              <input type="checkbox" :checked="stream.selected" @change="toggleStream(cfg, stream)">
-              <span>
-                {{ stream.fileName }} · {{ stream.funding }}（{{ stream.count }} 笔）
-                <small v-if="stream.autoExcludedReason && !stream.selected" class="ledger-muted"> · {{ stream.autoExcludedReason }}</small>
-              </span>
-            </label>
-          </div>
-          <p v-else class="ledger-muted">未自动匹配到该账户的账单来源，可在下方手动关联或暂不参与本次对账。</p>
-
-          <label class="ledger-field compact-field">
-            手动添加账单来源到此账户
-            <select @change="addManualStream(cfg, $event)">
-              <option value="">选择文件与资金来源…</option>
-              <option
-                v-for="s in allAvailableStreams.filter(item => item.currency === accountById.get(cfg.accountId)?.currency && !cfg.streams.some(x => x.id === item.id))"
-                :key="s.id"
-                :value="s.id"
-              >{{ s.fileName }} · {{ s.funding }}（{{ s.count }} 笔 · {{ s.minDate }}~{{ s.maxDate }}）</option>
-            </select>
-          </label>
-        </div>
-
-        <div v-if="cfg.streams.some(s => s.selected)" class="scope-grid">
-          <label class="ledger-field">
-            对账起始日
-            <input v-model="cfg.startDate" type="date" :min="accountById.get(cfg.accountId)?.openingDate" :max="cfg.endDate">
-          </label>
-          <label class="ledger-field">
-            对账截止日
-            <input v-model="cfg.endDate" type="date" :min="cfg.startDate" :max="options?.today">
-          </label>
-          <label class="ledger-field">
-            {{ accountById.get(cfg.accountId)?.kind === 'credit' ? '截止日账单待还（可选）' : '截止日账单期末余额（可选）' }}
-            <input v-model="cfg.closingInput" type="text" inputmode="decimal" placeholder="留空仅核对明细">
-          </label>
-        </div>
-      </div>
-
-      <div class="reconcile-card ledger-stack">
-        <h3>漏记流水默认分类（应用于全部账户）</h3>
-        <div class="ledger-controls">
-          <label class="ledger-field">
-            默认支出分类
-            <select v-model="spendCategory">
-              <option v-for="c in categoriesOf('expense')" :key="c.id" :value="c.id">{{ c.name }}</option>
-            </select>
-          </label>
-          <label class="ledger-field">
-            默认收入分类
-            <select v-model="incomeCategory">
-              <option v-for="c in categoriesOf('income')" :key="c.id" :value="c.id">{{ c.name }}</option>
-            </select>
-          </label>
-        </div>
-      </div>
-
-      <div class="reconcile-footer">
-        <button class="ledger-button" type="button" :disabled="loadingSnapshots" @click="step = 'setup'">上一步</button>
-        <button
-          class="ledger-button ledger-button-primary"
-          type="button"
-          :disabled="loadingSnapshots || !participatingConfigs.length"
-          @click="startReconcile"
-        >{{ loadingSnapshots ? '正在拉取快照并比对…' : `开始双向比对（${participatingConfigs.length} 个账户）` }}</button>
-      </div>
-    </section>
-
-    <!-- STEP 3: 多账户双向核对工作台 -->
-    <section v-else-if="step === 'review' && activeReview" class="ledger-stack" :aria-busy="submitting">
-      <!-- 顶部多账户切换条 -->
-      <div class="acct-switcher" role="tablist" aria-label="对账账户切换">
-        <button
-          v-for="item in reviewStates"
-          :key="item.accountId"
-          type="button"
-          role="tab"
-          class="acct-pill"
-          :aria-selected="item.accountId === activeAccountId"
-          @click="activeAccountId = item.accountId; diffTab = hasAccountIssues(item) ? 'issues' : 'matched'"
-        >
-          <div class="ledger-section-head">
-            <strong>{{ accountName(item.accountId) }}</strong>
-            <span
-              class="reconcile-tag"
-              :data-tone="item.settled ? 'success' : hasAccountIssues(item) ? 'warn' : 'success'"
-            >
-              {{ item.settled ? '已确认 ✓' : hasAccountIssues(item) ? `有出入 ${accountIssueCount(item)}` : '无出入 ✓' }}
-            </span>
-          </div>
-          <div class="ledger-section-head">
-            <small class="ledger-muted">{{ item.scope === 'full' ? '全量' : '部分' }} · {{ item.config.startDate }} ~ {{ item.config.endDate }}</small>
-            <small v-if="item.preview" class="ledger-amount">
-              {{ formatSigned(item.preview.afterBalanceMinor - item.preview.beforeBalanceMinor, accountById.get(item.accountId)?.currency) }}
-            </small>
-          </div>
-        </button>
-      </div>
-
-      <!-- 当前账户状态横幅 -->
-      <div v-if="activeReview.settled" class="reconcile-banner" data-tone="success">
-        「{{ accountName(activeReview.accountId) }}」已完成对账确认。
-      </div>
-      <div v-else-if="!hasAccountIssues(activeReview)" class="reconcile-banner" data-tone="success">
-        <strong>账单与系统流水完全一致，无出入。</strong>
-        经你确认后将完成本次对账并标记已对账，<strong>账户余额保持不变</strong>。
-      </div>
-      <div v-else class="reconcile-banner" data-tone="warn">
-        <strong>发现 {{ accountIssueCount(activeReview) }} 笔有出入的账单</strong>
-        （漏记 {{ activeReview.diff.missingInSystem.length }} · 疑似错记 {{ activeReview.diff.discrepancies.length }} · 系统多记 {{ activeReview.diff.extraInSystem.length }}）。
-        请核对处理方式，确认后将同步入账并更新余额。
-      </div>
-
-      <p v-if="activeReview.previewError" class="ledger-error" role="alert">{{ activeReview.previewError }}</p>
-      <p v-if="submittingProgress" class="ledger-muted" role="status">{{ submittingProgress }}</p>
-
-      <div class="reconcile-review">
-        <!-- 左侧差异核对明细 -->
-        <div class="reconcile-card">
-          <div class="ledger-section-head">
-            <h2>{{ accountName(activeReview.accountId) }} · 核对明细</h2>
-            <span class="ledger-muted">{{ activeReview.config.startDate }} ~ {{ activeReview.config.endDate }}</span>
-          </div>
-
-          <div class="reconcile-tabs" role="group" aria-label="明细筛选">
-            <button class="ledger-button" type="button" :aria-pressed="diffTab === 'issues'" @click="diffTab = 'issues'">
-              有出入 {{ accountIssueCount(activeReview) }}
-            </button>
-            <button class="ledger-button" type="button" :aria-pressed="diffTab === 'matched'" @click="diffTab = 'matched'">
-              已一致 {{ activeReview.diff.matched.length + activeReview.diff.matchedUnlinked.length }}
-            </button>
-            <button class="ledger-button" type="button" :aria-pressed="diffTab === 'all'" @click="diffTab = 'all'">
-              全部
-            </button>
-          </div>
-
-          <!-- 有出入：漏记 / 错记 / 多记 -->
-          <template v-if="diffTab === 'issues' || diffTab === 'all'">
-            <!-- 漏记 -->
-            <article v-for="bill in activeReview.diff.missingInSystem" :key="'miss-' + bill.key" class="diff-row">
-              <div class="diff-row-main">
-                <input
-                  type="checkbox"
-                  :checked="Boolean(activeReview.missingEdits[bill.key]?.selected)"
-                  :disabled="Boolean(activeReview.settled) || submitting || Boolean(transferPairForIn(activeReview.accountId, bill.key))"
-                  @change="setMissingSelected(bill.key, $event)"
-                >
-                <div>
-                  <strong>{{ bill.note || '账单流水' }}</strong>
-                  <p class="ledger-muted">
-                    {{ bill.date }} · {{ bill.sourceFileName || '导出账单' }} · 漏记（账单有、系统无）
-                  </p>
-                  <p v-if="transferPairForOut(activeReview.accountId, bill.key)" class="reconcile-hint">
-                    跨账户联动转账：将向「{{ accountName(transferPairForOut(activeReview.accountId, bill.key)?.toAccountId) }}」创建 1 笔转账，对端自动关联防重。
-                  </p>
-                  <p v-else-if="transferPairForIn(activeReview.accountId, bill.key)" class="reconcile-hint">
-                    跨账户联动转账：将由「{{ accountName(transferPairForIn(activeReview.accountId, bill.key)?.fromAccountId) }}」侧创建，本侧随后自动关联。
-                  </p>
-                  <p v-if="bill.issue && !activeReview.missingEdits[bill.key]?.accepted" class="ledger-error">{{ bill.issue }}</p>
-                  <p v-if="previewRowByKey(activeReview, bill.key)?.issue" class="ledger-error">
-                    {{ issueLabel(previewRowByKey(activeReview, bill.key)?.issue) }}
-                  </p>
-                </div>
-                <div class="diff-row-end">
-                  <strong class="ledger-amount" :class="statementSignedDelta(bill) < 0 ? 'ledger-expense' : 'ledger-income'">
-                    {{ formatSigned(statementSignedDelta(bill), bill.currency) }}
-                  </strong>
-                  <div class="ledger-actions">
-                    <span
-                      class="reconcile-tag"
-                      :data-tone="transferPairForIn(activeReview.accountId, bill.key) ? 'accent' : activeReview.missingEdits[bill.key]?.selected ? 'success' : 'neutral'"
-                    >
-                      {{ transferPairForIn(activeReview.accountId, bill.key) ? '对端联动' : activeReview.missingEdits[bill.key]?.selected ? '将导入' : '跳过' }}
-                    </span>
-                    <button
-                      v-if="!activeReview.settled && !transferPairForIn(activeReview.accountId, bill.key)"
-                      class="text-link-button"
-                      type="button"
-                      @click="expandedKey = expandedKey === bill.key ? '' : bill.key"
-                    >{{ expandedKey === bill.key ? '收起' : '调整' }}</button>
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="expandedKey === bill.key && activeReview.missingEdits[bill.key]" class="diff-detail ledger-stack">
-                <label v-if="bill.reviewable" class="reconcile-check">
-                  <input v-model="activeReview.missingEdits[bill.key]!.accepted" type="checkbox">
-                  <span>已核对这笔流水的金额与方向</span>
-                </label>
-                <div class="ledger-controls">
-                  <label class="ledger-field">
-                    类型
-                    <select v-model="activeReview.missingEdits[bill.key]!.kind">
-                      <option v-for="(label, k) in ledgerKindLabels" :key="k" :value="k">{{ label }}</option>
-                    </select>
-                  </label>
-                  <label v-if="(activeReview.missingEdits[bill.key]!.kind || bill.kind) === 'expense' || (activeReview.missingEdits[bill.key]!.kind || bill.kind) === 'income'" class="ledger-field">
-                    分类
-                    <select v-model="activeReview.missingEdits[bill.key]!.categoryId">
-                      <option value="">使用默认分类</option>
-                      <option
-                        v-for="cat in categoriesOf((activeReview.missingEdits[bill.key]!.kind || bill.kind) === 'income' ? 'income' : 'expense')"
-                        :key="cat.id"
-                        :value="cat.id"
-                      >{{ cat.name }}</option>
-                    </select>
-                  </label>
-                  <label v-if="(activeReview.missingEdits[bill.key]!.kind || bill.kind) === 'transfer'" class="ledger-field">
-                    对方账户
-                    <select v-model="activeReview.missingEdits[bill.key]!.counterAccountId">
-                      <option value="">请选择对方账户</option>
-                      <option v-for="acc in activeAccounts.filter(a => a.id !== activeAccountId)" :key="acc.id" :value="acc.id">
-                        {{ ledgerAccountLabel(acc) }}
-                      </option>
-                    </select>
-                  </label>
-                  <label v-if="(activeReview.missingEdits[bill.key]!.kind || bill.kind) === 'refund'" class="ledger-field">
-                    原支出 ID（可选）
-                    <input v-model="activeReview.missingEdits[bill.key]!.originalExpenseId" type="text" placeholder="留空按原单号自动关联">
-                  </label>
-                </div>
-              </div>
-            </article>
-
-            <!-- 疑似错记 -->
-            <article v-for="disc in activeReview.diff.discrepancies" :key="disc.id" class="diff-row">
-              <div class="diff-row-main">
-                <span class="diff-icon" data-tone="warn">!</span>
-                <div class="ledger-stack">
-                  <div>
-                    <strong>{{ disc.bill.note || ledgerTransactionLabel(disc.system, categories, accounts) }}</strong>
-                    <p class="ledger-muted">
-                      {{ disc.reason === 'reference_changed' ? '同单号资金信息有变化' : '疑似手工错记（金额或日期有出入）' }}
-                    </p>
-                  </div>
-                  <div class="compare-grid">
-                    <div class="compare-box">
-                      <small class="ledger-muted">系统已有流水</small>
-                      <div>{{ disc.system.date }} · {{ ledgerTransactionLabel(disc.system, categories, accounts) }}</div>
-                      <strong class="ledger-amount">{{ ledgerTransactionMoney(disc.system) }}</strong>
-                      <small v-if="disc.system.note" class="ledger-muted">备注：{{ disc.system.note }}</small>
-                    </div>
-                    <div class="compare-box" data-highlight="true">
-                      <small class="ledger-muted">导出账单记录</small>
-                      <div>{{ disc.bill.date }} · {{ disc.bill.sourceFileName || '账单' }}</div>
-                      <strong class="ledger-amount">{{ formatSigned(statementSignedDelta(disc.bill), disc.bill.currency) }}</strong>
-                      <small v-if="disc.bill.note" class="ledger-muted">{{ disc.bill.note }}</small>
-                    </div>
-                  </div>
-                  <p v-if="previewRowByKey(activeReview, disc.bill.key)?.issue" class="ledger-error">
-                    {{ issueLabel(previewRowByKey(activeReview, disc.bill.key)?.issue) }}
-                  </p>
-                  <p v-if="(disc.bill.kind === 'refund' || disc.bill.kind === 'transfer') && disc.bill.kind !== disc.system.kind" class="ledger-muted">
-                    请保留现有流水，并在流水页核实退款原单或转账对端后处理。
-                  </p>
-                  <div v-if="!activeReview.settled" class="ledger-actions">
-                    <button
-                      v-if="!disc.bill.kind || disc.bill.kind === disc.system.kind"
-                      class="ledger-button"
-                      type="button"
-                      :aria-pressed="activeReview.discrepancyActions[disc.id] === 'update'"
-                      @click="setDiscrepancyAction(disc.id, 'update')"
-                    >以账单修正系统</button>
-                    <button
-                      v-if="disc.bill.kind !== 'refund' && disc.bill.kind !== 'transfer'"
-                      class="ledger-button"
-                      type="button"
-                      :aria-pressed="activeReview.discrepancyActions[disc.id] === 'replace'"
-                      @click="setDiscrepancyAction(disc.id, 'replace')"
-                    >删旧建新</button>
-                    <button
-                      v-if="disc.bill.kind !== 'refund' && disc.bill.kind !== 'transfer'"
-                      class="ledger-button"
-                      type="button"
-                      :aria-pressed="activeReview.discrepancyActions[disc.id] === 'split'"
-                      @click="setDiscrepancyAction(disc.id, 'split')"
-                    >拆开另记</button>
-                    <button
-                      class="ledger-button"
-                      type="button"
-                      :aria-pressed="activeReview.discrepancyActions[disc.id] === 'keep'"
-                      @click="setDiscrepancyAction(disc.id, 'keep')"
-                    >保留系统</button>
-                  </div>
-                </div>
-                <div class="diff-row-end">
-                  <span class="reconcile-tag" data-tone="warn">
-                    {{ activeReview.discrepancyActions[disc.id] === 'update' ? '将修正' : activeReview.discrepancyActions[disc.id] === 'replace' ? '删旧建新' : activeReview.discrepancyActions[disc.id] === 'split' ? '拆开另记' : '保留系统' }}
-                  </span>
-                </div>
-              </div>
-            </article>
-
-            <!-- 系统多记 -->
-            <article v-for="sys in activeReview.diff.extraInSystem" :key="'extra-' + sys.id" class="diff-row">
-              <div class="diff-row-main">
-                <span class="diff-icon" data-tone="danger">−</span>
-                <div>
-                  <strong>{{ ledgerTransactionLabel(sys, categories, accounts) }}<template v-if="sys.note"> · {{ sys.note }}</template></strong>
-                  <p class="ledger-muted">
-                    {{ sys.date }} · {{ ledgerTransactionAccounts(sys, accounts) }} · 系统多记（导出账单中无对应记录）
-                  </p>
-                  <p v-if="sys.hasRefunds" class="ledger-error">该支出有关联退款，不能单独删除。</p>
-                  <p v-if="previewDeleteById(activeReview, sys.id)?.issue" class="ledger-error">
-                    {{ issueLabel(previewDeleteById(activeReview, sys.id)?.issue) }}
-                  </p>
-                  <div v-if="!activeReview.settled" class="ledger-actions">
-                    <button
-                      class="ledger-button ledger-button-danger"
-                      type="button"
-                      :disabled="sys.hasRefunds"
-                      :aria-pressed="activeReview.extraActions[sys.id] === 'delete'"
-                      @click="setExtraAction(sys.id, 'delete')"
-                    >删除该多记流水</button>
-                    <button
-                      class="ledger-button"
-                      type="button"
-                      :aria-pressed="activeReview.extraActions[sys.id] === 'keep'"
-                      @click="setExtraAction(sys.id, 'keep')"
-                    >保留（暂不对账）</button>
-                  </div>
-                </div>
-                <div class="diff-row-end">
-                  <strong class="ledger-amount">{{ ledgerTransactionMoney(sys) }}</strong>
-                  <span class="reconcile-tag" :data-tone="activeReview.extraActions[sys.id] === 'delete' ? 'danger' : 'neutral'">
-                    {{ activeReview.extraActions[sys.id] === 'delete' ? '将删除' : '保留' }}
-                  </span>
-                </div>
-              </div>
-            </article>
-
-            <p v-if="diffTab === 'issues' && !hasAccountIssues(activeReview)" class="ledger-muted">
-              当前账户没有出入项。
-            </p>
-          </template>
-
-          <!-- 已一致：待关联手工流水 + 已核平流水 -->
-          <template v-if="diffTab === 'matched' || diffTab === 'all'">
-            <article v-for="pair in activeReview.diff.matchedUnlinked" :key="'link-' + pair.bill.key" class="diff-row">
-              <div class="diff-row-main">
-                <input
-                  type="checkbox"
-                  :checked="!activeReview.unlinkKeys[pair.bill.key]"
-                  :disabled="Boolean(activeReview.settled) || submitting"
-                  @change="setUnlinkChecked(pair.bill.key, $event)"
-                >
-                <div>
-                  <strong>{{ pair.system.note || ledgerTransactionLabel(pair.system, categories, accounts) }}</strong>
-                  <p class="ledger-muted">
-                    {{ pair.system.date }} · 一致待关联（确认后仅补充账单来源并标记已对账，不改余额）
-                    <template v-if="pair.boundary"> · 跨边界匹配</template>
-                  </p>
-                </div>
-                <div class="diff-row-end">
-                  <strong class="ledger-amount">{{ ledgerTransactionMoney(pair.system) }}</strong>
-                  <span class="reconcile-tag" data-tone="success">一致关联</span>
-                </div>
-              </div>
-            </article>
-
-            <article v-for="pair in activeReview.diff.matched" :key="'match-' + pair.bill.key" class="diff-row">
-              <div class="diff-row-main">
-                <span class="diff-icon" data-tone="success">✓</span>
-                <div>
-                  <strong>{{ pair.system.note || ledgerTransactionLabel(pair.system, categories, accounts) }}</strong>
-                  <p class="ledger-muted">
-                    {{ pair.system.date }} · 已核平
-                    <template v-if="pair.boundary"> · 跨边界匹配</template>
-                  </p>
-                </div>
-                <div class="diff-row-end">
-                  <strong class="ledger-amount">{{ ledgerTransactionMoney(pair.system) }}</strong>
-                  <span class="reconcile-tag" data-tone="neutral">已核平</span>
-                </div>
-              </div>
-            </article>
-
-            <p v-if="activeReview.diff.otherChannel.length" class="ledger-muted other-channel-note">
-              另有 {{ activeReview.diff.otherChannel.length }} 笔其他渠道系统流水已自动保留（渠道核对模式不计为多记）。
-            </p>
-          </template>
-        </div>
-
-        <!-- 右侧共享余额影响面板 -->
-        <LedgerBalanceImpactPanel
-          :accounts="accounts"
-          :impacts="accountBalanceImpacts(activeReview)"
-          :reconciliation="accountClosingInfo(activeReview)"
-          :previewing="activeReview.previewing"
-          footer-note="无出入或仅关联流水时，账户余额保持不变。"
-        >
-          <template v-if="reviewStates.length > 1" #extra>
-            <div class="all-accounts-summary">
-              <h3>全部已选账户变动总览</h3>
-              <dl class="impact-dl">
-                <template v-for="item in reviewStates" :key="item.accountId">
-                  <dt>{{ accountName(item.accountId) }}</dt>
-                  <dd>
-                    <template v-if="item.settled">已确认 ✓</template>
-                    <template v-else-if="item.preview">
-                      {{ formatSigned(item.preview.afterBalanceMinor - item.preview.beforeBalanceMinor, accountById.get(item.accountId)?.currency) }}
-                    </template>
-                    <template v-else>{{ hasAccountIssues(item) ? '待核对' : '余额不变' }}</template>
-                  </dd>
-                </template>
-              </dl>
-            </div>
-          </template>
-        </LedgerBalanceImpactPanel>
-      </div>
-
-      <!-- 底部确认操作栏 -->
-      <div class="reconcile-footer">
-        <button class="ledger-button" type="button" :disabled="submitting" @click="step = 'scope'">上一步</button>
-        <div class="ledger-actions">
-          <button
-            v-if="!activeReview.settled"
-            class="ledger-button"
-            type="button"
-            :disabled="submitting || activeReview.previewing || Boolean(activeReview.preview && !activeReview.preview.ready)"
-            @click="confirmActiveAccount"
-          >
-            {{
-              activeReview.retryCommit
-                ? '重试当前账户提交'
-                : activeReview.preview && activeReview.preview.afterBalanceMinor !== activeReview.preview.beforeBalanceMinor
-                  ? `确认「${accountName(activeReview.accountId)}」（更新余额）`
-                  : `确认「${accountName(activeReview.accountId)}」（不更新余额）`
-            }}
-          </button>
-          <button
-            v-if="unsettledCount > 0"
-            class="ledger-button ledger-button-primary"
-            type="button"
-            :disabled="submitting"
-            @click="confirmAllAccounts"
-          >
-            {{ submitting ? '正在提交…' : unsettledCount === 1 ? '确认完成对账' : `一键确认全部账户（${unsettledCount}）` }}
-          </button>
-          <button v-else class="ledger-button ledger-button-primary" type="button" @click="step = 'done'">查看对账汇总</button>
-        </div>
-      </div>
-    </section>
+    <LedgerReconcileReviewStep
+      v-else-if="step === 'review' && activeReview"
+      v-model:diff-tab="diffTab"
+      :accounts="accounts"
+      :active-accounts="activeAccounts"
+      :categories="categories"
+      :review-states="reviewStates"
+      :active-account-id="activeAccountId"
+      :cross-transfer-pairs="crossTransferPairs"
+      :submitting="submitting"
+      :submitting-progress="submittingProgress"
+      @select-account="selectReviewAccount"
+      @update-missing-edit="updateMissingEdit"
+      @set-discrepancy-action="setDiscrepancyAction"
+      @set-extra-action="setExtraAction"
+      @set-unlink-key="setUnlinkKey"
+      @prev="step = 'scope'"
+      @confirm-active="confirmActiveAccount"
+      @confirm-all="confirmAllAccounts"
+      @view-done="step = 'done'"
+    />
 
     <!-- STEP 4: 多账户对账完成汇总 -->
     <section v-else-if="step === 'done'" class="reconcile-card ledger-stack" aria-live="polite">
@@ -1264,11 +645,11 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
           </p>
         </div>
         <div class="diff-row-end">
-          <strong class="ledger-amount">{{ formatAccountBalance(result.account.balanceMinor, result.account) }}</strong>
+          <strong class="ledger-amount">{{ formatLedgerAccountBalance(result.account.balanceMinor, result.account) }}</strong>
           <small class="ledger-muted">
             {{
               result.reconciliation.statementBalanceMinor !== undefined
-                ? (result.reconciliation.differenceMinor === 0 ? '期末余额已平账' : `期末差额 ${formatSigned(result.reconciliation.differenceMinor, result.account.currency)}`)
+                ? (result.reconciliation.differenceMinor === 0 ? '期末余额已平账' : `期末差额 ${formatSignedLedgerMoney(result.reconciliation.differenceMinor, result.account.currency)}`)
                 : '仅明细核对'
             }}
           </small>
@@ -1285,19 +666,14 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
 </template>
 
 <style scoped>
-.reconcile-steps,
-.reconcile-footer,
-.reconcile-tabs {
+.reconcile-steps {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 0.5rem;
+  margin-bottom: 1.2rem;
 }
-.reconcile-steps { margin-bottom: 1.2rem; }
-.reconcile-footer { justify-content: space-between; }
-.reconcile-steps [aria-current],
-.reconcile-tabs [aria-pressed="true"],
-.diff-row [aria-pressed="true"] {
+.reconcile-steps [aria-current] {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent-deep);
@@ -1317,185 +693,11 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
   font-family: var(--font-display);
   font-size: 1.16rem;
 }
-.group-heading {
-  font-size: 0.9rem;
-  color: var(--ink-soft);
-}
-.account-check-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.65rem;
-}
-.account-check-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.55rem;
-  padding: 0.7rem 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper);
-  cursor: pointer;
-}
-.account-check-card[data-checked="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.account-check-card input {
-  margin-top: 0.25rem;
-  accent-color: var(--accent-deep);
-}
-.account-check-body {
-  min-width: 0;
-  flex: 1;
-}
-.file-row {
-  padding-top: 0.7rem;
-  border-top: 1px solid var(--line);
-  display: grid;
-  gap: 0.5rem;
-}
-.file-row-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-.compact-select,
-.compact-input {
-  min-height: 36px;
-  padding: 0.3rem 0.55rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--paper-raised);
-  color: var(--ink);
-  font-size: 0.88rem;
-}
-.compact-field {
-  max-width: 28rem;
-}
-.stream-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.stream-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--paper);
-  font-size: 0.88rem;
-  cursor: pointer;
-}
-.stream-chip[data-selected="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.stream-chip input {
-  accent-color: var(--accent-deep);
-}
-.scope-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-.acct-switcher {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 0.65rem;
-}
-.acct-pill {
-  display: grid;
-  gap: 0.35rem;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--paper-raised);
-  text-align: left;
-  cursor: pointer;
-}
-.acct-pill[aria-selected="true"] {
-  border-color: var(--accent-deep);
-  background: var(--accent-soft);
-}
-.reconcile-banner {
-  margin: 0;
-  padding: 0.75rem 1rem;
-  border-radius: var(--ledger-radius);
-  font-size: 0.92rem;
-}
-.reconcile-banner[data-tone="success"] {
-  background: #e7f3ed;
-  border: 1px solid #b9dec9;
-  color: var(--success);
-}
-.reconcile-banner[data-tone="warn"] {
-  background: #faf1e1;
-  border: 1px solid #e6d1a8;
-  color: var(--warning);
-}
-.reconcile-review {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  gap: 0.9rem;
-  align-items: start;
-}
-.reconcile-tabs {
-  margin: 0.75rem 0;
-}
-.diff-row {
-  padding: 0.75rem 0;
-  border-top: 1px solid var(--line);
-}
-.diff-row-main {
-  display: grid;
-  grid-template-columns: 1.3rem minmax(0, 1fr) auto;
-  gap: 0.55rem;
-  align-items: start;
-}
-.diff-row-main input[type="checkbox"] {
-  margin-top: 0.25rem;
-  accent-color: var(--accent-deep);
-}
-.diff-icon {
-  font-weight: 700;
-  text-align: center;
-}
-.diff-icon[data-tone="warn"] { color: var(--warning); }
-.diff-icon[data-tone="danger"] { color: var(--danger); }
-.diff-icon[data-tone="success"] { color: var(--success); }
 .diff-row-end {
   text-align: end;
   display: grid;
   justify-items: end;
   gap: 0.25rem;
-}
-.diff-detail {
-  margin: 0.6rem 0 0 1.85rem;
-  padding: 0.7rem 0.85rem;
-  border-radius: 8px;
-  background: var(--paper);
-}
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
-}
-.compare-box {
-  display: grid;
-  gap: 0.15rem;
-  padding: 0.6rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--paper);
-  font-size: 0.88rem;
-}
-.compare-box[data-highlight="true"] {
-  border-color: var(--accent);
-  background: var(--paper-raised);
 }
 .reconcile-tag {
   display: inline-flex;
@@ -1511,51 +713,6 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
 .reconcile-tag[data-tone="accent"] { background: var(--accent-soft); color: var(--accent-deep); }
 .reconcile-tag[data-tone="success"] { background: #e7f3ed; color: var(--success); }
 .reconcile-tag[data-tone="warn"] { background: #faf1e1; color: var(--warning); }
-.reconcile-tag[data-tone="danger"] { background: #faeeec; color: var(--danger); }
-.reconcile-hint {
-  color: var(--accent-deep);
-  font-size: 0.84rem;
-}
-.text-link-button {
-  padding: 0.2rem 0.15rem;
-  border: 0;
-  background: transparent;
-  color: var(--accent-deep);
-  text-decoration: underline;
-  cursor: pointer;
-}
-.reconcile-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.45rem;
-}
-.reconcile-check input {
-  margin-top: 0.25rem;
-  accent-color: var(--accent-deep);
-}
-.other-channel-note {
-  padding-top: 0.7rem;
-  border-top: 1px solid var(--line);
-}
-.all-accounts-summary {
-  padding-top: 0.65rem;
-  border-top: 1px solid var(--line);
-}
-.all-accounts-summary h3 {
-  font-size: 0.92rem;
-  margin-bottom: 0.35rem;
-}
-.impact-dl {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.2rem 0.5rem;
-  font-size: 0.86rem;
-}
-.impact-dl dd {
-  margin: 0;
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-}
 .done-row {
   display: flex;
   align-items: center;
@@ -1566,17 +723,5 @@ const unchangedAccountCount = computed(() => settledResults.value.length - chang
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--paper);
-}
-
-@media (max-width: 760px) {
-  .reconcile-review,
-  .scope-grid,
-  .account-check-grid,
-  .compare-grid {
-    grid-template-columns: 1fr;
-  }
-  .diff-detail {
-    margin-left: 0;
-  }
 }
 </style>
