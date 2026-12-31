@@ -2,7 +2,7 @@
 
 本文件沉淀需人工判断的代码风格、结构与测试规范，供 `code-review` 审查与重构参考。机械性红线已由自动化守卫强制执行：
 
-- 后端守卫：`services/api/internal/app/arch_test.go`（安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler `httpx` 双出口、模块表隔离）与 CI `gofmt` 检查；
+- 后端守卫：`services/api/internal/app/arch_test.go`（安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler `httpx` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6）与 CI `gofmt` 检查；
 - 前端守卫：`apps/web/tests/arch-guard.test.mjs`（禁止单测读 `.vue` 源码或使用 `eval`）与 `pnpm --filter @mars/web typecheck`（`typescript.strict`）。
 
 ## 1. Go 后端规范
@@ -14,7 +14,7 @@
   - `handler.go` 仅做解码、调用与编码，保持薄壳；
   - `routes.go` 仅登记路由，中间件由 `internal/app/app.go` 注入。
 - **纯计算下沉**：复杂报表、估值、周期展开与指标计算放入无 `pgx` / `net/http` 依赖的 `*_calc.go` 纯函数文件，并配表驱动单元测试覆盖边界。
-- **参数与拆分**：内部函数超过 5–6 个位置参数时收敛为具名请求/规格 struct（如 `bankTxLinkSpec`、`BoardQuery`）；单个 `service.go` 同时承载大量写入与复杂只读视图时，按职责拆分文件（如 `*_service.go` / `*_calc.go`）。
+- **参数与拆分**：位置参数超过 6 个已由 `arch_test.go` 强制拦截（应收敛为具名请求/规格 struct，如 `bankTxLinkSpec`、`LinkableTransactionFilter`、`BoardQuery`）；达到 5–6 个且多为同类型标量时也建议提前收敛；单个 `service.go` 同时承载大量写入与复杂只读视图时，按职责拆分文件（如 `*_service.go` / `*_calc.go`）。
 - **单实现不写 interface**：平台层定义接口、模块实现接口（如 `authn.Authenticator`），无替换需求时不提前抽象。
 - **数据库与 API 契约**：
   - 命名：SQL `snake_case`，JSON `camelCase`；时间列一律 `timestamptz`；主键 UUID 由 Go 生成（`uuid.NewString()`）；大小写不敏感唯一性使用函数索引（不用 `citext`）；

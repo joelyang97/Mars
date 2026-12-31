@@ -28,6 +28,8 @@ Mars 是一个按纵向切片组织的个人站点。现有模块为 `auth`、`c
 | Web 单测 / SSR 回归 | `pnpm test:web` / `pnpm --filter @mars/web test:ssr` | 覆盖代理边界、账单解析与对账、金额和资产 CSV、SSR Cookie 续期以及资产概览独立渲染 |
 | Web 类型检查 | `pnpm --filter @mars/web typecheck` | CI 与前端构建均执行 Nuxt / Vue 严格类型检查 |
 | 端到端冒烟 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\smoke.ps1` | 唯一临时账号、关闭 RSS 和汇率轮询、真实 Nitro；可用 `SMOKE_PORT` / `SMOKE_WEB_PORT` 覆盖端口 |
+| Worktree 初始化 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\worktree-setup.ps1` | 在新建 `git worktree` 中复制 `.env.local` 并执行 `pnpm install --offline`（勿对 `node_modules` 建 junction） |
+| 发布前自检 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\release-check.ps1 -Version X.Y.Z` | 校验双 `package.json` 版本、`CHANGELOG.md` 章节、工作区干净与 `-ldflags` 注入 `api version` |
 
 **PowerShell 与编码**。运行 Windows 脚本使用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <path>`。保持 Windows PowerShell 5.1 与 pwsh 7 兼容，`.ps1` 使用 **UTF-8 BOM + LF**，便于 5.1 正确读取中文。
 
@@ -37,6 +39,7 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 
 - 沙箱中的 junction 或 Nuxt 子进程若报 `EPERM`，在普通终端或 CI 执行前端命令。
 - Windows 下 `pnpm install` 若仍遇 junction 改写问题（`.npmrc` 已设 `node-linker=hoisted`），退化为：`cd apps/web && npm install --ignore-scripts && node node_modules/nuxt/bin/nuxt.mjs prepare`。
+- Windows 下使用 `git worktree` 时，**禁止对 `node_modules` 创建目录 junction**（会触发 pnpm `ERR_PNPM_UNSAFE_MODULES_DIR`）；统一运行 `scripts/worktree-setup.ps1` 复制 `.env.local` 并执行 `pnpm install --offline`。
 - Go 依赖升级要用 `$env:GOTOOLCHAIN = 'local'` 验证当前工具链可编译。
 - 沙箱内 Go 缓存（`GOCACHE` / `GOMODCACHE` / `GOPATH`）指向 `.cache/`；国内网络可设 `go env -w GOPROXY=https://goproxy.cn,direct`。
 - **硬性命令红线**：禁止使用 `--no-verify`、`git push --force` 或静默跳过失败测试（`t.Skip` / `skip`）。
@@ -87,7 +90,7 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 
 详细的 Go / TypeScript / Vue 编码与审查规范见 [CODING_STANDARDS.md](CODING_STANDARDS.md)。以下机械性规则由自动化测试直接守卫：
 
-- **后端（`services/api/internal/app/arch_test.go` & CI）**：`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler 仅走 `httpx.WriteJSON` / `httpx.WriteError` 双出口、模块表隔离。
+- **后端（`services/api/internal/app/arch_test.go` & CI）**：`gofmt` 干净、安全出站 HTTP 客户端、`*_calc.go` 纯度、平台包单向依赖、handler 仅走 `httpx.WriteJSON` / `httpx.WriteError` 双出口、模块表隔离、模块函数位置参数上限 ≤ 6。
 - **前端（`apps/web/tests/arch-guard.test.mjs` & CI）**：`typescript.strict`、禁止单测读取 `.vue` 源码或使用 `eval`。
 
 ## 6. 按需阅读索引

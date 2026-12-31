@@ -305,3 +305,83 @@ func TestModuleTableOwnership(t *testing.T) {
 		t.Fatalf("遍历 modules 目录失败: %v", err)
 	}
 }
+
+// TestModuleFunctionsParamCount 守卫业务模块非测试函数位置参数不超过 6 个，
+// 避免长参数列表在调用处错位，超出时应收敛为具名请求/规格 struct。
+// 存量超限函数登记在只减不增的 legacyAllowlist 中，待后续触及时逐步收敛。
+func TestModuleFunctionsParamCount(t *testing.T) {
+	const maxPositionalParams = 6
+	modulesRoot := filepath.Join("..", "modules")
+	fset := token.NewFileSet()
+
+	legacyAllowlist := map[string]int{
+		"auth/repo.go:CreateSession":                        8,
+		"ledger/assets_repo.go:upsertAutoFXRate":            8,
+		"ledger/assets_repo.go:upsertManualFXRate":          7,
+		"ledger/assets_repo.go:upsertManualInvestmentQuote": 7,
+		"ledger/assets_repo.go:updatePhysicalDisposal":      10,
+		"ledger/budget_repo.go:insertBudgetMovement":        7,
+		"ledger/statement_engine.go:checkImportRefundRoom":  7,
+		"ledger/statement_engine.go:reviewStatementRow":     7,
+	}
+	seenLegacy := map[string]bool{}
+
+	err := filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+
+		rel, err := filepath.Rel(modulesRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("解析 %s 失败: %v", path, err)
+		}
+
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Type == nil || fn.Type.Params == nil {
+				continue
+			}
+			count := 0
+			for _, field := range fn.Type.Params.List {
+				if len(field.Names) == 0 {
+					count++
+				} else {
+					count += len(field.Names)
+				}
+			}
+			if count <= maxPositionalParams {
+				continue
+			}
+			key := relSlash + ":" + fn.Name.Name
+			if allowed, ok := legacyAllowlist[key]; ok {
+				seenLegacy[key] = true
+				if count > allowed {
+					pos := fset.Position(fn.Pos())
+					t.Errorf("%s:%d: 存量豁免函数 %s 参数增至 %d 个（原豁免 %d），禁止继续加参，请收敛为具名 struct", path, pos.Line, fn.Name.Name, count, allowed)
+				}
+				continue
+			}
+			pos := fset.Position(fn.Pos())
+			t.Errorf("%s:%d: 函数 %s 有 %d 个位置参数（上限 %d），请收敛为具名 struct", path, pos.Line, fn.Name.Name, count, maxPositionalParams)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 modules 目录失败: %v", err)
+	}
+
+	for key := range legacyAllowlist {
+		if !seenLegacy[key] {
+			t.Errorf("legacyAllowlist 中的 %q 已收敛或移除，请从白名单删除以保持只减不增", key)
+		}
+	}
+}
