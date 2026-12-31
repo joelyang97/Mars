@@ -12,6 +12,7 @@ func (h *Handler) Register(mux *http.ServeMux, requireUser func(http.Handler) ht
 	mux.Handle("GET /api/todo/occurrences", requireUser(http.HandlerFunc(h.Occurrences)))
 	mux.Handle("GET /api/todo/recurring", requireUser(http.HandlerFunc(h.ListRecurring)))
 	mux.Handle("GET /api/todo/history", requireUser(http.HandlerFunc(h.ListHistory)))
+	mux.Handle("POST /api/todo/recurrence/preview", requireUser(http.HandlerFunc(h.PreviewRecurrence)))
 
 	mux.Handle("POST /api/todo/items", requireUser(http.HandlerFunc(h.CreateItem)))
 	mux.Handle("PATCH /api/todo/items/{id}", requireUser(http.HandlerFunc(h.UpdateItem)))
