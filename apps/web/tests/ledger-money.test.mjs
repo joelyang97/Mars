@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ledgerMinorInput, ledgerMoney, parseLedgerMinor } from '../app/utils/ledger.ts'
+import {
+  formatLedgerAccountBalance,
+  formatSignedLedgerMoney,
+  ledgerMinorInput,
+  ledgerMoney,
+  parseLedgerMinor,
+} from '../app/utils/ledger.ts'
 
 test('ledger money round-trips exact cents up to the API limit', () => {
   for (const [text, minor] of [['0.01', 1], ['28.5', 2850], ['-0.02', -2], ['90071992547409.91', Number.MAX_SAFE_INTEGER]]) {
@@ -19,4 +25,20 @@ test('ledger money respects the selected currency precision', () => {
   assert.equal(parseLedgerMinor('12000.01', 'JPY'), null)
   assert.equal(ledgerMinorInput(12000, 'JPY'), '12000')
   assert.equal(ledgerMoney(12000, 'JPY'), 'JPY 12,000')
+})
+
+test('formatLedgerAccountBalance formats credit and non-credit accounts', () => {
+  assert.equal(formatLedgerAccountBalance(12500, { kind: 'bank', currency: 'CNY' }), '¥125.00')
+  assert.equal(formatLedgerAccountBalance(-5000, { kind: 'credit', currency: 'CNY' }), '待还 ¥50.00')
+  assert.equal(formatLedgerAccountBalance(300, { kind: 'credit', currency: 'USD' }), '可抵扣 USD 3.00')
+  assert.equal(formatLedgerAccountBalance(0, { kind: 'credit', currency: 'CNY' }), '可抵扣 ¥0.00')
+  assert.equal(formatLedgerAccountBalance(-200, undefined), '−¥2.00')
+})
+
+test('formatSignedLedgerMoney formats positive, negative, and zero amounts', () => {
+  assert.equal(formatSignedLedgerMoney(2500, 'CNY'), '+¥25.00')
+  assert.equal(formatSignedLedgerMoney(-2500, 'CNY'), '−¥25.00')
+  assert.equal(formatSignedLedgerMoney(0, 'CNY'), '¥0.00')
+  assert.equal(formatSignedLedgerMoney(0, 'CNY', '余额不变'), '余额不变')
+  assert.equal(formatSignedLedgerMoney(500, 'JPY'), '+JPY 500')
 })

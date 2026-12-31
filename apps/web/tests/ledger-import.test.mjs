@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { identifyStatement, importChunks, importMoney, parseImportCSV, parseStatementTable, readLedgerStatementAuto } from '../app/utils/ledger-statement.ts'
+import {
+  defaultStatementCategory,
+  identifyStatement,
+  importChunks,
+  importMoney,
+  parseImportCSV,
+  parseStatementTable,
+  readLedgerStatementAuto,
+} from '../app/utils/ledger-statement.ts'
 
 const channels = [
   ['alipay', '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号\n2026-11-23 12:34:56,餐饮,小店,"午饭,两人",支出,20.00,余额,交易成功,ali0000001', 2000],
@@ -72,4 +80,17 @@ test('CSV 自动识别在读文件前校验大小，正常账单仅读取一次'
   assert.equal(result.source, 'icbc')
   assert.equal(result.statement.rows.length, 1)
   assert.equal(reads, 1)
+})
+
+test('defaultStatementCategory 按类型和名称匹配未归档分类并回退首项', () => {
+  const categories = [
+    { id: 'c1', name: '其他支出', kind: 'expense', archived: true },
+    { id: 'c2', name: '餐饮', kind: 'expense', archived: false },
+    { id: 'c3', name: '其他支出', kind: 'expense', archived: false },
+    { id: 'c4', name: '工资', kind: 'income', archived: false },
+  ]
+  assert.equal(defaultStatementCategory(categories, 'expense', '其他支出'), 'c3')
+  assert.equal(defaultStatementCategory(categories, 'expense', '不存在'), 'c2')
+  assert.equal(defaultStatementCategory(categories, 'income', '其他收入'), 'c4')
+  assert.equal(defaultStatementCategory([], 'income', '其他收入'), '')
 })

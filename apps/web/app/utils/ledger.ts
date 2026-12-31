@@ -229,6 +229,25 @@ export function ledgerMoney(minor: number, currency: LedgerCurrency = 'CNY'): st
   return `${minor < 0 ? '−' : ''}${currency === 'CNY' ? '¥' : currency + ' '}${grouped}${cents === undefined ? '' : '.' + cents}`
 }
 
+export function formatLedgerAccountBalance(
+  amount: number,
+  account: Pick<LedgerAccount, 'kind' | 'currency'> | undefined,
+): string {
+  if (account?.kind === 'credit') {
+    return (amount < 0 ? '待还 ' : '可抵扣 ') + ledgerMoney(Math.abs(amount), account.currency)
+  }
+  return ledgerMoney(amount, account?.currency)
+}
+
+export function formatSignedLedgerMoney(
+  amount: number,
+  currency: LedgerCurrency = 'CNY',
+  zeroLabel?: string,
+): string {
+  if (amount === 0 && zeroLabel !== undefined) return zeroLabel
+  return (amount > 0 ? '+' : '') + ledgerMoney(amount, currency)
+}
+
 export function ledgerTransactionMoney(t: LedgerTransaction): string {
   const amount = ledgerMoney(t.kind === 'expense' ? -t.amountMinor : t.amountMinor, t.currency)
   return t.debitAmountMinor ? `${ledgerMoney(t.debitAmountMinor)} → ${amount}` : amount
