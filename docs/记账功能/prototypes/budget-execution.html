@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>预算执行 · Mars（UI 原型）</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --success-soft: #e6f4ed;
+    --warning: #8a6a37;
+    --warning-soft: #f7f1e3;
+    --danger: #a8423a;
+    --danger-soft: #f9ebe9;
+    --font-brand: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-display: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --ledger-radius: 12px;
+    --ledger-control: 40px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .ledger-page {
+    padding: clamp(1rem, 3.5vw, 2.5rem) clamp(1rem, 3.5vw, 2.5rem) 4.5rem;
+  }
+  .ledger-shell { max-width: 1000px; margin-inline: auto; }
+  .ledger-top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 0.75rem; flex-wrap: wrap;
+    padding-bottom: 0.85rem; border-bottom: 1px solid var(--line-strong);
+  }
+  .ledger-brand {
+    color: var(--ink); font-family: var(--font-brand);
+    font-size: 1.45rem; letter-spacing: 0.18em; text-decoration: none;
+  }
+  .ledger-nav { display: flex; align-items: center; gap: clamp(0.7rem, 3vw, 1.5rem); }
+  .ledger-nav a {
+    padding-block: 0.3rem; color: var(--ink-soft); font-weight: 600; text-decoration: none;
+  }
+  .ledger-nav a:hover, .ledger-nav .ledger-current {
+    color: var(--accent-deep); box-shadow: 0 2px var(--accent);
+  }
+
+  .ledger-heading {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 0.75rem; flex-wrap: wrap;
+    margin: clamp(1.5rem, 4vw, 2.4rem) 0 1rem;
+  }
+  .ledger-heading h1 {
+    margin: 0; font-family: var(--font-display);
+    font-size: clamp(1.9rem, 4.5vw, 3rem); font-weight: 600; letter-spacing: -0.04em; line-height: 1.15;
+  }
+  .heading-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+
+  /* 二级导航 */
+  .budget-subnav {
+    display: inline-flex; padding: 4px; border-radius: 10px;
+    background: var(--paper-deep); border: 1px solid var(--line);
+    margin-bottom: 1.25rem;
+  }
+  .budget-subnav a {
+    padding: 0.42rem 1rem; border-radius: 7px;
+    color: var(--ink-soft); font-weight: 600; text-decoration: none; font-size: 0.9rem;
+  }
+  .budget-subnav a.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29, 42, 48, 0.08);
+  }
+
+  .ledger-stack { display: grid; gap: 1.1rem; }
+  .ledger-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 0.75rem; flex-wrap: wrap;
+  }
+  .ledger-section-head h2 {
+    margin: 0; font-family: var(--font-display); font-size: 1.18rem;
+  }
+  .ledger-field { display: grid; gap: 0.3rem; font-size: 0.85rem; color: var(--ink-soft); font-weight: 600; }
+  .ledger-field input, .ledger-field select {
+    min-height: var(--ledger-control); padding: 0.4rem 0.7rem;
+    border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--paper-raised); color: var(--ink); font: inherit;
+  }
+
+  .ledger-button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem;
+    min-height: var(--ledger-control); padding: 0.45rem 0.95rem;
+    border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--paper-raised); color: var(--ink);
+    font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+  }
+  .ledger-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-deep); }
+  .ledger-button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .ledger-button-primary {
+    border-color: var(--accent-deep); background: var(--accent-deep); color: var(--paper-raised);
+  }
+  .ledger-button-primary:hover:not(:disabled) { background: #194d60; color: #fff; }
+  .ledger-button-sm { min-height: 32px; padding: 0.25rem 0.65rem; font-size: 0.84rem; }
+
+  .ledger-summary {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 0; overflow: hidden;
+    border: 1px solid var(--line-strong); border-radius: var(--ledger-radius);
+    background: var(--paper-raised);
+  }
+  .ledger-summary div { min-width: 0; padding: clamp(0.75rem, 2vw, 1.15rem); }
+  .ledger-summary div + div { border-left: 1px solid var(--line); }
+  .ledger-summary dt { font-size: 0.82rem; color: var(--ink-soft); }
+  .ledger-summary dd {
+    margin: 0.2rem 0 0; font-size: clamp(1.15rem, 2.4vw, 1.55rem);
+    font-weight: 650; font-variant-numeric: tabular-nums;
+  }
+  .ledger-summary small { display: block; margin-top: 0.15rem; font-size: 0.78rem; color: var(--muted); }
+
+  .ledger-income { color: var(--success); }
+  .ledger-expense { color: var(--danger); }
+  .ledger-muted { color: var(--ink-soft); }
+  .ledger-amount { font-variant-numeric: tabular-nums; font-weight: 650; }
+
+  .budget-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    padding: 0.75rem 1rem; border-radius: 10px;
+    background: var(--accent-soft); border: 1px solid #bddae3; color: var(--accent-deep);
+    font-size: 0.88rem;
+  }
+  .budget-banner strong { font-variant-numeric: tabular-nums; }
+
+  .budget-categories {
+    list-style: none; margin: 0; padding: 0;
+    overflow: hidden; border: 1px solid var(--line);
+    border-radius: var(--ledger-radius); background: var(--paper-raised);
+  }
+  .budget-categories li + li { border-top: 1px solid var(--line); }
+  .budget-row {
+    display: grid;
+    grid-template-columns: minmax(120px, 1.15fr) minmax(0, 4.35fr) 10.5rem;
+    gap: 0.75rem; align-items: center;
+    padding: 0.85rem clamp(0.75rem, 2vw, 1.25rem);
+  }
+  .budget-row-title { display: grid; gap: 0.15rem; }
+  .budget-row-title a { color: var(--accent-deep); font-weight: 650; text-decoration: none; }
+  .budget-row-title a:hover { text-decoration: underline; }
+  .plan-tag {
+    display: inline-block; width: fit-content; padding: 0.08rem 0.42rem;
+    border-radius: 999px; font-size: 0.72rem; font-weight: 600;
+  }
+  .plan-tag-gap { background: var(--warning-soft); color: var(--warning); }
+  .plan-tag-over { background: var(--danger-soft); color: var(--danger); }
+  .plan-tag-ok { background: var(--success-soft); color: var(--success); }
+  .plan-tag-none { background: var(--paper-deep); color: var(--muted); }
+
+  .budget-figures {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.5rem; margin: 0;
+  }
+  .budget-figures dt { font-size: 0.78rem; color: var(--ink-soft); }
+  .budget-figures dd { margin: 0.1rem 0 0; font-variant-numeric: tabular-nums; font-weight: 550; }
+  .budget-row-actions { display: flex; gap: 0.4rem; justify-content: flex-end; white-space: nowrap; }
+
+  /* 弹窗 */
+  .dialog-backdrop {
+    position: fixed; inset: 0; background: rgba(29, 42, 48, 0.42);
+    display: none; align-items: center; justify-content: center; padding: 1rem; z-index: 40;
+  }
+  .dialog-backdrop.open { display: flex; }
+  .dialog-card {
+    width: min(560px, 100%); max-height: 88vh; overflow: auto;
+    background: var(--paper-raised); border: 1px solid var(--line-strong);
+    border-radius: 14px; padding: 1.25rem; box-shadow: 0 18px 42px rgba(29, 42, 48, 0.18);
+    display: grid; gap: 1rem;
+  }
+  .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .dialog-head h2 { margin: 0; font-family: var(--font-display); font-size: 1.25rem; }
+
+  .mode-switch {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;
+  }
+  .mode-option {
+    padding: 0.65rem 0.75rem; border: 1px solid var(--line-strong); border-radius: 9px;
+    background: var(--paper); cursor: pointer; text-align: left; font: inherit;
+  }
+  .mode-option.active {
+    border-color: var(--accent-deep); background: var(--accent-soft);
+  }
+  .mode-option strong { display: block; font-size: 0.88rem; color: var(--ink); }
+  .mode-option small { display: block; margin-top: 0.15rem; font-size: 0.76rem; color: var(--ink-soft); }
+
+  .preview-table {
+    width: 100%; border-collapse: collapse; font-size: 0.86rem;
+  }
+  .preview-table th, .preview-table td {
+    padding: 0.5rem 0.45rem; border-bottom: 1px solid var(--line); text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .preview-table th:first-child, .preview-table td:first-child { text-align: left; }
+  .preview-table th { color: var(--ink-soft); font-weight: 600; font-size: 0.78rem; }
+
+  .alert-box {
+    padding: 0.65rem 0.85rem; border-radius: 8px; font-size: 0.85rem;
+  }
+  .alert-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid #e6bdb9; }
+  .alert-info { background: var(--paper-deep); color: var(--ink-soft); border: 1px solid var(--line); }
+
+  .proto-badge {
+    position: fixed; right: 14px; bottom: 14px; padding: 0.35rem 0.7rem;
+    border-radius: 999px; background: var(--ink); color: #fff; font-size: 0.75rem; opacity: 0.85;
+  }
+  @media (max-width: 760px) {
+    .ledger-summary { grid-template-columns: 1fr; }
+    .ledger-summary div + div { border-left: none; border-top: 1px solid var(--line); }
+    .budget-row { grid-template-columns: 1fr auto; }
+    .budget-figures { grid-row: 2; grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="ledger-page">
+  <div class="ledger-shell">
+    <header class="ledger-top">
+      <a href="#" class="ledger-brand">MARS</a>
+      <nav aria-label="记账导航" class="ledger-nav">
+        <a href="#">流水</a>
+        <a href="budget-execution.html" class="ledger-current">预算</a>
+        <a href="#">统计</a>
+        <a href="#">资产</a>
+        <a href="#">账户与分类</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="ledger-heading">
+        <h1>预算</h1>
+        <div class="heading-actions">
+          <button class="ledger-button ledger-button-primary" type="button" onclick="openApplyDialog()">按计划一键拨款</button>
+          <button class="ledger-button" type="button" onclick="alert('打开现有的单笔预算调整弹窗（拨款 / 挪款 / 退回 / 覆盖超支）')">调整预算</button>
+        </div>
+      </div>
+
+      <nav class="budget-subnav" aria-label="预算子视图">
+        <a href="budget-execution.html" class="active">预算执行</a>
+        <a href="budget-plan.html">预算计划</a>
+        <a href="budget-review.html">预算复盘</a>
+      </nav>
+
+      <div class="ledger-stack">
+        <div class="ledger-section-head">
+          <label class="ledger-field" style="width: 11rem;">
+            月份
+            <input type="month" value="2026-12" max="2026-12">
+          </label>
+          <span class="ledger-muted">截至 2026-12-31 · 当前月可调整</span>
+        </div>
+
+        <dl class="ledger-summary">
+          <div>
+            <dt>待分配</dt>
+            <dd class="ledger-income" id="unassigned-display">¥2,400.00</dd>
+            <small>可用于本月新拨款或按计划补齐</small>
+          </div>
+          <div>
+            <dt>预算资金</dt>
+            <dd>¥25,800.00</dd>
+            <small>截至今日全部人民币账户净值</small>
+          </div>
+          <div>
+            <dt>本月计划总额</dt>
+            <dd>¥6,300.00</dd>
+            <small>已为 5 / 6 个支出分类制定计划</small>
+          </div>
+        </dl>
+
+        <div class="budget-banner">
+          <span>本月尚有 <strong>2 个分类</strong> 未达到计划额（补齐至计划需 <strong>¥1,100.00</strong>，当前待分配资金充足）。</span>
+          <button class="ledger-button ledger-button-sm ledger-button-primary" type="button" onclick="openApplyDialog()">预览并一键拨款</button>
+        </div>
+
+        <section class="ledger-stack">
+          <div class="ledger-section-head">
+            <h2>2026年12月分类预算</h2>
+            <span class="ledger-expense">1 个分类超支</span>
+          </div>
+
+          <ul class="budget-categories">
+            <li class="budget-row">
+              <div class="budget-row-title">
+                <a href="#">餐饮</a>
+                <span class="plan-tag plan-tag-over">超支 ¥120.00</span>
+              </div>
+              <dl class="budget-figures">
+                <div><dt>本月计划</dt><dd>¥1,800.00</dd></div>
+                <div><dt>上月结转</dt><dd>¥150.00</dd></div>
+                <div><dt>本月净分配</dt><dd>¥1,650.00</dd></div>
+                <div><dt>本月净扣减</dt><dd>¥1,920.00</dd></div>
+                <div><dt>可用</dt><dd class="ledger-amount ledger-expense">-¥120.00</dd></div>
+              </dl>
+              <div class="budget-row-actions">
+                <button class="ledger-button ledger-button-sm" type="button" onclick="alert('打开补超支弹窗')">补超支</button>
+              </div>
+            </li>
+
+            <li class="budget-row">
+              <div class="budget-row-title">
+                <a href="#">交通</a>
+                <span class="plan-tag plan-tag-gap">距计划差 ¥300.00</span>
+              </div>
+              <dl class="budget-figures">
+                <div><dt>本月计划</dt><dd>¥600.00</dd></div>
+                <div><dt>上月结转</dt><dd>¥100.00</dd></div>
+                <div><dt>本月净分配</dt><dd>¥200.00</dd></div>
+                <div><dt>本月净扣减</dt><dd>¥210.00</dd></div>
+                <div><dt>可用</dt><dd class="ledger-amount">¥90.00</dd></div>
+              </dl>
+              <div class="budget-row-actions">
+                <button class="ledger-button ledger-button-sm" type="button" onclick="openApplyDialog('交通')">按计划补齐</button>
+                <button class="ledger-button ledger-button-sm" type="button">调整</button>
+              </div>
+            </li>
+
+            <li class="budget-row">
+              <div class="budget-row-title">
+                <a href="#">房租</a>
+                <span class="plan-tag plan-tag-ok">已按计划拨足</span>
+              </div>
+              <dl class="budget-figures">
+                <div><dt>本月计划</dt><dd>¥2,500.00</dd></div>
+                <div><dt>上月结转</dt><dd>¥0.00</dd></div>
+                <div><dt>本月净分配</dt><dd>¥2,500.00</dd></div>
+                <div><dt>本月净扣减</dt><dd>¥2,500.00</dd></div>
+                <div><dt>可用</dt><dd class="ledger-amount">¥0.00</dd></div>
+              </dl>
+              <div class="budget-row-actions">
+                <button class="ledger-button ledger-button-sm" type="button">调整</button>
+              </div>
+            </li>
+
+            <li class="budget-row">
+              <div class="budget-row-title">
+                <a href="#">旅行基金</a>
+                <span class="plan-tag plan-tag-gap">距计划差 ¥800.00</span>
+              </div>
+              <dl class="budget-figures">
+                <div><dt>本月计划</dt><dd>¥1,400.00</dd></div>
+                <div><dt>上月结转</dt><dd>¥600.00</dd></div>
+                <div><dt>本月净分配</dt><dd>¥0.00</dd></div>
+                <div><dt>本月净扣减</dt><dd>¥0.00</dd></div>
+                <div><dt>可用</dt><dd class="ledger-amount">¥600.00</dd></div>
+              </dl>
+              <div class="budget-row-actions">
+                <button class="ledger-button ledger-button-sm" type="button" onclick="openApplyDialog('旅行基金')">按计划补齐</button>
+                <button class="ledger-button ledger-button-sm" type="button">调整</button>
+              </div>
+            </li>
+
+            <li class="budget-row">
+              <div class="budget-row-title">
+                <a href="#">零食饮料</a>
+                <span class="plan-tag plan-tag-ok">计划 ¥0.00（零消费）</span>
+              </div>
+              <dl class="budget-figures">
+                <div><dt>本月计划</dt><dd>¥0.00</dd></div>
+                <div><dt>上月结转</dt><dd>¥0.00</dd></div>
+                <div><dt>本月净分配</dt><dd>¥0.00</dd></div>
+                <div><dt>本月净扣减</dt><dd>¥0.00</dd></div>
+                <div><dt>可用</dt><dd class="ledger-amount">¥0.00</dd></div>
+              </dl>
+              <div class="budget-row-actions">
+                <button class="ledger-button ledger-button-sm" type="button">调整</button>
+              </div>
+            </li>
+
+            <li class="budget-row">
+              <div class="budget-row-title">
+                <a href="#">其他支出</a>
+                <span class="plan-tag plan-tag-none">未设计划</span>
+              </div>
+              <dl class="budget-figures">
+                <div><dt>本月计划</dt><dd class="ledger-muted">—</dd></div>
+                <div><dt>上月结转</dt><dd>¥0.00</dd></div>
+                <div><dt>本月净分配</dt><dd>¥200.00</dd></div>
+                <div><dt>本月净扣减</dt><dd>¥140.00</dd></div>
+                <div><dt>可用</dt><dd class="ledger-amount">¥60.00</dd></div>
+              </dl>
+              <div class="budget-row-actions">
+                <button class="ledger-button ledger-button-sm" type="button">调整</button>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 按计划一键拨款弹窗 -->
+<div class="dialog-backdrop" id="apply-dialog" role="dialog" aria-modal="true" aria-labelledby="apply-title">
+  <div class="dialog-card">
+    <div class="dialog-head">
+      <h2 id="apply-title">按计划一键拨款（2026年12月）</h2>
+      <button class="ledger-button ledger-button-sm" type="button" onclick="closeApplyDialog()">关闭</button>
+    </div>
+
+    <div class="mode-switch">
+      <button type="button" class="mode-option active" id="mode-top-up" onclick="setApplyMode('top_up')">
+        <strong>补齐至计划（含结转）</strong>
+        <small>差额 = 计划额 - (上月结转 + 本月已分配)</small>
+      </button>
+      <button type="button" class="mode-option" id="mode-full-plan" onclick="setApplyMode('full_plan')">
+        <strong>按计划全额拨入（不含结转）</strong>
+        <small>差额 = 计划额 - 本月已分配（适合攒钱分类）</small>
+      </button>
+    </div>
+
+    <table class="preview-table">
+      <thead>
+        <tr>
+          <th>分类</th>
+          <th>本月计划</th>
+          <th>上月结转</th>
+          <th>已净分配</th>
+          <th>本次拨款</th>
+        </tr>
+      </thead>
+      <tbody id="apply-tbody"></tbody>
+    </table>
+
+    <div id="apply-summary" class="alert-box alert-info"></div>
+
+    <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
+      <button class="ledger-button" type="button" onclick="closeApplyDialog()">取消</button>
+      <button class="ledger-button ledger-button-primary" type="button" id="confirm-apply-btn" onclick="confirmApply()">确认一键拨款</button>
+    </div>
+  </div>
+</div>
+
+<div class="proto-badge">UI 原型 · 可点击交互</div>
+
+<script>
+const UNASSIGNED = 2400; // 元（演示切换 full_plan 时也可模拟资金不足）
+const CATEGORIES = [
+  { name: '餐饮', planned: 1800, carryover: 150, assigned: 1650 },
+  { name: '交通', planned: 600, carryover: 100, assigned: 200 },
+  { name: '房租', planned: 2500, carryover: 0, assigned: 2500 },
+  { name: '旅行基金', planned: 1400, carryover: 600, assigned: 0 },
+  { name: '零食饮料', planned: 0, carryover: 0, assigned: 0 },
+];
+let applyMode = 'top_up';
+let filterCategory = null;
+
+function fmt(v) { return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+function openApplyDialog(catName) {
+  filterCategory = catName || null;
+  document.getElementById('apply-title').textContent = filterCategory
+    ? `按计划拨款 · ${filterCategory}（2026年12月）`
+    : '按计划一键拨款（2026年12月）';
+  renderApplyPreview();
+  document.getElementById('apply-dialog').classList.add('open');
+}
+function closeApplyDialog() {
+  document.getElementById('apply-dialog').classList.remove('open');
+}
+function setApplyMode(mode) {
+  applyMode = mode;
+  document.getElementById('mode-top-up').classList.toggle('active', mode === 'top_up');
+  document.getElementById('mode-full-plan').classList.toggle('active', mode === 'full_plan');
+  renderApplyPreview();
+}
+function renderApplyPreview() {
+  const list = CATEGORIES.filter(c => !filterCategory || c.name === filterCategory).map(c => {
+    const need = applyMode === 'top_up'
+      ? Math.max(0, c.planned - (c.carryover + c.assigned))
+      : Math.max(0, c.planned - c.assigned);
+    return { ...c, need };
+  }).filter(c => c.need > 0);
+
+  const tbody = document.getElementById('apply-tbody');
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--ink-soft);padding:1rem;">所选分类均已满足当前口径的计划额，无需拨款。</td></tr>';
+  } else {
+    tbody.innerHTML = list.map(c => `
+      <tr>
+        <td><strong>${c.name}</strong></td>
+        <td>${fmt(c.planned)}</td>
+        <td>${fmt(c.carryover)}</td>
+        <td>${fmt(c.assigned)}</td>
+        <td class="ledger-income"><strong>+${fmt(c.need)}</strong></td>
+      </tr>
+    `).join('');
+  }
+
+  const totalNeed = list.reduce((s, c) => s + c.need, 0);
+  const summary = document.getElementById('apply-summary');
+  const btn = document.getElementById('confirm-apply-btn');
+  if (totalNeed === 0) {
+    summary.className = 'alert-box alert-info';
+    summary.textContent = '本次需拨款 ¥0.00。';
+    btn.disabled = true;
+  } else if (totalNeed > UNASSIGNED) {
+    const shortfall = totalNeed - UNASSIGNED;
+    summary.className = 'alert-box alert-danger';
+    summary.innerHTML = `待分配资金不足：本次按计划拨款需要 <strong>${fmt(totalNeed)}</strong>，当前待分配 <strong>${fmt(UNASSIGNED)}</strong>，还差 <strong>${fmt(shortfall)}</strong>。请改为逐项拨款或先调低计划。`;
+    btn.disabled = true;
+  } else {
+    summary.className = 'alert-box alert-info';
+    summary.innerHTML = `本次合计拨款 <strong>${fmt(totalNeed)}</strong>（${list.length} 个分类），拨款后剩余待分配 <strong>${fmt(UNASSIGNED - totalNeed)}</strong>。`;
+    btn.disabled = false;
+  }
+}
+function confirmApply() {
+  alert('原型演示：已提交 POST /api/ledger/budget/plans/apply（单事务原子写入 allocate 记录，带幂等 operationId）。');
+  closeApplyDialog();
+}
+</script>
+</body>
+</html>

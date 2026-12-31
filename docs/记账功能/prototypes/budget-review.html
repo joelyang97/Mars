@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>预算复盘 · Mars（UI 原型）</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --success-soft: #e6f4ed;
+    --warning: #8a6a37;
+    --warning-soft: #f7f1e3;
+    --danger: #a8423a;
+    --danger-soft: #f9ebe9;
+    --font-brand: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-display: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --ledger-radius: 12px;
+    --ledger-control: 40px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .ledger-page { padding: clamp(1rem, 3.5vw, 2.5rem) clamp(1rem, 3.5vw, 2.5rem) 4.5rem; }
+  .ledger-shell { max-width: 1040px; margin-inline: auto; }
+  .ledger-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    padding-bottom: 0.85rem; border-bottom: 1px solid var(--line-strong);
+  }
+  .ledger-brand {
+    color: var(--ink); font-family: var(--font-brand);
+    font-size: 1.45rem; letter-spacing: 0.18em; text-decoration: none;
+  }
+  .ledger-nav { display: flex; align-items: center; gap: clamp(0.7rem, 3vw, 1.5rem); }
+  .ledger-nav a { padding-block: 0.3rem; color: var(--ink-soft); font-weight: 600; text-decoration: none; }
+  .ledger-nav a:hover, .ledger-nav .ledger-current { color: var(--accent-deep); box-shadow: 0 2px var(--accent); }
+
+  .ledger-heading {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    margin: clamp(1.5rem, 4vw, 2.4rem) 0 1rem;
+  }
+  .ledger-heading h1 {
+    margin: 0; font-family: var(--font-display);
+    font-size: clamp(1.9rem, 4.5vw, 3rem); font-weight: 600; letter-spacing: -0.04em; line-height: 1.15;
+  }
+
+  .budget-subnav {
+    display: inline-flex; padding: 4px; border-radius: 10px;
+    background: var(--paper-deep); border: 1px solid var(--line); margin-bottom: 1.25rem;
+  }
+  .budget-subnav a {
+    padding: 0.42rem 1rem; border-radius: 7px; color: var(--ink-soft);
+    font-weight: 600; text-decoration: none; font-size: 0.9rem;
+  }
+  .budget-subnav a.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29, 42, 48, 0.08);
+  }
+
+  .ledger-stack { display: grid; gap: 1.25rem; }
+  .toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+  .seg-tabs {
+    display: inline-flex; padding: 3px; border-radius: 9px;
+    background: var(--paper-deep); border: 1px solid var(--line);
+  }
+  .seg-tabs button {
+    padding: 0.4rem 0.9rem; border: none; border-radius: 6px; background: transparent;
+    color: var(--ink-soft); font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .seg-tabs button.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29, 42, 48, 0.08);
+  }
+  .ledger-field { display: grid; gap: 0.25rem; font-size: 0.82rem; color: var(--ink-soft); font-weight: 600; }
+  .ledger-field input, .ledger-field select {
+    min-height: var(--ledger-control); padding: 0.35rem 0.65rem;
+    border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--paper-raised); color: var(--ink); font: inherit;
+  }
+
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    border: 1px solid var(--line-strong); border-radius: var(--ledger-radius);
+    background: var(--paper-raised); overflow: hidden;
+  }
+  .kpi-grid div { padding: 0.95rem 1.05rem; }
+  .kpi-grid div + div { border-left: 1px solid var(--line); }
+  .kpi-grid dt { font-size: 0.8rem; color: var(--ink-soft); }
+  .kpi-grid dd { margin: 0.2rem 0 0; font-size: 1.35rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .kpi-grid small { display: block; margin-top: 0.15rem; font-size: 0.77rem; color: var(--muted); }
+
+  .card {
+    background: var(--paper-raised); border: 1px solid var(--line);
+    border-radius: var(--ledger-radius); padding: 1.1rem 1.2rem; display: grid; gap: 0.9rem;
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+  .card-head h2 { margin: 0; font-family: var(--font-display); font-size: 1.15rem; }
+
+  .ledger-income { color: var(--success); }
+  .ledger-expense { color: var(--danger); }
+  .ledger-warning { color: var(--warning); }
+  .ledger-muted { color: var(--ink-soft); font-size: 0.85rem; }
+
+  /* 1-12月柱状图 */
+  .legend { display: flex; gap: 0.9rem; font-size: 0.8rem; color: var(--ink-soft); }
+  .legend span::before {
+    content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+    margin-right: 0.35rem; vertical-align: -1px;
+  }
+  .lg-plan::before { background: #a8cdd9; }
+  .lg-actual::before { background: var(--accent-deep); }
+  .lg-over::before { background: var(--danger); }
+  .lg-future::before { background: transparent; border: 1.5px dashed #8bb5c4; }
+
+  .chart-grid {
+    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 0.4rem; align-items: end; height: 185px; padding-top: 10px;
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .chart-col {
+    display: grid; grid-template-rows: 1fr auto; gap: 0.35rem; height: 100%; text-align: center;
+  }
+  .bars {
+    display: flex; align-items: flex-end; justify-content: center; gap: 3px; height: 100%;
+  }
+  .bar { width: 12px; border-radius: 3px 3px 0 0; transition: height 0.2s; }
+  .bar-plan { background: #a8cdd9; }
+  .bar-actual { background: var(--accent-deep); }
+  .bar-over { background: var(--danger); }
+  .bar-future { background: #edf5f8; border: 1.5px dashed #8bb5c4; }
+  .chart-label { font-size: 0.76rem; color: var(--ink-soft); }
+
+  /* 表格 */
+  .data-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+  .data-table th, .data-table td {
+    padding: 0.62rem 0.6rem; border-bottom: 1px solid var(--line); text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .data-table th:first-child, .data-table td:first-child { text-align: left; }
+  .data-table th { color: var(--ink-soft); font-size: 0.78rem; font-weight: 600; background: #fafcfd; }
+  .data-table tr:last-child td { border-bottom: none; }
+
+  .badge {
+    display: inline-block; padding: 0.12rem 0.48rem; border-radius: 999px;
+    font-size: 0.74rem; font-weight: 600;
+  }
+  .badge-over { background: var(--danger-soft); color: var(--danger); }
+  .badge-ok { background: var(--success-soft); color: var(--success); }
+  .badge-warn { background: var(--warning-soft); color: var(--warning); }
+  .badge-none { background: var(--paper-deep); color: var(--muted); }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 1.1rem; }
+
+  .stat-pills { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.6rem; }
+  .stat-pill {
+    padding: 0.65rem 0.75rem; border-radius: 9px; border: 1px solid var(--line); background: var(--paper);
+  }
+  .stat-pill.highlight { border-color: #e3c291; background: var(--warning-soft); }
+  .stat-pill dt { font-size: 0.76rem; color: var(--ink-soft); }
+  .stat-pill dd { margin: 0.15rem 0 0; font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat-pill small { font-size: 0.74rem; color: var(--muted); }
+
+  /* 沉淀迷你折线/柱 */
+  .spark-bars {
+    display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px;
+    align-items: end; height: 76px; padding-top: 6px; border-bottom: 1px solid var(--line);
+  }
+  .spark-bar {
+    background: #88b8c7; border-radius: 3px 3px 0 0; position: relative;
+  }
+  .spark-bar.future { background: transparent; border: 1px dashed var(--line-strong); height: 8px !important; }
+
+  .stagnant-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    padding: 0.65rem 0.85rem; border-radius: 9px;
+    background: var(--warning-soft); border: 1px solid #e6d3ad;
+  }
+  .stagnant-item strong { color: var(--ink); }
+  .stagnant-item small { display: block; color: var(--warning); font-size: 0.8rem; }
+
+  .proto-badge {
+    position: fixed; right: 14px; bottom: 14px; padding: 0.35rem 0.7rem;
+    border-radius: 999px; background: var(--ink); color: #fff; font-size: 0.75rem; opacity: 0.85;
+  }
+  .hidden { display: none !important; }
+  @media (max-width: 820px) {
+    .kpi-grid, .two-col, .stat-pills { grid-template-columns: 1fr 1fr; }
+    .kpi-grid div + div { border-left: none; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="ledger-page">
+  <div class="ledger-shell">
+    <header class="ledger-top">
+      <a href="#" class="ledger-brand">MARS</a>
+      <nav aria-label="记账导航" class="ledger-nav">
+        <a href="#">流水</a>
+        <a href="budget-execution.html" class="ledger-current">预算</a>
+        <a href="#">统计</a>
+        <a href="#">资产</a>
+        <a href="#">账户与分类</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="ledger-heading">
+        <h1>预算复盘</h1>
+      </div>
+
+      <nav class="budget-subnav" aria-label="预算子视图">
+        <a href="budget-execution.html">预算执行</a>
+        <a href="budget-plan.html">预算计划</a>
+        <a href="budget-review.html" class="active">预算复盘</a>
+      </nav>
+
+      <div class="ledger-stack">
+        <div class="toolbar">
+          <div style="display:flex; gap:0.75rem; align-items:flex-end; flex-wrap:wrap;">
+            <div class="seg-tabs">
+              <button type="button" id="scope-year" class="active" onclick="setScope('year')">年度复盘</button>
+              <button type="button" id="scope-month" onclick="setScope('month')">单月复盘</button>
+            </div>
+            <label class="ledger-field" id="year-field">
+              复盘年份
+              <select id="review-year" onchange="render()">
+                <option value="2026-mid">2026年（模拟年中：截至 8 月）</option>
+                <option value="2026-full" selected>2026年（全年 1–12 月）</option>
+              </select>
+            </label>
+            <label class="ledger-field hidden" id="month-field">
+              复盘月份
+              <input type="month" value="2026-12" max="2026-12">
+            </label>
+          </div>
+
+          <div class="seg-tabs" title="切换复盘对比基线">
+            <button type="button" id="base-plan" class="active" onclick="setBaseline('plan')">按计划额复盘</button>
+            <button type="button" id="base-env" onclick="setBaseline('envelope')">按信封可用额复盘</button>
+          </div>
+        </div>
+
+        <!-- 顶部核心指标 -->
+        <dl class="kpi-grid" id="kpi-grid"></dl>
+
+        <!-- 年度 1-12 月趋势图（仅年度视角显示） -->
+        <section class="card" id="trend-card">
+          <div class="card-head">
+            <h2 id="trend-title">2026 年月度预算执行趋势</h2>
+            <div class="legend">
+              <span class="lg-plan" id="legend-base">计划额</span>
+              <span class="lg-actual">实际支出（达标）</span>
+              <span class="lg-over">实际支出（超支）</span>
+              <span class="lg-future">未来月计划</span>
+            </div>
+          </div>
+          <div class="chart-grid" id="trend-chart"></div>
+          <p class="ledger-muted" style="margin:0;">点击任意已进入月份柱条可下钻至该月单月复盘；未来月份仅展示已制定的计划柱，不计入 YTD 执行率与超支统计。</p>
+        </section>
+
+        <!-- 分类执行排行 -->
+        <section class="card">
+          <div class="card-head">
+            <h2>分类执行与偏差排行</h2>
+            <span class="ledger-muted" id="cat-note">按超支金额优先排序 · 严格沿用 CNY 净扣减口径</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr id="cat-thead"></tr>
+              </thead>
+              <tbody id="cat-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 预算调整/挪款次数 + 结转资金沉淀分析 -->
+        <div class="two-col">
+          <!-- 调整/挪款分析 -->
+          <section class="card">
+            <div class="card-head">
+              <h2>预算调整与挪款分析</h2>
+              <span class="badge badge-warn" id="unplanned-badge">计划外调整 11 次</span>
+            </div>
+            <dl class="stat-pills" style="margin:0;">
+              <div class="stat-pill highlight">
+                <dt>计划外调整</dt>
+                <dd class="ledger-warning" id="adj-unplanned">11 次</dd>
+                <small id="adj-unplanned-amt">¥1,950.00</small>
+              </div>
+              <div class="stat-pill">
+                <dt>分类间挪款</dt>
+                <dd id="adj-move">6 次</dd>
+                <small>¥1,200.00</small>
+              </div>
+              <div class="stat-pill">
+                <dt>覆盖超支</dt>
+                <dd id="adj-cover">3 次</dd>
+                <small>¥450.00</small>
+              </div>
+              <div class="stat-pill">
+                <dt>常规拨款</dt>
+                <dd id="adj-alloc">48 次</dd>
+                <small>¥54,000.00</small>
+              </div>
+            </dl>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>高频调整分类</th>
+                  <th>挪入</th>
+                  <th>被挪出</th>
+                  <th>补超支</th>
+                  <th>退回</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>餐饮</strong></td><td>3 次 / ¥600</td><td>0</td><td>2 次 / ¥300</td><td>0</td></tr>
+                <tr><td><strong>其他支出</strong></td><td>2 次 / ¥400</td><td>1 次 / ¥200</td><td>1 次 / ¥150</td><td>0</td></tr>
+                <tr><td><strong>旅行基金</strong></td><td>0</td><td>3 次 / ¥700</td><td>0</td><td>2 次 / ¥300</td></tr>
+              </tbody>
+            </table>
+          </section>
+
+          <!-- 结转资金沉淀分析 -->
+          <section class="card">
+            <div class="card-head">
+              <h2>结转资金沉淀分析</h2>
+              <span class="ledger-muted" id="carry-share">期末总沉淀 ¥2,850.00（占预算资金 11.0%）</span>
+            </div>
+
+            <div id="carry-trend-wrap">
+              <div class="ledger-muted" style="margin-bottom:0.35rem;">1–12 月期末总沉淀余额走势</div>
+              <div class="spark-bars" id="carry-spark"></div>
+            </div>
+
+            <div id="stagnant-wrap" style="display:grid; gap:0.5rem;">
+              <div class="ledger-muted">长期沉淀警示（连续 ≥ 3 个月有正结转且月均消耗率 &lt; 20%）</div>
+              <div class="stagnant-item">
+                <div>
+                  <strong>旅行基金</strong>
+                  <small>已连续 6 个月正结转 · 区间月均消耗率 4.5% · 建议下调月计划或退回待分配</small>
+                </div>
+                <strong style="font-variant-numeric:tabular-nums;">¥1,800.00</strong>
+              </div>
+              <div class="stagnant-item">
+                <div>
+                  <strong>居家耐用品</strong>
+                  <small>已连续 4 个月正结转 · 区间月均消耗率 11.2%</small>
+                </div>
+                <strong style="font-variant-numeric:tabular-nums;">¥720.00</strong>
+              </div>
+            </div>
+
+            <table class="data-table">
+              <thead>
+                <tr><th>期末结转排行</th><th>期末结转余额</th><th>区间净扣减</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>旅行基金</strong></td><td>¥1,800.00</td><td>¥300.00</td></tr>
+                <tr><td><strong>居家耐用品</strong></td><td>¥720.00</td><td>¥180.00</td></tr>
+                <tr><td><strong>交通</strong></td><td>¥330.00</td><td>¥5,120.00</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="proto-badge">UI 原型 · 可切换单月/年度与双基线</div>
+
+<script>
+let scope = 'year';
+let baseline = 'plan';
+
+const MONTHS_DATA = [
+  { m: 1, plan: 6300, env: 6500, act: 6180, carry: 1200 },
+  { m: 2, plan: 7200, env: 7300, act: 7520, carry: 1450 },
+  { m: 3, plan: 6000, env: 6200, act: 5400, carry: 1700 },
+  { m: 4, plan: 6000, env: 6100, act: 5850, carry: 1950 },
+  { m: 5, plan: 6300, env: 6400, act: 6680, carry: 1820 },
+  { m: 6, plan: 6000, env: 6200, act: 5620, carry: 2100 },
+  { m: 7, plan: 6000, env: 6300, act: 5910, carry: 2350 },
+  { m: 8, plan: 6300, env: 6400, act: 6100, carry: 2520 },
+  { m: 9, plan: 6000, env: 6200, act: 5790, carry: 2640 },
+  { m: 10, plan: 7500, env: 7600, act: 7840, carry: 2580 },
+  { m: 11, plan: 6000, env: 6300, act: 5880, carry: 2740 },
+  { m: 12, plan: 6300, env: 6500, act: 6190, carry: 2850 },
+];
+
+const CATS_YEAR = [
+  { name: '餐饮', plan: 21600, env: 22000, act: 22920, planM: 12, overM: 4 },
+  { name: '房租', plan: 30000, env: 30000, act: 30000, planM: 12, overM: 0 },
+  { name: '交通', plan: 7200, env: 7500, act: 6480, planM: 12, overM: 1 },
+  { name: '旅行基金', plan: 14400, env: 15000, act: 12600, planM: 12, overM: 0 },
+  { name: '零食饮料', plan: 0, env: 0, act: 180, planM: 12, overM: 2 },
+  { name: '其他支出', plan: null, env: 2400, act: 1780, planM: 0, overM: 0 },
+];
+
+function fmt(v) { return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+function setScope(s) {
+  scope = s;
+  document.getElementById('scope-year').classList.toggle('active', s === 'year');
+  document.getElementById('scope-month').classList.toggle('active', s === 'month');
+  document.getElementById('year-field').classList.toggle('hidden', s !== 'year');
+  document.getElementById('month-field').classList.toggle('hidden', s !== 'month');
+  document.getElementById('trend-card').classList.toggle('hidden', s !== 'year');
+  document.getElementById('carry-trend-wrap').classList.toggle('hidden', s !== 'year');
+  document.getElementById('stagnant-wrap').classList.toggle('hidden', s !== 'year');
+  render();
+}
+
+function setBaseline(b) {
+  baseline = b;
+  document.getElementById('base-plan').classList.toggle('active', b === 'plan');
+  document.getElementById('base-env').classList.toggle('active', b === 'envelope');
+  render();
+}
+
+function render() {
+  const isMid = scope === 'year' && document.getElementById('review-year').value === '2026-mid';
+  const cutoff = isMid ? 8 : 12;
+  const baseLabel = baseline === 'plan' ? '计划额' : '信封可用额';
+  document.getElementById('legend-base').textContent = baseLabel;
+
+  // KPI
+  const kpi = document.getElementById('kpi-grid');
+  if (scope === 'year') {
+    const activeMonths = MONTHS_DATA.slice(0, cutoff);
+    const ytdBase = activeMonths.reduce((s, d) => s + (baseline === 'plan' ? d.plan : d.env), 0);
+    const fullPlan = MONTHS_DATA.reduce((s, d) => s + d.plan, 0);
+    const ytdAct = activeMonths.reduce((s, d) => s + d.act, 0);
+    const variance = ytdBase - ytdAct;
+    const rate = ((ytdAct / ytdBase) * 100).toFixed(1);
+    const overMonths = activeMonths.filter(d => d.act > (baseline === 'plan' ? d.plan : d.env)).length;
+    kpi.innerHTML = `
+      <div>
+        <dt>${isMid ? `截至 ${cutoff} 月累计${baseLabel}` : `全年总${baseLabel}`}</dt>
+        <dd>${fmt(ytdBase)}</dd>
+        <small>${isMid ? `全年总计划 ${fmt(fullPlan)} · 剩余 ${fmt(fullPlan - ytdBase)}` : `共 12 个已进入月份`}</small>
+      </div>
+      <div>
+        <dt>${isMid ? `截至 ${cutoff} 月实际净支出` : '全年实际净支出'}</dt>
+        <dd>${fmt(ytdAct)}</dd>
+        <small>${baseline === 'plan' ? '含未设计划分类支出 ¥1,780.00' : '已覆盖全部支出分类'}</small>
+      </div>
+      <div>
+        <dt>${variance >= 0 ? '累计结余' : '累计超支'}</dt>
+        <dd class="${variance >= 0 ? 'ledger-income' : 'ledger-expense'}">${fmt(Math.abs(variance))}</dd>
+        <small>执行率 <strong>${rate}%</strong></small>
+      </div>
+      <div>
+        <dt>超支月份</dt>
+        <dd class="${overMonths > 0 ? 'ledger-expense' : 'ledger-income'}">${overMonths} / ${cutoff} 个月</dd>
+        <small>达标 ${cutoff - overMonths} 个月</small>
+      </div>
+    `;
+  } else {
+    const d = MONTHS_DATA[11];
+    const base = baseline === 'plan' ? d.plan : d.env;
+    const variance = base - d.act;
+    const rate = ((d.act / base) * 100).toFixed(1);
+    kpi.innerHTML = `
+      <div><dt>2026年12月${baseLabel}</dt><dd>${fmt(base)}</dd><small>对照信封可用额 ${fmt(d.env)}</small></div>
+      <div><dt>本月实际净支出</dt><dd>${fmt(d.act)}</dd><small>${baseline === 'plan' ? '含未设计划支出 ¥140.00' : 'CNY 净扣减'}</small></div>
+      <div><dt>${variance >= 0 ? '本月结余' : '本月超支'}</dt><dd class="${variance >= 0 ? 'ledger-income' : 'ledger-expense'}">${fmt(Math.abs(variance))}</dd><small>执行率 <strong>${rate}%</strong></small></div>
+      <div><dt>超支分类</dt><dd class="ledger-expense">1 个</dd><small>餐饮超支 ¥120.00</small></div>
+    `;
+  }
+
+  // 1-12月趋势柱状图
+  const maxVal = Math.max(...MONTHS_DATA.map(d => Math.max(d.plan, d.env, d.act)));
+  document.getElementById('trend-chart').innerHTML = MONTHS_DATA.map(d => {
+    const isFuture = d.m > cutoff;
+    const bVal = baseline === 'plan' ? d.plan : d.env;
+    const bH = Math.round((bVal / maxVal) * 100);
+    const aH = Math.round((d.act / maxVal) * 100);
+    const isOver = d.act > bVal;
+    return `
+      <div class="chart-col" title="${d.m}月：${baseLabel} ${fmt(bVal)}${isFuture ? '（未来月）' : '，实际 ' + fmt(d.act)}">
+        <div class="bars">
+          <div class="bar ${isFuture ? 'bar-future' : 'bar-plan'}" style="height:${bH}%"></div>
+          ${isFuture ? '' : `<div class="bar ${isOver ? 'bar-over' : 'bar-actual'}" style="height:${aH}%"></div>`}
+        </div>
+        <span class="chart-label">${d.m}月</span>
+      </div>
+    `;
+  }).join('');
+
+  // 沉淀走势
+  const maxCarry = Math.max(...MONTHS_DATA.map(d => d.carry));
+  document.getElementById('carry-spark').innerHTML = MONTHS_DATA.map(d => {
+    const isFuture = d.m > cutoff;
+    const h = Math.round((d.carry / maxCarry) * 100);
+    return `<div class="spark-bar ${isFuture ? 'future' : ''}" style="height:${h}%" title="${d.m}月末沉淀 ${isFuture ? '未到来' : fmt(d.carry)}"></div>`;
+  }).join('');
+
+  // 分类排行表
+  document.getElementById('cat-thead').innerHTML = `
+    <th>支出分类</th>
+    <th>${baseLabel}</th>
+    <th>${baseline === 'plan' ? '信封可用额' : '计划额'}</th>
+    <th>实际净支出</th>
+    <th>结余 / 超支</th>
+    <th>执行率</th>
+    ${scope === 'year' ? '<th>超支月数</th>' : ''}
+    <th>状态</th>
+  `;
+  const scale = scope === 'year' ? (cutoff / 12) : (1 / 12);
+  document.getElementById('cat-tbody').innerHTML = CATS_YEAR.map(c => {
+    const pVal = c.plan === null ? null : Math.round(c.plan * scale);
+    const eVal = Math.round(c.env * scale);
+    const aVal = Math.round(c.act * scale);
+    const bVal = baseline === 'plan' ? pVal : eVal;
+    const hasBase = bVal !== null;
+    const variance = hasBase ? bVal - aVal : null;
+    const isOver = hasBase && aVal > bVal;
+    const rateText = !hasBase ? '—' : (bVal === 0 ? (aVal > 0 ? '计划为 0' : '0.0%') : ((aVal / bVal) * 100).toFixed(1) + '%');
+    const badge = !hasBase
+      ? '<span class="badge badge-none">未设计划</span>'
+      : (isOver ? '<span class="badge badge-over">超支</span>' : '<span class="badge badge-ok">达标</span>');
+    return `
+      <tr>
+        <td><strong>${c.name}</strong></td>
+        <td>${bVal === null ? '<span class="ledger-muted">未设置</span>' : fmt(bVal)}</td>
+        <td class="ledger-muted">${baseline === 'plan' ? fmt(eVal) : (pVal === null ? '未设置' : fmt(pVal))}</td>
+        <td>${fmt(aVal)}</td>
+        <td class="${variance === null ? 'ledger-muted' : (variance < 0 ? 'ledger-expense' : 'ledger-income')}">
+          ${variance === null ? '—' : (variance < 0 ? '-' : '+') + fmt(Math.abs(variance))}
+        </td>
+        <td>${rateText}</td>
+        ${scope === 'year' ? `<td>${c.overM} / ${c.planM || cutoff}</td>` : ''}
+        <td>${badge}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+render();
+</script>
+</body>
+</html>

@@ -15,17 +15,20 @@ type BudgetCategory struct {
 	NetAssignedMinor int64  `json:"netAssignedMinor"`
 	NetUsedMinor     int64  `json:"netUsedMinor"`
 	AvailableMinor   int64  `json:"availableMinor"`
+	PlannedMinor     *int64 `json:"plannedMinor"`
 }
 
 type Budget struct {
-	Book             Book             `json:"book"`
-	Month            string           `json:"month"`
-	AsOfDate         string           `json:"asOfDate"`
-	CanEdit          bool             `json:"canEdit"`
-	BudgetFundsMinor int64            `json:"budgetFundsMinor"`
-	UnassignedMinor  int64            `json:"unassignedMinor"`
-	Categories       []BudgetCategory `json:"categories"`
-	ForeignDebtMinor map[string]int64 `json:"foreignDebtMinor,omitempty"`
+	Book              Book             `json:"book"`
+	Month             string           `json:"month"`
+	AsOfDate          string           `json:"asOfDate"`
+	CanEdit           bool             `json:"canEdit"`
+	BudgetFundsMinor  int64            `json:"budgetFundsMinor"`
+	UnassignedMinor   int64            `json:"unassignedMinor"`
+	HasPlan           bool             `json:"hasPlan"`
+	PlannedTotalMinor int64            `json:"plannedTotalMinor"`
+	Categories        []BudgetCategory `json:"categories"`
+	ForeignDebtMinor  map[string]int64 `json:"foreignDebtMinor,omitempty"`
 }
 
 type BudgetMovementInput struct {

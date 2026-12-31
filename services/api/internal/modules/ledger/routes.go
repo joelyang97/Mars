@@ -24,6 +24,12 @@ func (h *Handler) Register(mux *http.ServeMux, requireUser func(http.Handler) ht
 	mux.Handle("GET /api/ledger/budget", requireUser(ledgerUser(h.budget)))
 	mux.Handle("POST /api/ledger/budget/movements", requireUser(ledgerUser(h.createBudgetMovement)))
 	mux.Handle("GET /api/ledger/budget/categories/{id}/activity", requireUser(ledgerUser(h.budgetActivity)))
+	mux.Handle("GET /api/ledger/budget/plans", requireUser(ledgerUser(h.budgetPlan)))
+	mux.Handle("GET /api/ledger/budget/plans/year", requireUser(ledgerUser(h.budgetYearPlan)))
+	mux.Handle("PUT /api/ledger/budget/plans", requireUser(ledgerUser(h.upsertBudgetPlans)))
+	mux.Handle("POST /api/ledger/budget/plans/copy", requireUser(ledgerUser(h.copyBudgetPlans)))
+	mux.Handle("POST /api/ledger/budget/plans/apply", requireUser(ledgerUser(h.applyBudgetPlan)))
+	mux.Handle("GET /api/ledger/budget/review", requireUser(ledgerUser(h.budgetReview)))
 	mux.Handle("GET /api/ledger/reports", requireUser(ledgerUser(h.reports)))
 
 	// Personal Assets Management (P0 - P2)

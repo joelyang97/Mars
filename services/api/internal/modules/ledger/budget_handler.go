@@ -41,3 +41,67 @@ func (h *Handler) budgetActivity(w http.ResponseWriter, r *http.Request, userID 
 	result, err := h.service.BudgetActivity(r.Context(), userID, r.PathValue("id"), f)
 	respond(w, r, http.StatusOK, result, err)
 }
+
+func (h *Handler) budgetPlan(w http.ResponseWriter, r *http.Request, userID string) {
+	result, err := h.service.BudgetPlan(r.Context(), userID, r.URL.Query().Get("month"))
+	respond(w, r, http.StatusOK, result, err)
+}
+
+func (h *Handler) budgetYearPlan(w http.ResponseWriter, r *http.Request, userID string) {
+	var year int
+	if raw := r.URL.Query().Get("year"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			httpx.WriteError(w, r, validation("计划年份无效"))
+			return
+		}
+		year = parsed
+	}
+	result, err := h.service.BudgetYearPlan(r.Context(), userID, year)
+	respond(w, r, http.StatusOK, result, err)
+}
+
+func (h *Handler) upsertBudgetPlans(w http.ResponseWriter, r *http.Request, userID string) {
+	var body BudgetPlanUpsertInput
+	if err := httpx.DecodeJSON(w, r, &body); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	result, err := h.service.UpsertBudgetPlans(r.Context(), userID, body)
+	respond(w, r, http.StatusOK, result, err)
+}
+
+func (h *Handler) copyBudgetPlans(w http.ResponseWriter, r *http.Request, userID string) {
+	var body BudgetPlanCopyInput
+	if err := httpx.DecodeJSON(w, r, &body); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	result, err := h.service.CopyBudgetPlans(r.Context(), userID, body)
+	respond(w, r, http.StatusOK, result, err)
+}
+
+func (h *Handler) applyBudgetPlan(w http.ResponseWriter, r *http.Request, userID string) {
+	var body BudgetPlanApplyInput
+	if err := httpx.DecodeJSON(w, r, &body); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	result, err := h.service.ApplyBudgetPlan(r.Context(), userID, body)
+	respond(w, r, http.StatusCreated, result, err)
+}
+
+func (h *Handler) budgetReview(w http.ResponseWriter, r *http.Request, userID string) {
+	q := r.URL.Query()
+	var year int
+	if raw := q.Get("year"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			httpx.WriteError(w, r, validation("复盘年份无效"))
+			return
+		}
+		year = parsed
+	}
+	result, err := h.service.BudgetReview(r.Context(), userID, q.Get("scope"), q.Get("month"), year, q.Get("baseline"))
+	respond(w, r, http.StatusOK, result, err)
+}

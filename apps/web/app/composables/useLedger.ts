@@ -20,6 +20,19 @@ import type {
   LedgerTransferInput,
   LedgerTransferPreview,
 } from '~/utils/ledger'
+import type {
+  LedgerBudgetPlan,
+  LedgerBudgetPlanApplyInput,
+  LedgerBudgetPlanApplyResult,
+  LedgerBudgetPlanCopyInput,
+  LedgerBudgetPlanCopyResult,
+  LedgerBudgetPlanItemInput,
+  LedgerBudgetPlanUpsertResult,
+  LedgerBudgetReview,
+  LedgerBudgetReviewBaseline,
+  LedgerBudgetReviewScope,
+  LedgerBudgetYearPlan,
+} from '~/utils/ledger-budget'
 import type { LedgerImportBatch, LedgerImportPreview, LedgerImportResult } from '~/utils/ledger-import'
 import type {
   LedgerReconcileBatch,
@@ -59,6 +72,20 @@ export function useLedger() {
       fetch<LedgerTransferPreview | LedgerExpensePreview>(`${base}/transactions/preview`, { method: 'POST', body, signal }),
     budget: (month?: string, signal?: AbortSignal) =>
       fetch<LedgerBudget>(`${base}/budget`, { query: { month }, signal }),
+    budgetPlan: (month?: string, signal?: AbortSignal) =>
+      fetch<LedgerBudgetPlan>(`${base}/budget/plans`, { query: { month }, signal }),
+    budgetYearPlan: (year?: number, signal?: AbortSignal) =>
+      fetch<LedgerBudgetYearPlan>(`${base}/budget/plans/year`, { query: { year }, signal }),
+    upsertBudgetPlans: (items: LedgerBudgetPlanItemInput[]) =>
+      fetch<LedgerBudgetPlanUpsertResult>(`${base}/budget/plans`, { method: 'PUT', body: { items } }),
+    copyBudgetPlans: (body: LedgerBudgetPlanCopyInput) =>
+      fetch<LedgerBudgetPlanCopyResult>(`${base}/budget/plans/copy`, { method: 'POST', body }),
+    applyBudgetPlan: (body: LedgerBudgetPlanApplyInput) =>
+      fetch<LedgerBudgetPlanApplyResult>(`${base}/budget/plans/apply`, { method: 'POST', body }),
+    budgetReview: (
+      query: { scope?: LedgerBudgetReviewScope; month?: string; year?: number; baseline?: LedgerBudgetReviewBaseline },
+      signal?: AbortSignal,
+    ) => fetch<LedgerBudgetReview>(`${base}/budget/review`, { query, signal }),
     reports: (month: string | undefined, currency: LedgerCurrency, signal?: AbortSignal) =>
       fetch<LedgerReport>(`${base}/reports`, { query: { month, currency }, signal }),
     previewImport: (batch: LedgerImportBatch, signal?: AbortSignal) =>
