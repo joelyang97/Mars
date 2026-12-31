@@ -1411,3 +1411,407 @@ func TestBankTxLinkSpecBoundariesIntegration(t *testing.T) {
 		t.Fatalf("unexpected disposed asset: %+v", disposed.Asset)
 	}
 }
+
+func TestComputeNetWorthChange(t *testing.T) {
+	book := Book{Initialized: true, Today: "2026-12-31"}
+	disposalDate := "2026-12-15"
+
+	itemByKey := func(items []NetWorthChangeItem) map[string]NetWorthChangeItem {
+		out := make(map[string]NetWorthChangeItem, len(items))
+		for _, item := range items {
+			out[item.Key] = item
+		}
+		return out
+	}
+
+	cases := []struct {
+		name           string
+		startDate      string
+		endDate        string
+		data           bookAssetData
+		cashflow       periodCashflow
+		wantComplete   bool
+		wantStartNW    int64
+		wantEndNW      int64
+		wantNetChange  *int64
+		wantGrowthPct  *float64
+		wantItems      map[string]int64
+		wantNoKeys     []string
+		wantMinMissing int
+	}{
+		{
+			name:      "complete attribution with cashflow, scope, physical depreciation, and disposal",
+			startDate: "2026-11-30",
+			endDate:   "2026-12-31",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					"2026-11-30": {
+						{
+							Account:      Account{ID: "bank-a", Name: "主卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01", OpeningAmountMinor: 1000000},
+							BalanceMinor: 1000000,
+						},
+					},
+					"2026-12-31": {
+						{
+							Account:      Account{ID: "bank-a", Name: "主卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01", OpeningAmountMinor: 1000000},
+							BalanceMinor: 1380000,
+						},
+						{
+							Account:      Account{ID: "bank-b", Name: "新开卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-12-10", OpeningAmountMinor: 500000},
+							BalanceMinor: 500000,
+						},
+					},
+				},
+				physicalAssets: []PhysicalAsset{
+					{
+						ID:                 "car-1",
+						Name:               "家用车",
+						Category:           "vehicle",
+						Currency:           "CNY",
+						AcquisitionMode:    "purchase",
+						AcquiredDate:       "2026-01-01",
+						OwnershipRatioBps:  10000,
+						ValuationMode:      "depreciation",
+						InitialValueMinor:  12000000,
+						ResidualValueMinor: 3000000,
+						DepreciationMonths: 60,
+					},
+					{
+						ID:                    "phone-1",
+						Name:                  "旧手机",
+						Category:              "electronics",
+						Currency:              "CNY",
+						AcquisitionMode:       "purchase",
+						AcquiredDate:          "2026-01-01",
+						OwnershipRatioBps:     10000,
+						ValuationMode:         "manual",
+						InitialValueMinor:     100000,
+						DisposalDate:          &disposalDate,
+						DisposalKind:          "sold",
+						DisposalProceedsMinor: 90000,
+						DisposalFeeMinor:      10000,
+					},
+				},
+			},
+			cashflow:      periodCashflow{IncomeMinor: 500000, ExpenseMinor: 200000},
+			wantComplete:  true,
+			wantStartNW:   11600000,
+			wantEndNW:     12230000,
+			wantNetChange: func() *int64 { v := int64(630000); return &v }(),
+			wantGrowthPct: func() *float64 { v := 5.43; return &v }(),
+			wantItems: map[string]int64{
+				"cashflow":     300000,
+				"investment":   0,
+				"fx":           0,
+				"depreciation": -150000,
+				"valuation":    -20000,
+				"scope":        500000,
+			},
+			wantNoKeys: []string{"unreconciled", "receivable_loss"},
+		},
+		{
+			name:      "investment gain and fx impact exclude period capital transfer",
+			startDate: "2026-11-30",
+			endDate:   "2026-12-31",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				fxRates: []FXRate{
+					{Currency: "USD", RateDate: "2026-11-30", AutoRate: "7.00", AutoSource: "cfets"},
+					{Currency: "USD", RateDate: "2026-12-31", AutoRate: "7.20", AutoSource: "cfets"},
+				},
+				invAccounts: []InvestmentAccount{
+					{ID: "inv-usd", Name: "美股账户", Mode: "simple", Currency: "USD", OpeningDate: "2026-01-01"},
+				},
+				invValuations: []InvestmentValuation{
+					{ID: "v1", AccountID: "inv-usd", ValuationDate: "2026-11-30", ValueMinor: 100000},
+					{ID: "v2", AccountID: "inv-usd", ValuationDate: "2026-12-31", ValueMinor: 170000},
+				},
+				invTransfers: []InvestmentTransfer{
+					{ID: "t1", InvestmentAccountID: "inv-usd", Date: "2026-12-10", Direction: "in", AmountMinor: 50000},
+				},
+			},
+			cashflow:      periodCashflow{},
+			wantComplete:  true,
+			wantStartNW:   700000,
+			wantEndNW:     1224000,
+			wantNetChange: func() *int64 { v := int64(524000); return &v }(),
+			wantGrowthPct: func() *float64 { v := 74.86; return &v }(),
+			wantItems: map[string]int64{
+				"cashflow":     0,
+				"investment":   140000,
+				"fx":           34000,
+				"depreciation": 0,
+				"valuation":    0,
+				"unreconciled": 350000,
+			},
+		},
+		{
+			name:      "missing FX rate marks Complete=false and clears net change",
+			startDate: "2026-11-30",
+			endDate:   "2026-12-31",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					"2026-11-30": {
+						{
+							Account:      Account{ID: "usd-1", Name: "美元卡", Kind: "bank", Currency: "USD", OpeningDate: "2026-01-01"},
+							BalanceMinor: 10000,
+						},
+					},
+					"2026-12-31": {
+						{
+							Account:      Account{ID: "usd-1", Name: "美元卡", Kind: "bank", Currency: "USD", OpeningDate: "2026-01-01"},
+							BalanceMinor: 12000,
+						},
+					},
+				},
+			},
+			cashflow:       periodCashflow{},
+			wantComplete:   false,
+			wantStartNW:    0,
+			wantEndNW:      0,
+			wantNetChange:  nil,
+			wantGrowthPct:  nil,
+			wantMinMissing: 2,
+			wantNoKeys:     []string{"unreconciled"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.data
+			data.indexAssets()
+
+			got := computeNetWorthChange(book, tc.startDate, tc.endDate, data, tc.cashflow)
+			if got.Complete != tc.wantComplete {
+				t.Fatalf("Complete = %v, want %v (reasons=%v)", got.Complete, tc.wantComplete, got.MissingReasons)
+			}
+			if got.StartNetWorthMinor != tc.wantStartNW || got.EndNetWorthMinor != tc.wantEndNW {
+				t.Fatalf("net worth = (%d -> %d), want (%d -> %d)", got.StartNetWorthMinor, got.EndNetWorthMinor, tc.wantStartNW, tc.wantEndNW)
+			}
+			if tc.wantNetChange == nil {
+				if got.NetChangeMinor != nil {
+					t.Fatalf("NetChangeMinor = %d, want nil", *got.NetChangeMinor)
+				}
+			} else if got.NetChangeMinor == nil || *got.NetChangeMinor != *tc.wantNetChange {
+				t.Fatalf("NetChangeMinor = %v, want %d", got.NetChangeMinor, *tc.wantNetChange)
+			}
+			if tc.wantGrowthPct == nil {
+				if got.GrowthRatePct != nil {
+					t.Fatalf("GrowthRatePct = %v, want nil", *got.GrowthRatePct)
+				}
+			} else if got.GrowthRatePct == nil || math.Abs(*got.GrowthRatePct-*tc.wantGrowthPct) > 0.001 {
+				t.Fatalf("GrowthRatePct = %v, want %.2f", got.GrowthRatePct, *tc.wantGrowthPct)
+			}
+			if len(got.MissingReasons) < tc.wantMinMissing {
+				t.Fatalf("MissingReasons len = %d, want >= %d (%v)", len(got.MissingReasons), tc.wantMinMissing, got.MissingReasons)
+			}
+
+			items := itemByKey(got.Items)
+			for key, wantAmt := range tc.wantItems {
+				item, ok := items[key]
+				if !ok {
+					t.Fatalf("missing attribution item %q in %+v", key, got.Items)
+				}
+				if item.AmountMinor != wantAmt {
+					t.Fatalf("item %q AmountMinor = %d, want %d", key, item.AmountMinor, wantAmt)
+				}
+			}
+			for _, key := range tc.wantNoKeys {
+				if item, ok := items[key]; ok {
+					t.Fatalf("unexpected attribution item %q: %+v", key, item)
+				}
+			}
+		})
+	}
+}
+
+func TestComputeFinancialHealth(t *testing.T) {
+	book := Book{Initialized: true, Today: "2026-12-15"}
+	asOf := "2026-12-15"
+	window := buildFinancialHealthWindow(asOf)
+	if window.StartPrev != "2026-08-31" || window.Start != "2026-09-01" || window.End != "2026-11-30" {
+		t.Fatalf("unexpected financial health window: %+v", window)
+	}
+
+	metricByKey := func(metrics []HealthMetric) map[string]HealthMetric {
+		out := make(map[string]HealthMetric, len(metrics))
+		for _, m := range metrics {
+			out[m.Key] = m
+		}
+		return out
+	}
+
+	type metricExpect struct {
+		status       string
+		value        *float64
+		displayValue string
+	}
+	f64 := func(v float64) *float64 { return &v }
+
+	cases := []struct {
+		name             string
+		data             bookAssetData
+		cashflow3m       periodCashflow
+		wantShortTermDue int64
+		wantPrepayment   int64
+		wantMetrics      map[string]metricExpect
+	}{
+		{
+			name: "usable cash deducts short-term debt and excludes credit deductible",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 100000},
+						{Account: Account{ID: "cc-pos", Name: "信用卡溢缴款", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 50000},
+						{Account: Account{ID: "cc-debt", Name: "信用卡账单", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: -120000},
+					},
+				},
+			},
+			cashflow3m:       periodCashflow{IncomeMinor: 900000, ExpenseMinor: 600000},
+			wantShortTermDue: 120000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":     {status: "warning", value: f64(0.0), displayValue: "0 个月"},
+				"monthly_surplus": {status: "healthy", value: f64(1000.0)},
+				"dti_ratio":       {status: "healthy", value: f64(0.0)},
+				"savings_rate":    {status: "healthy", value: f64(33.3)},
+			},
+		},
+		{
+			name: "zero expense base makes cash_runway unavailable",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 500000},
+					},
+				},
+			},
+			cashflow3m: periodCashflow{IncomeMinor: 0, ExpenseMinor: 0},
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":     {status: "unavailable", displayValue: "暂无支出基数"},
+				"monthly_surplus": {status: "watch", value: f64(0.0)},
+				"dti_ratio":       {status: "unavailable"},
+				"savings_rate":    {status: "unavailable"},
+			},
+		},
+		{
+			name: "regular loan payment separated from prepayment",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 1800000},
+					},
+				},
+				loans: []Loan{
+					{ID: "loan-1", Name: "房贷", Currency: "CNY", Mode: "manual", StartDate: "2026-01-01", InitialPrincipalMinor: 10000000},
+				},
+				loanRepayments: []LoanRepayment{
+					{ID: "r1", LoanID: "loan-1", Date: "2026-10-05", IsPrepayment: false, PrincipalMinor: 200000, InterestMinor: 100000, TotalMinor: 300000},
+					{ID: "r2", LoanID: "loan-1", Date: "2026-11-05", IsPrepayment: true, PrincipalMinor: 900000, InterestMinor: 0, TotalMinor: 900000},
+				},
+			},
+			cashflow3m:     periodCashflow{IncomeMinor: 1500000, ExpenseMinor: 600000},
+			wantPrepayment: 900000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":     {status: "healthy", value: f64(6.0)},
+				"monthly_surplus": {status: "warning", value: f64(-1000.0)},
+				"dti_ratio":       {status: "healthy", value: f64(20.0)},
+				"savings_rate":    {status: "healthy", value: f64(53.3)},
+			},
+		},
+		{
+			name: "watch tier thresholds across runway, dti, debt_to_asset, and savings_rate",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 1400000},
+						{Account: Account{ID: "cc", Name: "信用卡", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: -100000},
+					},
+				},
+				loans: []Loan{
+					{ID: "loan-1", Name: "车贷", Currency: "CNY", Mode: "manual", StartDate: "2026-01-01", InitialPrincipalMinor: 900000},
+				},
+				loanRepayments: []LoanRepayment{
+					{ID: "r1", LoanID: "loan-1", Date: "2026-10-10", IsPrepayment: false, PrincipalMinor: 300000, InterestMinor: 60000, TotalMinor: 360000},
+				},
+			},
+			cashflow3m:       periodCashflow{IncomeMinor: 900000, ExpenseMinor: 640000},
+			wantShortTermDue: 100000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":   {status: "watch", value: f64(3.9)},
+				"dti_ratio":     {status: "watch", value: f64(40.0)},
+				"debt_to_asset": {status: "watch", value: f64(50.0)},
+				"savings_rate":  {status: "watch", value: f64(22.2)},
+			},
+		},
+		{
+			name: "warning tier thresholds across runway, dti, debt_to_asset, and savings_rate",
+			data: bookAssetData{
+				earliestOpeningDate: "2026-01-01",
+				accountSnapshots: map[string][]AccountSnapshot{
+					asOf: {
+						{Account: Account{ID: "bank", Name: "工资卡", Kind: "bank", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: 500000},
+						{Account: Account{ID: "cc", Name: "信用卡", Kind: "credit", Currency: "CNY", OpeningDate: "2026-01-01"}, BalanceMinor: -100000},
+					},
+				},
+				loans: []Loan{
+					{ID: "loan-1", Name: "消费贷", Currency: "CNY", Mode: "manual", StartDate: "2026-01-01", InitialPrincipalMinor: 1000000},
+				},
+				loanRepayments: []LoanRepayment{
+					{ID: "r1", LoanID: "loan-1", Date: "2026-10-10", IsPrepayment: false, PrincipalMinor: 500000, InterestMinor: 100000, TotalMinor: 600000},
+				},
+			},
+			cashflow3m:       periodCashflow{IncomeMinor: 1000000, ExpenseMinor: 850000},
+			wantShortTermDue: 100000,
+			wantMetrics: map[string]metricExpect{
+				"cash_runway":   {status: "warning", value: f64(0.8)},
+				"dti_ratio":     {status: "warning", value: f64(60.0)},
+				"debt_to_asset": {status: "warning", value: f64(120.0)},
+				"savings_rate":  {status: "warning", value: f64(5.0)},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := tc.data
+			data.indexAssets()
+
+			got := computeFinancialHealth(book, asOf, window, data, tc.cashflow3m)
+			if len(got.Metrics) != 9 {
+				t.Fatalf("expected 9 metrics, got %d", len(got.Metrics))
+			}
+			if got.ShortTermDueMinor != tc.wantShortTermDue {
+				t.Fatalf("ShortTermDueMinor = %d, want %d", got.ShortTermDueMinor, tc.wantShortTermDue)
+			}
+			if got.PrepaymentMinor != tc.wantPrepayment {
+				t.Fatalf("PrepaymentMinor = %d, want %d", got.PrepaymentMinor, tc.wantPrepayment)
+			}
+			metrics := metricByKey(got.Metrics)
+			for key, want := range tc.wantMetrics {
+				m, ok := metrics[key]
+				if !ok {
+					t.Fatalf("missing metric %q", key)
+				}
+				if m.Status != want.status {
+					t.Fatalf("metric %q status = %q, want %q (metric=%+v)", key, m.Status, want.status, m)
+				}
+				if want.displayValue != "" && m.DisplayValue != want.displayValue {
+					t.Fatalf("metric %q DisplayValue = %q, want %q", key, m.DisplayValue, want.displayValue)
+				}
+				if want.value != nil {
+					if m.NumericValue == nil || math.Abs(*m.NumericValue-*want.value) > 0.01 {
+						t.Fatalf("metric %q NumericValue = %v, want %.2f", key, m.NumericValue, *want.value)
+					}
+				} else if want.status == "unavailable" && m.NumericValue != nil {
+					t.Fatalf("metric %q NumericValue = %.2f, want nil for unavailable", key, *m.NumericValue)
+				}
+			}
+		})
+	}
+}
