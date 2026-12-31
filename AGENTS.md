@@ -80,12 +80,12 @@ Node 和 pnpm 版本见 [根目录清单](package.json)，Go 版本与依赖见 
 - **代理与跨站**：Go `TRUSTED_PROXIES` 与 Nuxt `NUXT_TRUSTED_PROXIES` 分别只采信各自直接对端；`httpx.SameOriginOnly` 按协议、主机、有效端口比较完整来源。改动代理或同源逻辑须核对 `middleware_test.go` 与 `apps/web/tests/api-proxy.test.mjs`。
 - **密码与改密**：Argon2id 参数随 PHC 字符串存储，改参数必须保留 `VerifyPassword` 的 rehash 路径；账号不存在须执行 `authn.VerifyDummy` 且返回统一失败文案；改密默认同事务吊销全部会话（`--keep-sessions` 除外），与登录签发/rehash 通过用户行锁协调。
 - **登录限流**：判定顺序固定为**账号维度在前、IP 维度在后**，账号采用 `ratelimit.Reserve` 预约与幂等退还；保持 `Allow(key) (bool, time.Duration)` 签名以便多实例替换。
-- **出站抓取（SSRF 防护）**。RSS 和资产汇率抓取使用各自受限的 HTTP 客户端。连接前校验解析出的 IP，重定向逐跳复验，最多 3 跳。保留 IP 校验、超时和响应体上限。
+- **出站抓取（SSRF 防护）**：所有模块出站 HTTP 抓取一律复用 `internal/httpx/outbound.go`（`httpx.NewSafeHTTPClient` + `httpx.ReadBodyLimited`），禁止在模块内手写 `http.Client`/`Transport` 或 CIDR 黑名单（由 `internal/app/arch_test.go` 守卫）；连接前校验解析出的 IP，重定向逐跳复验，最多 3 跳，服务层通过依赖注入持有客户端以便单测。
 
 ### 代码风格
 
-- **Go**：`gofmt` 干净；错误使用 `fmt.Errorf("做什么: %w", err)` 包装；handler 仅 `httpx.WriteJSON` / `httpx.WriteError` 双出口；测试用表驱动，纯逻辑必须有不依赖数据库的测试。
-- **TypeScript / Vue**：`typescript.strict` 开启，禁 `any`；SSR 取数必须走 `useRequestFetch()` / `useAuthorizedFetch()`（经 `useSessionFetch` 的 `onResponse` 转发续期 Cookie，勿用普通 `$fetch`，勿假定 `useRequestFetch` 有 `.raw`）；跨页状态用 `useState`，不引 Pinia；页面用 `<script setup lang="ts">`，`definePageMeta` 置顶层；回跳仅允许 `p.startsWith('/') && !p.startsWith('//')`；401 统一由 `useAuth` / `useAuthorizedFetch` 清状态跳 `/login`，5xx 与网络错误原样抛出。
+- **Go**：`gofmt` 干净；错误使用 `fmt.Errorf("做什么: %w", err)` 包装；handler 仅 `httpx.WriteJSON` / `httpx.WriteError` 双出口；测试用表驱动，纯逻辑必须有不依赖数据库的测试；复杂报表/估值/指标计算放入无 `pgx`/`net/http` 依赖的 `*_calc.go` 纯函数文件（由 `arch_test.go` 守卫），事务方法只做校验、按外键预索引的只读快照加载与编排；内部函数超过 5–6 个位置参数时收敛为具名请求/规格 struct（如 `bankTxLinkSpec`）并按职责拆分路径。
+- **TypeScript / Vue**：`typescript.strict` 开启，禁 `any`；SSR 取数必须走 `useRequestFetch()` / `useAuthorizedFetch()`（经 `useSessionFetch` 的 `onResponse` 转发续期 Cookie，勿用普通 `$fetch`，勿假定 `useRequestFetch` 有 `.raw`）；跨页状态用 `useState`，不引 Pinia；页面用 `<script setup lang="ts">`，`definePageMeta` 置顶层；回跳仅允许 `p.startsWith('/') && !p.startsWith('//')`；401 统一由 `useAuth` / `useAuthorizedFetch` 清状态跳 `/login`，5xx 与网络错误原样抛出；多步骤或复杂状态机的前端业务规则与批次构建下沉至 `app/utils/*.ts` 纯模块由单测直接 `import`，`.vue` 页面仅保留路由、数据加载与步骤壳层，禁止测试读取 `.vue` 源码或使用 `eval`（由 `apps/web/tests/arch-guard.test.mjs` 守卫）。
 
 ## 6. 按需阅读索引
 
