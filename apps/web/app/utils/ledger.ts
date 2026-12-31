@@ -112,6 +112,7 @@ export interface LedgerBudgetCategory {
   netAssignedMinor: number
   netUsedMinor: number
   availableMinor: number
+  plannedMinor: number | null
 }
 
 export interface LedgerBudget {
@@ -121,6 +122,8 @@ export interface LedgerBudget {
   canEdit: boolean
   budgetFundsMinor: number
   unassignedMinor: number
+  hasPlan: boolean
+  plannedTotalMinor: number
   categories: LedgerBudgetCategory[]
   foreignDebtMinor?: LedgerForeignDebt
 }
@@ -260,7 +263,7 @@ export function ledgerMonthLabel(month: string): string {
 
 export function ledgerError(error: unknown, fallback: string): string {
   return formatApiErrorMessage(error, fallback, {
-    passthroughCodes: ['validation_failed'],
+    passthroughCodes: ['validation_failed', 'ledger_budget_insufficient_funds'],
     overrides: {
       not_found: '账本中找不到这条记录，请刷新后重试。',
       ledger_version_conflict: '这笔流水已有更新，请核对最新内容后再提交。',
@@ -271,6 +274,7 @@ export function ledgerError(error: unknown, fallback: string): string {
       ledger_refund_conflict: '请核对关联退款的日期和累计金额后再操作。',
       ledger_archive_conflict: '可用额或账户余额归零后可归档。',
       ledger_budget_conflict: '预算余额或月份已变化，请核对最新金额后重试。',
+      ledger_budget_plan_locked: '历史月份的预算计划已锁定，不可修改。',
     },
   })
 }

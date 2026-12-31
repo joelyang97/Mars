@@ -70,6 +70,12 @@ func TestImportAndBudgetRoutes(t *testing.T) {
 	}
 
 	call(http.MethodGet, "/budget", nil, false, 401)
+	call(http.MethodGet, "/budget/plans", nil, false, 401)
+	call(http.MethodGet, "/budget/plans/year", nil, false, 401)
+	call(http.MethodPut, "/budget/plans", nil, false, 401)
+	call(http.MethodPost, "/budget/plans/copy", nil, false, 401)
+	call(http.MethodPost, "/budget/plans/apply", nil, false, 401)
+	call(http.MethodGet, "/budget/review", nil, false, 401)
 	call(http.MethodPost, "/imports/preview", nil, false, 401)
 	call(http.MethodPost, "/imports/commit", nil, false, 401)
 	if body := call(http.MethodPost, "/imports/preview", map[string]bool{"extra": true}, true, 400); !bytes.Contains(body, []byte("validation_failed")) {

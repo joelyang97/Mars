@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>预算计划 · Mars（UI 原型）</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --warning: #8a6a37;
+    --danger: #a8423a;
+    --font-brand: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-display: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --ledger-radius: 12px;
+    --ledger-control: 40px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .ledger-page { padding: clamp(1rem, 3.5vw, 2.5rem) clamp(1rem, 3.5vw, 2.5rem) 4.5rem; }
+  .ledger-shell { max-width: 1080px; margin-inline: auto; }
+  .ledger-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    padding-bottom: 0.85rem; border-bottom: 1px solid var(--line-strong);
+  }
+  .ledger-brand {
+    color: var(--ink); font-family: var(--font-brand);
+    font-size: 1.45rem; letter-spacing: 0.18em; text-decoration: none;
+  }
+  .ledger-nav { display: flex; align-items: center; gap: clamp(0.7rem, 3vw, 1.5rem); }
+  .ledger-nav a { padding-block: 0.3rem; color: var(--ink-soft); font-weight: 600; text-decoration: none; }
+  .ledger-nav a:hover, .ledger-nav .ledger-current { color: var(--accent-deep); box-shadow: 0 2px var(--accent); }
+
+  .ledger-heading {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+    margin: clamp(1.5rem, 4vw, 2.4rem) 0 1rem;
+  }
+  .ledger-heading h1 {
+    margin: 0; font-family: var(--font-display);
+    font-size: clamp(1.9rem, 4.5vw, 3rem); font-weight: 600; letter-spacing: -0.04em; line-height: 1.15;
+  }
+
+  .budget-subnav {
+    display: inline-flex; padding: 4px; border-radius: 10px;
+    background: var(--paper-deep); border: 1px solid var(--line); margin-bottom: 1.25rem;
+  }
+  .budget-subnav a {
+    padding: 0.42rem 1rem; border-radius: 7px; color: var(--ink-soft);
+    font-weight: 600; text-decoration: none; font-size: 0.9rem;
+  }
+  .budget-subnav a.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29, 42, 48, 0.08);
+  }
+
+  .ledger-stack { display: grid; gap: 1.1rem; }
+  .toolbar {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;
+  }
+  .seg-tabs {
+    display: inline-flex; padding: 3px; border-radius: 9px;
+    background: var(--paper-deep); border: 1px solid var(--line);
+  }
+  .seg-tabs button {
+    padding: 0.42rem 0.95rem; border: none; border-radius: 6px; background: transparent;
+    color: var(--ink-soft); font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .seg-tabs button.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29, 42, 48, 0.08);
+  }
+
+  .ledger-field { display: grid; gap: 0.25rem; font-size: 0.82rem; color: var(--ink-soft); font-weight: 600; }
+  .ledger-field input, .ledger-field select {
+    min-height: var(--ledger-control); padding: 0.35rem 0.65rem;
+    border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--paper-raised); color: var(--ink); font: inherit;
+  }
+
+  .ledger-button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem;
+    min-height: var(--ledger-control); padding: 0.4rem 0.9rem;
+    border: 1px solid var(--line-strong); border-radius: 8px;
+    background: var(--paper-raised); color: var(--ink);
+    font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .ledger-button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-deep); }
+  .ledger-button-primary { border-color: var(--accent-deep); background: var(--accent-deep); color: #fff; }
+  .ledger-button-primary:hover:not(:disabled) { background: #194d60; color: #fff; }
+  .ledger-button-sm { min-height: 34px; padding: 0.25rem 0.7rem; font-size: 0.84rem; }
+
+  .ref-strip {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    border: 1px solid var(--line-strong); border-radius: var(--ledger-radius);
+    background: var(--paper-raised); overflow: hidden;
+  }
+  .ref-strip div { padding: 0.85rem 1.05rem; }
+  .ref-strip div + div { border-left: 1px solid var(--line); }
+  .ref-strip dt { font-size: 0.8rem; color: var(--ink-soft); }
+  .ref-strip dd { margin: 0.2rem 0 0; font-size: 1.3rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .ref-strip small { display: block; margin-top: 0.15rem; font-size: 0.77rem; color: var(--muted); }
+
+  .quick-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap;
+    padding: 0.7rem 0.95rem; border-radius: 10px;
+    background: var(--paper-raised); border: 1px solid var(--line);
+  }
+  .quick-bar-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; }
+
+  /* 单月计划表 */
+  .plan-table-wrap {
+    overflow: hidden; border: 1px solid var(--line); border-radius: var(--ledger-radius);
+    background: var(--paper-raised);
+  }
+  .plan-table { width: 100%; border-collapse: collapse; }
+  .plan-table th, .plan-table td {
+    padding: 0.7rem 0.9rem; border-bottom: 1px solid var(--line); text-align: left;
+  }
+  .plan-table th { font-size: 0.8rem; color: var(--ink-soft); background: #fafcfd; font-weight: 600; }
+  .plan-table td.num, .plan-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .plan-table tr:last-child td { border-bottom: none; }
+  .money-input {
+    width: 130px; min-height: 36px; padding: 0.3rem 0.55rem; text-align: right;
+    border: 1px solid var(--line-strong); border-radius: 7px; font: inherit;
+    font-variant-numeric: tabular-nums; background: #fff;
+  }
+  .money-input:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .hint-text { font-size: 0.78rem; color: var(--muted); }
+
+  /* 年度 12 月矩阵 */
+  .matrix-wrap {
+    overflow-x: auto; border: 1px solid var(--line); border-radius: var(--ledger-radius);
+    background: var(--paper-raised);
+  }
+  .matrix-table { width: 100%; min-width: 980px; border-collapse: collapse; font-size: 0.83rem; }
+  .matrix-table th, .matrix-table td {
+    padding: 0.48rem 0.4rem; border-bottom: 1px solid var(--line); border-right: 1px solid #edf2f5;
+    text-align: right; font-variant-numeric: tabular-nums;
+  }
+  .matrix-table th { background: #fafcfd; color: var(--ink-soft); font-weight: 600; position: sticky; top: 0; }
+  .matrix-table th:first-child, .matrix-table td:first-child {
+    position: sticky; left: 0; z-index: 2; background: var(--paper-raised);
+    text-align: left; padding-left: 0.85rem; min-width: 105px; border-right: 1px solid var(--line-strong);
+  }
+  .matrix-table th:first-child { background: #fafcfd; z-index: 3; }
+  .matrix-table tfoot td { background: #f6f9fb; font-weight: 700; border-top: 2px solid var(--line-strong); }
+  .cell-input {
+    width: 68px; padding: 0.25rem 0.35rem; text-align: right; font: inherit; font-size: 0.82rem;
+    border: 1px solid transparent; border-radius: 5px; background: transparent;
+    font-variant-numeric: tabular-nums;
+  }
+  .cell-input:hover { border-color: var(--line-strong); background: #fff; }
+  .cell-input:focus { border-color: var(--accent); background: #fff; outline: none; }
+  .annual-split-input {
+    width: 82px; padding: 0.25rem 0.35rem; text-align: right; font: inherit; font-weight: 650;
+    border: 1px dashed var(--accent); border-radius: 5px; background: var(--accent-soft); color: var(--accent-deep);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 弹窗 */
+  .dialog-backdrop {
+    position: fixed; inset: 0; background: rgba(29, 42, 48, 0.42);
+    display: none; align-items: center; justify-content: center; padding: 1rem; z-index: 40;
+  }
+  .dialog-backdrop.open { display: flex; }
+  .dialog-card {
+    width: min(500px, 100%); background: var(--paper-raised); border: 1px solid var(--line-strong);
+    border-radius: 14px; padding: 1.25rem; display: grid; gap: 0.9rem;
+    box-shadow: 0 18px 42px rgba(29, 42, 48, 0.18);
+  }
+  .dialog-head { display: flex; align-items: center; justify-content: space-between; }
+  .dialog-head h2 { margin: 0; font-family: var(--font-display); font-size: 1.2rem; }
+  .proto-badge {
+    position: fixed; right: 14px; bottom: 14px; padding: 0.35rem 0.7rem;
+    border-radius: 999px; background: var(--ink); color: #fff; font-size: 0.75rem; opacity: 0.85;
+  }
+  .hidden { display: none !important; }
+  @media (max-width: 720px) {
+    .ref-strip { grid-template-columns: 1fr; }
+    .ref-strip div + div { border-left: none; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="ledger-page">
+  <div class="ledger-shell">
+    <header class="ledger-top">
+      <a href="#" class="ledger-brand">MARS</a>
+      <nav aria-label="记账导航" class="ledger-nav">
+        <a href="#">流水</a>
+        <a href="budget-execution.html" class="ledger-current">预算</a>
+        <a href="#">统计</a>
+        <a href="#">资产</a>
+        <a href="#">账户与分类</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="ledger-heading">
+        <h1>预算计划</h1>
+        <button class="ledger-button ledger-button-primary" type="button" onclick="savePlans()">保存计划</button>
+      </div>
+
+      <nav class="budget-subnav" aria-label="预算子视图">
+        <a href="budget-execution.html">预算执行</a>
+        <a href="budget-plan.html" class="active">预算计划</a>
+        <a href="budget-review.html">预算复盘</a>
+      </nav>
+
+      <div class="ledger-stack">
+        <div class="toolbar">
+          <div style="display:flex; gap:0.75rem; align-items:flex-end; flex-wrap:wrap;">
+            <div class="seg-tabs" role="tablist">
+              <button type="button" id="tab-month" class="active" onclick="switchView('month')">单月计划</button>
+              <button type="button" id="tab-year" onclick="switchView('year')">年度计划（12个月）</button>
+            </div>
+            <label class="ledger-field" id="month-picker-wrap">
+              目标月份
+              <input type="month" id="plan-month" value="2027-01" min="2026-12" max="2031-12">
+            </label>
+            <label class="ledger-field hidden" id="year-picker-wrap">
+              目标年份
+              <select id="plan-year">
+                <option value="2026">2026年（12月可编辑）</option>
+                <option value="2027" selected>2027年（全年可编辑）</option>
+                <option value="2028">2028年（全年可编辑）</option>
+              </select>
+            </label>
+          </div>
+          <span class="hint-text">留空 = 未设置计划；输入 0 = 明确计划零消费</span>
+        </div>
+
+        <!-- 单月计划视图 -->
+        <section id="view-month" class="ledger-stack">
+          <dl class="ref-strip">
+            <div>
+              <dt>2027年1月计划总额</dt>
+              <dd id="month-total">¥6,300.00</dd>
+              <small id="month-set-count">已设置 5 / 6 个支出分类</small>
+            </div>
+            <div>
+              <dt>近 3 月平均收支（参考）</dt>
+              <dd>支 ¥5,420.00</dd>
+              <small>月均收入 ¥15,200.00 · 结余 ¥9,780.00</small>
+            </div>
+            <div>
+              <dt>去年同月（2026-01）参考</dt>
+              <dd>支 ¥6,180.00</dd>
+              <small>收入 ¥14,800.00（含春节前采购）</small>
+            </div>
+          </dl>
+
+          <div class="quick-bar">
+            <span class="hint-text">快捷填充（覆盖当前表单，保存后生效）</span>
+            <div class="quick-bar-actions">
+              <button class="ledger-button ledger-button-sm" type="button" onclick="fillFrom('lastPlan')">复制上月计划（2026-12）</button>
+              <button class="ledger-button ledger-button-sm" type="button" onclick="fillFrom('lastActual')">按上月实际支出填充</button>
+              <button class="ledger-button ledger-button-sm" type="button" onclick="fillFrom('lastYear')">复制去年同月计划</button>
+            </div>
+          </div>
+
+          <div class="plan-table-wrap">
+            <table class="plan-table">
+              <thead>
+                <tr>
+                  <th>支出分类</th>
+                  <th class="num">上月计划</th>
+                  <th class="num">上月实际净支出</th>
+                  <th class="num">2027年1月计划（元）</th>
+                </tr>
+              </thead>
+              <tbody id="month-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 年度 12 月计划视图 -->
+        <section id="view-year" class="ledger-stack hidden">
+          <dl class="ref-strip">
+            <div>
+              <dt>2027年全年总计划</dt>
+              <dd id="year-total">¥75,600.00</dd>
+              <small>月均计划 <strong id="year-avg">¥6,300.00</strong></small>
+            </div>
+            <div>
+              <dt>近 3 月平均支出折年（参考）</dt>
+              <dd>¥65,040.00</dd>
+              <small>按近 3 月月均支出 ¥5,420.00 × 12 估算</small>
+            </div>
+            <div>
+              <dt>快捷年度规划</dt>
+              <dd style="font-size:0.95rem; font-weight:500; margin-top:0.35rem;">
+                <button class="ledger-button ledger-button-sm" type="button" onclick="openTemplateDialog()">用月度模板一键铺满全年</button>
+              </dd>
+              <small>也可直接在下表「全年均摊」列输入年度总额</small>
+            </div>
+          </dl>
+
+          <div class="matrix-wrap">
+            <table class="matrix-table">
+              <thead>
+                <tr>
+                  <th>分类</th>
+                  <th title="输入年度总额按回车自动均摊到 12 个月">全年合计 / 均摊</th>
+                  <th>1月</th><th>2月</th><th>3月</th><th>4月</th><th>5月</th><th>6月</th>
+                  <th>7月</th><th>8月</th><th>9月</th><th>10月</th><th>11月</th><th>12月</th>
+                </tr>
+              </thead>
+              <tbody id="matrix-tbody"></tbody>
+              <tfoot>
+                <tr id="matrix-tfoot"></tr>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 月度模板铺设弹窗 -->
+<div class="dialog-backdrop" id="template-dialog" role="dialog" aria-modal="true">
+  <div class="dialog-card">
+    <div class="dialog-head">
+      <h2>月度模板一键铺设到 2027 年</h2>
+      <button class="ledger-button ledger-button-sm" type="button" onclick="closeTemplateDialog()">关闭</button>
+    </div>
+    <p class="hint-text" style="margin:0;">填入一套月度基准额，一键应用到 2027 年全部 12 个月，随后可在矩阵中针对春节/旅游等月份微调。</p>
+    <div id="template-fields" style="display:grid; gap:0.55rem;"></div>
+    <label style="display:flex; align-items:center; gap:0.45rem; font-size:0.86rem;">
+      <input type="checkbox" id="only-empty-check"> 仅填充尚未设置计划的空白月份（保留已微调月份）
+    </label>
+    <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
+      <button class="ledger-button" type="button" onclick="closeTemplateDialog()">取消</button>
+      <button class="ledger-button ledger-button-primary" type="button" onclick="applyTemplate()">应用到全年</button>
+    </div>
+  </div>
+</div>
+
+<div class="proto-badge">UI 原型 · 可直接编辑与均摊试算</div>
+
+<script>
+const CATS = [
+  { id: 'c1', name: '餐饮', lastPlan: 1800, lastActual: 1920, lastYear: 2000, monthVal: '1800' },
+  { id: 'c2', name: '交通', lastPlan: 600, lastActual: 510, lastYear: 500, monthVal: '600' },
+  { id: 'c3', name: '房租', lastPlan: 2500, lastActual: 2500, lastYear: 2500, monthVal: '2500' },
+  { id: 'c4', name: '旅行基金', lastPlan: 1400, lastActual: 0, lastYear: 1000, monthVal: '1400' },
+  { id: 'c5', name: '零食饮料', lastPlan: 0, lastActual: 0, lastYear: 180, monthVal: '0' },
+  { id: 'c6', name: '其他支出', lastPlan: null, lastActual: 140, lastYear: null, monthVal: '' },
+];
+
+// 12个月矩阵数据（元字符串，'' 表示未设置）
+const MATRIX = {};
+CATS.forEach(c => {
+  MATRIX[c.id] = Array.from({ length: 12 }, (_, idx) => {
+    if (c.id === 'c1' && idx === 1) return '2400'; // 2月春节微调
+    if (c.id === 'c4' && idx === 9) return '3000'; // 10月国庆微调
+    return c.monthVal;
+  });
+});
+
+function fmt(v) { return '¥' + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+function switchView(v) {
+  document.getElementById('tab-month').classList.toggle('active', v === 'month');
+  document.getElementById('tab-year').classList.toggle('active', v === 'year');
+  document.getElementById('view-month').classList.toggle('hidden', v !== 'month');
+  document.getElementById('view-year').classList.toggle('hidden', v !== 'year');
+  document.getElementById('month-picker-wrap').classList.toggle('hidden', v !== 'month');
+  document.getElementById('year-picker-wrap').classList.toggle('hidden', v !== 'year');
+}
+
+function renderMonth() {
+  const tbody = document.getElementById('month-tbody');
+  tbody.innerHTML = CATS.map((c, i) => `
+    <tr>
+      <td><strong>${c.name}</strong></td>
+      <td class="num">${c.lastPlan === null ? '<span class="hint-text">未设置</span>' : fmt(c.lastPlan)}</td>
+      <td class="num">${fmt(c.lastActual)}</td>
+      <td class="num">
+        <input class="money-input" type="text" inputmode="decimal" placeholder="未设置"
+          value="${c.monthVal}" oninput="CATS[${i}].monthVal = this.value; updateMonthTotal()">
+      </td>
+    </tr>
+  `).join('');
+  updateMonthTotal();
+}
+
+function updateMonthTotal() {
+  let sum = 0, cnt = 0;
+  CATS.forEach(c => {
+    const s = c.monthVal.trim();
+    if (s !== '' && !isNaN(Number(s)) && Number(s) >= 0) { sum += Number(s); cnt++; }
+  });
+  document.getElementById('month-total').textContent = fmt(sum);
+  document.getElementById('month-set-count').textContent = `已设置 ${cnt} / ${CATS.length} 个支出分类`;
+}
+
+function fillFrom(type) {
+  CATS.forEach(c => {
+    if (type === 'lastPlan') c.monthVal = c.lastPlan === null ? '' : String(c.lastPlan);
+    if (type === 'lastActual') c.monthVal = c.lastActual > 0 ? String(c.lastActual) : '';
+    if (type === 'lastYear') c.monthVal = c.lastYear === null ? '' : String(c.lastYear);
+  });
+  renderMonth();
+}
+
+function renderMatrix() {
+  const tbody = document.getElementById('matrix-tbody');
+  tbody.innerHTML = CATS.map(c => {
+    const vals = MATRIX[c.id];
+    const rowSum = vals.reduce((s, v) => s + (v.trim() !== '' && !isNaN(Number(v)) ? Number(v) : 0), 0);
+    return `
+      <tr>
+        <td><strong>${c.name}</strong></td>
+        <td>
+          <input class="annual-split-input" type="text" inputmode="decimal" value="${rowSum}"
+            title="输入年度总额并失焦/回车，自动均摊到 12 个月"
+            onchange="splitAnnual('${c.id}', this.value)">
+        </td>
+        ${vals.map((v, m) => `
+          <td>
+            <input class="cell-input" type="text" inputmode="decimal" placeholder="—"
+              value="${v}" onchange="MATRIX['${c.id}'][${m}] = this.value; renderMatrix()">
+          </td>
+        `).join('')}
+      </tr>
+    `;
+  }).join('');
+
+  const monthTotals = Array.from({ length: 12 }, (_, m) =>
+    CATS.reduce((s, c) => {
+      const v = MATRIX[c.id][m].trim();
+      return s + (v !== '' && !isNaN(Number(v)) ? Number(v) : 0);
+    }, 0)
+  );
+  const grandTotal = monthTotals.reduce((a, b) => a + b, 0);
+  document.getElementById('year-total').textContent = fmt(grandTotal);
+  document.getElementById('year-avg').textContent = fmt(grandTotal / 12);
+
+  document.getElementById('matrix-tfoot').innerHTML = `
+    <td>月度合计</td>
+    <td>${fmt(grandTotal)}</td>
+    ${monthTotals.map(t => `<td>${t.toLocaleString('zh-CN')}</td>`).join('')}
+  `;
+}
+
+function splitAnnual(catId, raw) {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    MATRIX[catId] = Array(12).fill('');
+    renderMatrix();
+    return;
+  }
+  const num = Number(trimmed);
+  if (isNaN(num) || num < 0) return;
+  const totalMinor = Math.round(num * 100);
+  const base = Math.floor(totalMinor / 12);
+  const rem = totalMinor % 12;
+  MATRIX[catId] = Array.from({ length: 12 }, (_, i) => {
+    const minor = i === 11 ? base + rem : base;
+    return (minor / 100).toFixed(minor % 100 === 0 ? 0 : 2);
+  });
+  renderMatrix();
+}
+
+function openTemplateDialog() {
+  document.getElementById('template-fields').innerHTML = CATS.map(c => `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:0.75rem;">
+      <strong>${c.name}</strong>
+      <input class="money-input" id="tpl-${c.id}" type="text" placeholder="留空跳过" value="${c.monthVal}">
+    </div>
+  `).join('');
+  document.getElementById('template-dialog').classList.add('open');
+}
+function closeTemplateDialog() { document.getElementById('template-dialog').classList.remove('open'); }
+function applyTemplate() {
+  const onlyEmpty = document.getElementById('only-empty-check').checked;
+  CATS.forEach(c => {
+    const val = document.getElementById('tpl-' + c.id).value.trim();
+    for (let m = 0; m < 12; m++) {
+      if (onlyEmpty && MATRIX[c.id][m].trim() !== '') continue;
+      MATRIX[c.id][m] = val;
+    }
+  });
+  closeTemplateDialog();
+  renderMatrix();
+}
+function savePlans() {
+  alert('原型演示：已提交 PUT /api/ledger/budget/plans（单事务原子保存，留空删除记录、0 写入 0 元计划）。');
+}
+
+renderMonth();
+renderMatrix();
+</script>
+</body>
+</html>
