@@ -117,7 +117,7 @@ func (h *Handler) DeleteFeed(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) RefreshFeed(w http.ResponseWriter, r *http.Request) {

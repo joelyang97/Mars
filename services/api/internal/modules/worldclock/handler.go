@@ -78,7 +78,7 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func toZoneResponse(zone Zone) zoneResponse {
