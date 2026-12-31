@@ -1,4 +1,4 @@
-import type { LedgerBook } from './ledger'
+import { parseMinorAmount, type LedgerBook } from './ledger.ts'
 
 export type AssetCurrency = 'CNY' | 'USD' | 'EUR' | 'JPY' | 'HKD'
 
@@ -554,12 +554,7 @@ export function formatSignedAssetMoney(minor: number, currency: AssetCurrency = 
 }
 
 export function parseAssetMinor(value: string, currency: AssetCurrency = 'CNY'): number | null {
-  const match = /^(-?)([0-9]+)(?:\.([0-9]{1,2}))?$/.exec(value.trim())
-  if (!match) return null
-  const [, sign, whole, decimals = ''] = match
-  if (currency === 'JPY' && decimals) return null
-  const minor = Number(`${sign}${whole}${currency === 'JPY' ? '' : decimals.padEnd(2, '0')}`)
-  return Number.isSafeInteger(minor) ? minor : null
+  return parseMinorAmount(value, currency)
 }
 
 function csvEscape(v: string): string {

@@ -1,5 +1,7 @@
 import type {
   CreateTodoPayload,
+  RecurrencePreviewPayload,
+  RecurrencePreviewResult,
   TodoBoard,
   TodoEntry,
   TodoHistoryItem,
@@ -140,6 +142,13 @@ export function useTodoApi() {
     return res.skippedCount
   }
 
+  async function previewRecurrence(payload: RecurrencePreviewPayload): Promise<RecurrencePreviewResult> {
+    return authorizedFetch<RecurrencePreviewResult>('/api/todo/recurrence/preview', {
+      method: 'POST',
+      body: payload,
+    })
+  }
+
   return {
     fetchTags,
     createTag,
@@ -156,5 +165,6 @@ export function useTodoApi() {
     skipOccurrence,
     rescheduleOccurrence,
     skipAllOverdue,
+    previewRecurrence,
   }
 }

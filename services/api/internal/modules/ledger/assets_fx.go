@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -390,27 +389,6 @@ func (s *Service) fetchDualSourceFX(ctx context.Context) (resolvedFXBatch, error
 	return fetchDualSourceFXRates(ctx, s.fxClient)
 }
 
-func normalizeAssetCurrency(currency string) (string, error) {
-	switch strings.ToUpper(strings.TrimSpace(currency)) {
-	case "", cny:
-		return cny, nil
-	case "USD", "EUR", "JPY", "HKD":
-		return strings.ToUpper(strings.TrimSpace(currency)), nil
-	default:
-		return "", validation("币种须为 CNY、USD、EUR、JPY 或 HKD")
-	}
-}
-
-func normalizeFXCurrency(currency string) (string, error) {
-	c := strings.ToUpper(strings.TrimSpace(currency))
-	switch c {
-	case "USD", "EUR", "JPY", "HKD":
-		return c, nil
-	default:
-		return "", validation("外币须为 USD、EUR、JPY 或 HKD")
-	}
-}
-
 func effectiveFXRate(r FXRate) (rate, source string) {
 	if r.ManualRate != "" {
 		return r.ManualRate, "manual"
@@ -465,35 +443,4 @@ func resolveFXForDate(rates []FXRate, asOfDate string) map[string]FXRateSummary 
 		out[ccy] = best
 	}
 	return out
-}
-
-// convertToCNYMinor converts an amount in minor units of currency to CNY minor units (fen)
-// using an exact rational rate (CNY per 1 major unit of currency).
-func convertToCNYMinor(currency string, amountMinor int64, rate string) (int64, error) {
-	if currency == cny {
-		return amountMinor, nil
-	}
-	if amountMinor == 0 {
-		return 0, nil
-	}
-	ratio, ok := new(big.Rat).SetString(rate)
-	if !ok || ratio.Sign() <= 0 {
-		return 0, validation("汇率无效")
-	}
-	sign := int64(1)
-	absAmt := amountMinor
-	if absAmt < 0 {
-		sign = -1
-		absAmt = -absAmt
-	}
-	cents := new(big.Rat).SetInt64(absAmt)
-	if currency == "JPY" {
-		cents.Mul(cents, big.NewRat(100, 1))
-	}
-	cents.Mul(cents, ratio)
-	converted, err := strconv.ParseInt(cents.FloatString(0), 10, 64)
-	if err != nil || converted > maxMinor {
-		return 0, amountOutOfRange()
-	}
-	return sign * converted, nil
 }

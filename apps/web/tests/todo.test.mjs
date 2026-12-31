@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 
 import {
   buildCreateTodoPayload,
+  buildRecurrencePreviewPayload,
   formatRecurrenceSummary,
   groupEntriesByDate,
-  previewSolarNextDates,
   TODO_TAG_COLORS,
 } from '../app/utils/todo.ts'
 
@@ -22,9 +22,44 @@ test('formatRecurrenceSummary formats solar and lunar rules clearly', () => {
   assert.equal(formatRecurrenceSummary({ type: 'lunar_yearly_last_day' }), '农历 · 每年腊月最后一天（除夕）')
 })
 
-test('previewSolarNextDates computes next occurrences for monthly_last_day across leap year', () => {
-  const dates = previewSolarNextDates({ type: 'monthly_last_day' }, '2027-12-01', null, 4)
-  assert.deepEqual(dates, ['2027-12-31', '2028-01-31', '2028-02-29', '2028-03-31'])
+test('buildRecurrencePreviewPayload preserves activeFrom only when editing with unchanged startDate', () => {
+  const created = buildRecurrencePreviewPayload({
+    recurrence: { type: 'lunar_yearly_last_day' },
+    startDate: '2026-01-01',
+    endDate: '  ',
+    count: 4,
+  })
+  assert.deepEqual(created, {
+    recurrence: { type: 'lunar_yearly_last_day' },
+    startDate: '2026-01-01',
+    activeFrom: null,
+    endDate: null,
+    count: 4,
+  })
+
+  const resumedSameStart = buildRecurrencePreviewPayload({
+    recurrence: { type: 'daily', interval: 3 },
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+    editingStartDate: '2026-12-01',
+    editingActiveFrom: '2026-12-05',
+  })
+  assert.deepEqual(resumedSameStart, {
+    recurrence: { type: 'daily', interval: 3 },
+    startDate: '2026-12-01',
+    activeFrom: '2026-12-05',
+    endDate: '2026-12-31',
+    count: 4,
+  })
+
+  const resumedChangedStart = buildRecurrencePreviewPayload({
+    recurrence: { type: 'daily', interval: 3 },
+    startDate: '2026-12-02',
+    endDate: null,
+    editingStartDate: '2026-12-01',
+    editingActiveFrom: '2026-12-05',
+  })
+  assert.equal(resumedChangedStart.activeFrom, null)
 })
 
 test('buildCreateTodoPayload validates and normalizes once and recurring drafts', () => {

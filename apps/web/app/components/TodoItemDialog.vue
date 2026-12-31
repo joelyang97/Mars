@@ -2,11 +2,11 @@
 import type { RecurrenceType, TodoItem, TodoKind, TodoRecurrence, TodoTag } from '~/utils/todo'
 import {
   buildCreateTodoPayload,
+  buildRecurrencePreviewPayload,
   formatRecurrenceSummary,
   isLunarRecurrence,
   LUNAR_DAY_LABELS,
   LUNAR_MONTH_LABELS,
-  previewSolarNextDates,
   shanghaiTodayISO,
   TODO_TAG_COLORS,
 } from '~/utils/todo'
@@ -143,31 +143,40 @@ function toggleWeekday(day: number): void {
   }
 }
 
+function toIntOrZero(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value)
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value)
+    if (Number.isFinite(n)) return Math.trunc(n)
+  }
+  return 0
+}
+
 const currentRecurrence = computed<TodoRecurrence>(() => {
   switch (recType.value) {
     case 'daily':
-      return { type: 'daily', interval: Math.max(1, Number(interval.value) || 1) }
+      return { type: 'daily', interval: toIntOrZero(interval.value) }
     case 'weekly':
       return { type: 'weekly', weekdays: [...weekdays.value] }
     case 'monthly_day':
-      return { type: 'monthly_day', dayOfMonth: Math.max(1, Math.min(31, Number(solarDay.value) || 1)) }
+      return { type: 'monthly_day', dayOfMonth: toIntOrZero(solarDay.value) }
     case 'monthly_last_day':
       return { type: 'monthly_last_day' }
     case 'yearly':
       return {
         type: 'yearly',
-        month: Math.max(1, Math.min(12, Number(solarMonth.value) || 1)),
-        dayOfMonth: Math.max(1, Math.min(31, Number(solarDay.value) || 1)),
+        month: toIntOrZero(solarMonth.value),
+        dayOfMonth: toIntOrZero(solarDay.value),
       }
     case 'lunar_monthly_day':
-      return { type: 'lunar_monthly_day', lunarDay: Math.max(1, Math.min(30, Number(lunarDay.value) || 1)) }
+      return { type: 'lunar_monthly_day', lunarDay: toIntOrZero(lunarDay.value) }
     case 'lunar_monthly_last_day':
       return { type: 'lunar_monthly_last_day' }
     case 'lunar_yearly':
       return {
         type: 'lunar_yearly',
-        lunarMonth: Math.max(1, Math.min(12, Number(lunarMonth.value) || 1)),
-        lunarDay: Math.max(1, Math.min(30, Number(lunarDay.value) || 1)),
+        lunarMonth: toIntOrZero(lunarMonth.value),
+        lunarDay: toIntOrZero(lunarDay.value),
       }
     case 'lunar_yearly_last_day':
       return { type: 'lunar_yearly_last_day' }
@@ -175,11 +184,70 @@ const currentRecurrence = computed<TodoRecurrence>(() => {
 })
 
 const summaryText = computed(() => formatRecurrenceSummary(currentRecurrence.value))
-const solarPreview = computed(() =>
-  kind.value === 'recurring' && !isLunarRecurrence(recType.value)
-    ? previewSolarNextDates(currentRecurrence.value, startDate.value || shanghaiTodayISO(), endDate.value || null, 4)
-    : [],
+const previewDates = ref<string[]>([])
+const previewError = ref('')
+const previewLoading = ref(false)
+let previewTimer: ReturnType<typeof setTimeout> | null = null
+let previewSeq = 0
+
+function clearPreviewTimer(): void {
+  if (previewTimer !== null) {
+    clearTimeout(previewTimer)
+    previewTimer = null
+  }
+}
+
+function schedulePreview(): void {
+  clearPreviewTimer()
+  const seq = ++previewSeq
+  if (!props.open || kind.value !== 'recurring') {
+    previewDates.value = []
+    previewError.value = ''
+    previewLoading.value = false
+    return
+  }
+
+  const payload = buildRecurrencePreviewPayload({
+    recurrence: currentRecurrence.value,
+    startDate: startDate.value || shanghaiTodayISO(),
+    endDate: endDate.value || null,
+    editingStartDate: props.editingItem?.startDate ?? null,
+    editingActiveFrom: props.editingItem?.activeFrom ?? null,
+    count: 4,
+  })
+
+  previewTimer = setTimeout(async () => {
+    previewTimer = null
+    if (seq !== previewSeq) return
+    previewLoading.value = true
+    try {
+      const res = await api.previewRecurrence(payload)
+      if (seq !== previewSeq) return
+      previewDates.value = res.dates
+      previewError.value = ''
+    } catch (err: unknown) {
+      if (seq !== previewSeq) return
+      previewDates.value = []
+      previewError.value = todoErrorMessage(err, '周期规则预览失败，请检查规则设置')
+    } finally {
+      if (seq === previewSeq) {
+        previewLoading.value = false
+      }
+    }
+  }, 180)
+}
+
+watch(
+  [() => props.open, kind, currentRecurrence, startDate, endDate],
+  () => {
+    schedulePreview()
+  },
 )
+
+onBeforeUnmount(() => {
+  previewSeq++
+  clearPreviewTimer()
+})
 
 async function createInlineTag(): Promise<void> {
   const name = newTagName.value.trim()
@@ -452,12 +520,12 @@ async function submit(): Promise<void> {
 
             <div class="preview-box">
               <strong>规则预览：</strong>{{ summaryText }}
-              <div v-if="solarPreview.length" class="preview-dates">
-                <span v-for="d in solarPreview" :key="d">{{ d }}</span>
+              <p v-if="previewError" class="preview-error" role="alert">{{ previewError }}</p>
+              <div v-else-if="previewDates.length" class="preview-dates">
+                <span v-for="d in previewDates" :key="d">{{ d }}</span>
               </div>
-              <p v-else-if="calendarSystem === 'lunar'" class="lunar-hint">
-                保存后由后端按农历历表自动展开公历触发日期。
-              </p>
+              <p v-else-if="previewLoading" class="preview-hint">正在计算触发日期…</p>
+              <p v-else class="preview-hint">当前起止范围内无触发日期</p>
             </div>
           </div>
 
@@ -753,10 +821,16 @@ async function submit(): Promise<void> {
   color: var(--accent-deep);
 }
 
-.lunar-hint {
+.preview-hint {
   margin: 4px 0 0;
   font-size: 0.75rem;
-  color: var(--warning);
+  color: var(--ink-soft);
+}
+
+.preview-error {
+  margin: 5px 0 0;
+  font-size: 0.78rem;
+  color: var(--danger);
 }
 
 .error {
