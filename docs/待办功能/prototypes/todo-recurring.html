@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mars /todo — 周期管理视图</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --warning: #8a6a37;
+    --danger: #a8423a;
+    --danger-soft: #f9ebe9;
+    --font-brand: "Georgia", "Songti SC", "Noto Serif SC", serif;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Mono", "Consolas", monospace;
+    --radius-sm: 9px;
+    --radius-md: 16px;
+    --max-width: 1120px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page { padding: 16px 32px 36px; }
+  .mars-shell { width: min(100%, var(--max-width)); margin: 0 auto; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 12px; border-bottom: 1px solid var(--line);
+  }
+  .identity { display: flex; align-items: center; gap: 14px; }
+  .mars-brand {
+    font-family: var(--font-brand); font-size: 1.52rem; font-weight: 600;
+    letter-spacing: 0.2em; text-decoration: none; color: var(--ink);
+  }
+  .topbar-rule { width: 42px; height: 1px; background: var(--line-strong); }
+  .nav-btn {
+    padding: 6px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: var(--paper-raised); font-size: 0.88rem; font-weight: 600; color: var(--ink); text-decoration: none;
+  }
+
+  .hero { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 16px; }
+  .hero h1 { margin: 0; font-size: 1.75rem; font-weight: 700; }
+  .hero-actions { display: flex; gap: 10px; }
+  .btn-primary {
+    padding: 8px 16px; border: 1px solid var(--accent); border-radius: var(--radius-sm);
+    background: var(--accent); color: #fff; font-weight: 600; font-size: 0.9rem;
+  }
+  .btn-outline {
+    padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: var(--paper-raised); color: var(--ink-soft); font-weight: 600; font-size: 0.9rem;
+  }
+
+  .tabs {
+    display: inline-flex; padding: 4px; border-radius: 11px; margin-bottom: 18px;
+    background: var(--paper-deep); border: 1px solid var(--line);
+  }
+  .tab { padding: 6px 16px; border-radius: 8px; font-size: 0.88rem; font-weight: 600; color: var(--ink-soft); }
+  .tab.active { background: var(--paper-raised); color: var(--accent-deep); box-shadow: 0 1px 2px rgba(29,42,48,0.06); }
+  .tab .cnt { margin-left: 5px; font-family: var(--font-mono); font-size: 0.76rem; color: var(--muted); }
+
+  .rule-list { display: flex; flex-direction: column; gap: 12px; }
+  .rule-card {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 16px 20px; background: var(--paper-raised);
+    border: 1px solid var(--line); border-radius: var(--radius-md);
+  }
+  .rule-card.paused { opacity: 0.72; background: #fafcfd; }
+  .rule-main { flex: 1; min-width: 0; }
+  .rule-top { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .rule-title { font-size: 1rem; font-weight: 700; }
+  .status-pill {
+    font-size: 0.74rem; padding: 1px 8px; border-radius: 999px; font-weight: 600;
+  }
+  .status-pill.active { background: #e7f3ec; color: var(--success); }
+  .status-pill.paused { background: var(--paper-deep); color: var(--muted); }
+  .status-pill.overdue { background: var(--danger-soft); color: var(--danger); }
+
+  .rule-desc {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+    margin-top: 6px; font-size: 0.84rem; color: var(--ink-soft);
+  }
+  .rec-chip {
+    font-size: 0.78rem; padding: 2px 8px; border-radius: 6px;
+    background: var(--accent-soft); color: var(--accent-deep); font-weight: 600;
+  }
+  .rec-chip.lunar { background: #f6efe3; color: var(--warning); }
+  .mono { font-family: var(--font-mono); font-size: 0.82rem; color: var(--ink); }
+  .tag-chip {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 0.74rem;
+    padding: 1px 7px; border-radius: 5px; background: var(--paper); border: 1px solid var(--line); color: var(--ink-soft);
+  }
+  .tag-chip i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+  .rule-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+  .act-btn {
+    padding: 5px 11px; border: 1px solid var(--line-strong); border-radius: 7px;
+    background: var(--paper-raised); color: var(--ink-soft); font-size: 0.82rem; font-weight: 600;
+  }
+  .act-btn.danger { border-color: #dfb4af; color: var(--danger); }
+  .act-btn.accent { border-color: #a9ccd6; color: var(--accent-deep); background: var(--accent-soft); }
+
+  /* Switch */
+  .switch {
+    width: 38px; height: 22px; border-radius: 999px; background: var(--accent);
+    position: relative; display: inline-block; margin-right: 4px;
+  }
+  .switch::after {
+    content: ''; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+    position: absolute; top: 3px; right: 3px;
+  }
+  .switch.off { background: var(--line-strong); }
+  .switch.off::after { right: auto; left: 3px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="mars-shell">
+    <header class="topbar">
+      <div class="identity">
+        <a class="mars-brand" href="#">MARS</a>
+        <span class="topbar-rule"></span>
+      </div>
+      <a class="nav-btn" href="#">主页 ↗</a>
+    </header>
+
+    <section class="hero">
+      <h1>待办</h1>
+      <div class="hero-actions">
+        <span class="btn-outline">标签管理</span>
+        <span class="btn-primary">+ 新建待办</span>
+      </div>
+    </section>
+
+    <div class="tabs">
+      <span class="tab">待办<span class="cnt">8</span></span>
+      <span class="tab active">周期管理<span class="cnt">5</span></span>
+      <span class="tab">已完成</span>
+    </div>
+
+    <div class="rule-list">
+      <article class="rule-card">
+        <div class="rule-main">
+          <div class="rule-top">
+            <span class="rule-title">月底对账与下月预算</span>
+            <span class="status-pill active">启用中</span>
+          </div>
+          <div class="rule-desc">
+            <span class="rec-chip">↻ 公历 · 每月最后一天</span>
+            <span>下次触发：<strong class="mono">2026-12-31</strong></span>
+            <span>起止：<span class="mono">2026-01-01</span> 起 · 永不结束</span>
+            <span class="tag-chip"><i style="background:#2f7f96"></i>财务</span>
+            <span class="tag-chip"><i style="background:#8a6a37"></i>月底</span>
+          </div>
+        </div>
+        <div class="rule-actions">
+          <span class="switch"></span>
+          <span class="act-btn">编辑</span>
+          <span class="act-btn danger">删除</span>
+        </div>
+      </article>
+
+      <article class="rule-card" style="border-color:#e3c2be;">
+        <div class="rule-main">
+          <div class="rule-top">
+            <span class="rule-title">信用卡自动扣款核对</span>
+            <span class="status-pill active">启用中</span>
+            <span class="status-pill overdue">1 期逾期</span>
+          </div>
+          <div class="rule-desc">
+            <span class="rec-chip">↻ 公历 · 每月 28 日</span>
+            <span>下次触发：<strong class="mono">2027-01-28</strong></span>
+            <span>起止：<span class="mono">2026-06-01</span> 起 · 永不结束</span>
+            <span class="tag-chip"><i style="background:#2f7f96"></i>财务</span>
+          </div>
+        </div>
+        <div class="rule-actions">
+          <span class="act-btn danger">跳过逾期</span>
+          <span class="switch"></span>
+          <span class="act-btn">编辑</span>
+          <span class="act-btn danger">删除</span>
+        </div>
+      </article>
+
+      <article class="rule-card">
+        <div class="rule-main">
+          <div class="rule-top">
+            <span class="rule-title">农历除夕准备与年夜饭采购</span>
+            <span class="status-pill active">启用中</span>
+          </div>
+          <div class="rule-desc">
+            <span class="rec-chip lunar">↻ 农历 · 每年腊月最后一天（除夕）</span>
+            <span>下次触发：<strong class="mono">2027-02-05</strong></span>
+            <span>规则：仅平月触发</span>
+            <span class="tag-chip"><i style="background:#2f7657"></i>生活</span>
+          </div>
+        </div>
+        <div class="rule-actions">
+          <span class="switch"></span>
+          <span class="act-btn">编辑</span>
+          <span class="act-btn danger">删除</span>
+        </div>
+      </article>
+
+      <article class="rule-card">
+        <div class="rule-main">
+          <div class="rule-top">
+            <span class="rule-title">每周日备份个人服务器</span>
+            <span class="status-pill active">启用中</span>
+          </div>
+          <div class="rule-desc">
+            <span class="rec-chip">↻ 公历 · 每周日</span>
+            <span>下次触发：<strong class="mono">2027-01-03</strong></span>
+            <span class="tag-chip"><i style="background:#616b85"></i>运维</span>
+          </div>
+        </div>
+        <div class="rule-actions">
+          <span class="switch"></span>
+          <span class="act-btn">编辑</span>
+          <span class="act-btn danger">删除</span>
+        </div>
+      </article>
+
+      <article class="rule-card paused">
+        <div class="rule-main">
+          <div class="rule-top">
+            <span class="rule-title">农历初一换滤芯检查</span>
+            <span class="status-pill paused">已暂停（历史保留）</span>
+          </div>
+          <div class="rule-desc">
+            <span class="rec-chip lunar">↻ 农历 · 每月初一（含闰月）</span>
+            <span>暂停期间不再生成新期次</span>
+            <span class="tag-chip"><i style="background:#2f7657"></i>生活</span>
+          </div>
+        </div>
+        <div class="rule-actions">
+          <span class="switch off"></span>
+          <span class="act-btn accent">重新启用</span>
+          <span class="act-btn">编辑</span>
+          <span class="act-btn danger">删除</span>
+        </div>
+      </article>
+    </div>
+  </div>
+</div>
+</body>
+</html>

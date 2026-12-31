@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mars TODO — 新建/编辑周期任务弹窗（公历与农历配置）</title>
+<style>
+  :root {
+    --paper: #f3f6f8;
+    --paper-raised: #ffffff;
+    --paper-deep: #e8eef1;
+    --ink: #1d2a30;
+    --ink-soft: #52636b;
+    --muted: #81919a;
+    --line: #dfe6ea;
+    --line-strong: #c2cfd6;
+    --accent: #2f7f96;
+    --accent-deep: #1f6075;
+    --accent-soft: #dceef3;
+    --success: #2f7657;
+    --warning: #8a6a37;
+    --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Mono", "Consolas", monospace;
+    --radius-sm: 9px;
+    --radius-md: 16px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 32px; background: #dce4e8; color: var(--ink);
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .showcase {
+    max-width: 1120px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px;
+    align-items: start;
+  }
+  .dialog {
+    background: var(--paper-raised); border: 1px solid var(--line);
+    border-radius: var(--radius-md); box-shadow: 0 14px 36px rgba(29, 42, 48, 0.14);
+    overflow: hidden;
+  }
+  .dialog-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 15px 20px; border-bottom: 1px solid var(--line);
+  }
+  .dialog-head h2 { margin: 0; font-size: 1.08rem; font-weight: 700; }
+  .dialog-badge {
+    font-size: 0.74rem; padding: 2px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent-deep); font-weight: 600;
+  }
+  .dialog-badge.lunar { background: #f6efe3; color: var(--warning); }
+
+  .dialog-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .field label {
+    display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-soft); margin-bottom: 5px;
+  }
+  .input, .select, .textarea {
+    width: 100%; padding: 8px 11px; border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm); background: var(--paper-raised); font-size: 0.88rem; color: var(--ink);
+  }
+  .textarea { min-height: 54px; resize: none; }
+
+  .seg {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px;
+    padding: 4px; border-radius: 10px; background: var(--paper-deep);
+  }
+  .seg span {
+    text-align: center; padding: 6px 8px; border-radius: 7px;
+    font-size: 0.84rem; font-weight: 600; color: var(--ink-soft);
+  }
+  .seg span.active {
+    background: var(--paper-raised); color: var(--accent-deep);
+    box-shadow: 0 1px 2px rgba(29,42,48,0.08);
+  }
+
+  .tag-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag-opt {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 10px; border-radius: 999px; font-size: 0.8rem;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink-soft);
+  }
+  .tag-opt.selected {
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600;
+  }
+  .tag-opt i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+  .rec-box {
+    padding: 13px 14px; border-radius: 11px; background: var(--paper);
+    border: 1px solid var(--line); display: flex; flex-direction: column; gap: 11px;
+  }
+  .row-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .radio-row { display: flex; gap: 8px; }
+  .radio-card {
+    flex: 1; padding: 7px 10px; border-radius: 8px; font-size: 0.82rem; font-weight: 600;
+    border: 1px solid var(--line-strong); background: var(--paper-raised); color: var(--ink-soft);
+    text-align: center;
+  }
+  .radio-card.active {
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-deep);
+  }
+  .radio-card.lunar-active {
+    border-color: #c5a36a; background: #f6efe3; color: var(--warning);
+  }
+
+  .preview-box {
+    padding: 9px 12px; border-radius: 8px; background: var(--paper-raised);
+    border: 1px dashed var(--line-strong); font-size: 0.8rem; color: var(--ink-soft);
+  }
+  .preview-box strong { color: var(--ink); }
+  .preview-dates {
+    display: flex; gap: 8px; flex-wrap: wrap; margin-top: 5px;
+    font-family: var(--font-mono); font-size: 0.78rem; color: var(--accent-deep);
+  }
+  .preview-dates span {
+    padding: 1px 7px; border-radius: 5px; background: var(--accent-soft);
+  }
+  .preview-dates.lunar span { background: #f6efe3; color: var(--warning); }
+
+  .dialog-foot {
+    display: flex; justify-content: flex-end; gap: 10px;
+    padding: 13px 20px; border-top: 1px solid var(--line); background: var(--paper);
+  }
+  .btn-cancel {
+    padding: 7px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+    background: var(--paper-raised); color: var(--ink-soft); font-weight: 600; font-size: 0.86rem;
+  }
+  .btn-save {
+    padding: 7px 18px; border: 1px solid var(--accent); border-radius: var(--radius-sm);
+    background: var(--accent); color: #fff; font-weight: 600; font-size: 0.86rem;
+  }
+</style>
+</head>
+<body>
+<div class="showcase">
+  <!-- Left Modal: Solar Monthly Last Day -->
+  <section class="dialog">
+    <header class="dialog-head">
+      <h2>新建待办</h2>
+      <span class="dialog-badge">示例 A · 公历每月最后一天</span>
+    </header>
+    <div class="dialog-body">
+      <div class="field">
+        <label>标题</label>
+        <div class="input">月底对账与下月预算</div>
+      </div>
+      <div class="field">
+        <label>备注（可选）</label>
+        <div class="textarea">核对招行/支付宝/微信账单，并在记账模块完成下月预算拨款</div>
+      </div>
+      <div class="field">
+        <label>标签（可多选）</label>
+        <div class="tag-picker">
+          <span class="tag-opt selected"><i style="background:#2f7f96"></i>财务</span>
+          <span class="tag-opt selected"><i style="background:#8a6a37"></i>月底</span>
+          <span class="tag-opt"><i style="background:#2f7657"></i>生活</span>
+          <span class="tag-opt"><i style="background:#616b85"></i>运维</span>
+          <span class="tag-opt">+ 新建标签</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>类型</label>
+        <div class="seg">
+          <span>单次待办</span>
+          <span class="active">周期重复</span>
+        </div>
+      </div>
+      <div class="rec-box">
+        <div class="row-2">
+          <div class="field">
+            <label>历法</label>
+            <div class="radio-row">
+              <span class="radio-card active">公历</span>
+              <span class="radio-card">农历</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>频率</label>
+            <div class="select">每月 ▾</div>
+          </div>
+        </div>
+        <div class="field">
+          <label>触发日</label>
+          <div class="radio-row">
+            <span class="radio-card">指定第 N 天</span>
+            <span class="radio-card active">每月最后一天</span>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>开始日期</label>
+            <div class="input" style="font-family:var(--font-mono)">2026-12-31</div>
+          </div>
+          <div class="field">
+            <label>结束日期（可选）</label>
+            <div class="input" style="color:var(--muted)">永不结束</div>
+          </div>
+        </div>
+        <div class="preview-box">
+          <strong>规则预览：</strong>公历 · 每月最后一天（自动适配 28/29/30/31 日）
+          <div class="preview-dates">
+            <span>2026-12-31</span>
+            <span>2027-01-31</span>
+            <span>2027-02-28</span>
+            <span>2027-03-31</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer class="dialog-foot">
+      <span class="btn-cancel">取消</span>
+      <span class="btn-save">保存周期待办</span>
+    </footer>
+  </section>
+
+  <!-- Right Modal: Lunar Yearly -->
+  <section class="dialog">
+    <header class="dialog-head">
+      <h2>新建待办</h2>
+      <span class="dialog-badge lunar">示例 B · 农历每年（除夕 / 生日）</span>
+    </header>
+    <div class="dialog-body">
+      <div class="field">
+        <label>标题</label>
+        <div class="input">农历除夕准备与年夜饭采购</div>
+      </div>
+      <div class="field">
+        <label>备注（可选）</label>
+        <div class="textarea">提前确认食材清单、春联与红包准备</div>
+      </div>
+      <div class="field">
+        <label>标签（可多选）</label>
+        <div class="tag-picker">
+          <span class="tag-opt"><i style="background:#2f7f96"></i>财务</span>
+          <span class="tag-opt"><i style="background:#8a6a37"></i>月底</span>
+          <span class="tag-opt selected"><i style="background:#2f7657"></i>生活</span>
+          <span class="tag-opt"><i style="background:#616b85"></i>运维</span>
+          <span class="tag-opt">+ 新建标签</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>类型</label>
+        <div class="seg">
+          <span>单次待办</span>
+          <span class="active">周期重复</span>
+        </div>
+      </div>
+      <div class="rec-box">
+        <div class="row-2">
+          <div class="field">
+            <label>历法</label>
+            <div class="radio-row">
+              <span class="radio-card">公历</span>
+              <span class="radio-card lunar-active">农历</span>
+            </div>
+          </div>
+          <div class="field">
+            <label>频率</label>
+            <div class="select">农历每年 ▾</div>
+          </div>
+        </div>
+        <div class="field">
+          <label>触发日</label>
+          <div class="radio-row">
+            <span class="radio-card">指定农历月/日</span>
+            <span class="radio-card lunar-active">除夕（腊月最后一天）</span>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>开始日期（公历）</label>
+            <div class="input" style="font-family:var(--font-mono)">2026-12-31</div>
+          </div>
+          <div class="field">
+            <label>结束日期（可选）</label>
+            <div class="input" style="color:var(--muted)">永不结束</div>
+          </div>
+        </div>
+        <div class="preview-box">
+          <strong>规则预览：</strong>农历 · 每年腊月最后一天（小月自动取廿九，闰月年仅平月触发）
+          <div class="preview-dates lunar">
+            <span>2027-02-05</span>
+            <span>2028-01-25</span>
+            <span>2029-02-12</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer class="dialog-foot">
+      <span class="btn-cancel">取消</span>
+      <span class="btn-save">保存周期待办</span>
+    </footer>
+  </section>
+</div>
+</body>
+</html>
