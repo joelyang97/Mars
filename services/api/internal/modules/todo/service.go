@@ -112,11 +112,11 @@ type Entry struct {
 }
 
 type BoardView struct {
-	Today    string
-	Overdue  []Entry
-	TodayIt  []Entry
-	Upcoming []Entry
-	Undated  []Entry
+	Today      string
+	Overdue    []Entry
+	TodayItems []Entry
+	Upcoming   []Entry
+	Undated    []Entry
 }
 
 type RecurringRuleView struct {
@@ -427,27 +427,15 @@ func (s *Service) DeleteItem(ctx context.Context, userID, id string) error {
 // --- Once completion ---
 
 func (s *Service) CompleteOnce(ctx context.Context, userID, id string) error {
-	if _, err := uuid.Parse(id); err != nil {
-		return errs.New(errs.CodeNotFound, http.StatusNotFound, "待办不存在")
-	}
-	item, err := s.repo.GetItem(ctx, userID, id)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return errs.New(errs.CodeNotFound, http.StatusNotFound, "待办不存在")
-		}
-		return errs.Internal(fmt.Errorf("查询待办: %w", err))
-	}
-	if item.Kind != KindOnce {
-		return errs.New(errs.CodeConflict, http.StatusConflict, "周期任务请按期次完成")
-	}
 	now := s.now().UTC()
-	if err := s.repo.SetOnceStatus(ctx, userID, id, StatusCompleted, &now); err != nil {
-		return errs.Internal(fmt.Errorf("完成待办: %w", err))
-	}
-	return nil
+	return s.setOnceStatus(ctx, userID, id, StatusCompleted, &now, "完成待办")
 }
 
 func (s *Service) UncompleteOnce(ctx context.Context, userID, id string) error {
+	return s.setOnceStatus(ctx, userID, id, StatusPending, nil, "取消完成待办")
+}
+
+func (s *Service) setOnceStatus(ctx context.Context, userID, id string, status ItemStatus, completedAt *time.Time, action string) error {
 	if _, err := uuid.Parse(id); err != nil {
 		return errs.New(errs.CodeNotFound, http.StatusNotFound, "待办不存在")
 	}
@@ -459,10 +447,10 @@ func (s *Service) UncompleteOnce(ctx context.Context, userID, id string) error {
 		return errs.Internal(fmt.Errorf("查询待办: %w", err))
 	}
 	if item.Kind != KindOnce {
-		return errs.New(errs.CodeConflict, http.StatusConflict, "周期任务请按期次取消完成")
+		return errs.New(errs.CodeConflict, http.StatusConflict, "周期任务请按期次操作")
 	}
-	if err := s.repo.SetOnceStatus(ctx, userID, id, StatusPending, nil); err != nil {
-		return errs.Internal(fmt.Errorf("取消完成待办: %w", err))
+	if err := s.repo.SetOnceStatus(ctx, userID, id, status, completedAt); err != nil {
+		return errs.Internal(fmt.Errorf("%s: %w", action, err))
 	}
 	return nil
 }
@@ -470,33 +458,14 @@ func (s *Service) UncompleteOnce(ctx context.Context, userID, id string) error {
 // --- Recurring occurrence actions ---
 
 func (s *Service) CompleteOccurrence(ctx context.Context, userID, itemID, scheduledDate string) error {
-	item, sched, existing, err := s.prepareOccurrenceTarget(ctx, userID, itemID, scheduledDate)
-	if err != nil {
-		return err
-	}
-	eff := sched
-	if existing != nil && existing.EffectiveDate != "" {
-		eff = existing.EffectiveDate
-	}
-	now := s.now().UTC()
-	rec := OccurrenceRecord{
-		ID:            uuid.NewString(),
-		ItemID:        item.ID,
-		UserID:        userID,
-		ScheduledDate: sched,
-		EffectiveDate: eff,
-		Status:        StatusCompleted,
-		CompletedAt:   &now,
-		TitleSnapshot: item.Title,
-		NoteSnapshot:  item.Note,
-	}
-	if err := s.repo.UpsertOccurrence(ctx, rec); err != nil {
-		return errs.Internal(fmt.Errorf("完成周期实例: %w", err))
-	}
-	return nil
+	return s.closeOccurrence(ctx, userID, itemID, scheduledDate, StatusCompleted, "完成周期实例")
 }
 
 func (s *Service) SkipOccurrence(ctx context.Context, userID, itemID, scheduledDate string) error {
+	return s.closeOccurrence(ctx, userID, itemID, scheduledDate, StatusSkipped, "跳过周期实例")
+}
+
+func (s *Service) closeOccurrence(ctx context.Context, userID, itemID, scheduledDate string, status ItemStatus, action string) error {
 	item, sched, existing, err := s.prepareOccurrenceTarget(ctx, userID, itemID, scheduledDate)
 	if err != nil {
 		return err
@@ -512,13 +481,13 @@ func (s *Service) SkipOccurrence(ctx context.Context, userID, itemID, scheduledD
 		UserID:        userID,
 		ScheduledDate: sched,
 		EffectiveDate: eff,
-		Status:        StatusSkipped,
+		Status:        status,
 		CompletedAt:   &now,
 		TitleSnapshot: item.Title,
 		NoteSnapshot:  item.Note,
 	}
 	if err := s.repo.UpsertOccurrence(ctx, rec); err != nil {
-		return errs.Internal(fmt.Errorf("跳过周期实例: %w", err))
+		return errs.Internal(fmt.Errorf("%s: %w", action, err))
 	}
 	return nil
 }
@@ -614,61 +583,25 @@ func (s *Service) SkipAllOverdue(ctx context.Context, userID, itemID string) (in
 			continue
 		}
 		foundTarget = true
-		bySched := occByItem[item.ID]
-		// 1. 活跃规则在 [activeFrom, yesterday] 投影出的未完成期次
-		if item.IsActive && item.ActiveFrom <= yesterday {
-			schedDates, err := ExpandOccurrences(scheduleSpecFromItem(item), item.ActiveFrom, yesterday)
-			if err != nil {
-				return 0, errs.Internal(fmt.Errorf("展开周期: %w", err))
-			}
-			for _, sd := range schedDates {
-				if rec, ok := bySched[sd]; ok {
-					if rec.Status != StatusPending {
-						continue
-					}
-					if rec.EffectiveDate < today {
-						toSkip = append(toSkip, OccurrenceRecord{
-							ID:            uuid.NewString(),
-							ItemID:        item.ID,
-							UserID:        userID,
-							ScheduledDate: sd,
-							EffectiveDate: rec.EffectiveDate,
-							Status:        StatusSkipped,
-							CompletedAt:   &now,
-							TitleSnapshot: item.Title,
-							NoteSnapshot:  item.Note,
-						})
-					}
-					continue
-				}
-				toSkip = append(toSkip, OccurrenceRecord{
-					ID:            uuid.NewString(),
-					ItemID:        item.ID,
-					UserID:        userID,
-					ScheduledDate: sd,
-					EffectiveDate: sd,
-					Status:        StatusSkipped,
-					CompletedAt:   &now,
-					TitleSnapshot: item.Title,
-					NoteSnapshot:  item.Note,
-				})
-			}
+		entries, err := projectRecurringEntries(item, occByItem[item.ID], item.ActiveFrom, yesterday, false)
+		if err != nil {
+			return 0, errs.Internal(fmt.Errorf("展开周期: %w", err))
 		}
-		// 2. 原本 scheduledDate >= today 但被单期改期到 < today 的 pending 期次
-		for _, rec := range bySched {
-			if rec.Status == StatusPending && rec.ScheduledDate >= today && rec.EffectiveDate < today {
-				toSkip = append(toSkip, OccurrenceRecord{
-					ID:            uuid.NewString(),
-					ItemID:        item.ID,
-					UserID:        userID,
-					ScheduledDate: rec.ScheduledDate,
-					EffectiveDate: rec.EffectiveDate,
-					Status:        StatusSkipped,
-					CompletedAt:   &now,
-					TitleSnapshot: item.Title,
-					NoteSnapshot:  item.Note,
-				})
+		for _, e := range entries {
+			if e.Status != StatusPending || e.EffectiveDate >= today {
+				continue
 			}
+			toSkip = append(toSkip, OccurrenceRecord{
+				ID:            uuid.NewString(),
+				ItemID:        item.ID,
+				UserID:        userID,
+				ScheduledDate: e.ScheduledDate,
+				EffectiveDate: e.EffectiveDate,
+				Status:        StatusSkipped,
+				CompletedAt:   &now,
+				TitleSnapshot: item.Title,
+				NoteSnapshot:  item.Note,
+			})
 		}
 	}
 	if !foundTarget {
@@ -712,11 +645,11 @@ func (s *Service) Board(ctx context.Context, userID string, q BoardQuery) (Board
 	keyword := strings.ToLower(strings.TrimSpace(q.Query))
 
 	view := BoardView{
-		Today:    today,
-		Overdue:  []Entry{},
-		TodayIt:  []Entry{},
-		Upcoming: []Entry{},
-		Undated:  []Entry{},
+		Today:      today,
+		Overdue:    []Entry{},
+		TodayItems: []Entry{},
+		Upcoming:   []Entry{},
+		Undated:    []Entry{},
 	}
 
 	for _, item := range items {
@@ -734,7 +667,7 @@ func (s *Service) Board(ctx context.Context, userID string, q BoardQuery) (Board
 			case item.DueDate < today:
 				view.Overdue = append(view.Overdue, entry)
 			case item.DueDate == today:
-				view.TodayIt = append(view.TodayIt, entry)
+				view.TodayItems = append(view.TodayItems, entry)
 			case item.DueDate <= horizon:
 				view.Upcoming = append(view.Upcoming, entry)
 			}
@@ -754,7 +687,7 @@ func (s *Service) Board(ctx context.Context, userID string, q BoardQuery) (Board
 			case e.EffectiveDate < today:
 				view.Overdue = append(view.Overdue, e)
 			case e.EffectiveDate == today:
-				view.TodayIt = append(view.TodayIt, e)
+				view.TodayItems = append(view.TodayItems, e)
 			case e.EffectiveDate <= horizon:
 				view.Upcoming = append(view.Upcoming, e)
 			}
@@ -762,7 +695,7 @@ func (s *Service) Board(ctx context.Context, userID string, q BoardQuery) (Board
 	}
 
 	sortEntries(view.Overdue)
-	sortEntries(view.TodayIt)
+	sortEntries(view.TodayItems)
 	sortEntries(view.Upcoming)
 	sortEntries(view.Undated)
 	return view, nil
@@ -847,15 +780,13 @@ func (s *Service) ListRecurring(ctx context.Context, userID string) ([]Recurring
 			}
 		}
 		overdueCount := 0
-		if item.IsActive && item.ActiveFrom <= yesterday {
-			entries, err := projectRecurringEntries(item, occByItem[item.ID], item.ActiveFrom, yesterday, false)
-			if err != nil {
-				return nil, errs.Internal(fmt.Errorf("计算逾期数: %w", err))
-			}
-			for _, e := range entries {
-				if e.Status == StatusPending && e.EffectiveDate < today {
-					overdueCount++
-				}
+		entries, err := projectRecurringEntries(item, occByItem[item.ID], item.ActiveFrom, yesterday, false)
+		if err != nil {
+			return nil, errs.Internal(fmt.Errorf("计算逾期数: %w", err))
+		}
+		for _, e := range entries {
+			if e.Status == StatusPending && e.EffectiveDate < today {
+				overdueCount++
 			}
 		}
 		out = append(out, RecurringRuleView{

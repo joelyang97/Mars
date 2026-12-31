@@ -9,6 +9,11 @@ type ViewTab = 'board' | 'recurring' | 'history'
 const activeTab = ref<ViewTab>('board')
 const filterTagId = ref('')
 const searchQuery = ref('')
+const historyLimit = ref(50)
+
+watch(filterTagId, () => {
+  historyLimit.value = 50
+})
 
 const dialogOpen = ref(false)
 const editingItem = ref<TodoItem | null>(null)
@@ -28,8 +33,8 @@ const [tagsData, boardData, recurringData, historyData] = await Promise.all([
   ),
   useAsyncData<TodoRecurringRule[]>('todo:recurring', () => api.fetchRecurring(), { default: () => [] }),
   useAsyncData<{ items: TodoHistoryItem[]; total: number }>(
-    computed(() => `todo:history:${filterTagId.value}`),
-    () => api.fetchHistory({ tagId: filterTagId.value, limit: 50, offset: 0 }),
+    computed(() => `todo:history:${filterTagId.value}:${historyLimit.value}`),
+    () => api.fetchHistory({ tagId: filterTagId.value, limit: historyLimit.value, offset: 0 }),
     { default: () => ({ items: [], total: 0 }) },
   ),
 ])
@@ -450,6 +455,11 @@ function formatCompletedTime(iso: string): string {
             <button type="button" class="act-btn" :disabled="busyKey === item.entryKey" @click="toggleEntry(item)">恢复未完成</button>
           </div>
         </div>
+        <div v-if="history.items.length < history.total" class="load-more">
+          <button type="button" class="act-btn" @click="historyLimit += 50">
+            加载更多（已显示 {{ history.items.length }} / {{ history.total }}）
+          </button>
+        </div>
       </div>
     </div>
 
@@ -549,5 +559,6 @@ function formatCompletedTime(iso: string): string {
 .mono { font-family: var(--font-mono); font-size: 0.82rem; color: var(--ink); }
 .rule-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .hist-time { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); }
+.load-more { display: flex; justify-content: center; padding: 12px 18px; border-top: 1px solid var(--line); }
 .empty-card { padding: 24px; text-align: center; background: var(--paper-raised); border: 1px solid var(--line); border-radius: var(--radius-md); color: var(--muted); }
 </style>

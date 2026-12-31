@@ -68,11 +68,11 @@ type entryResponse struct {
 }
 
 type boardResponse struct {
-	Today    string          `json:"today"`
-	Overdue  []entryResponse `json:"overdue"`
-	TodayIt  []entryResponse `json:"todayItems"`
-	Upcoming []entryResponse `json:"upcoming"`
-	Undated  []entryResponse `json:"undated"`
+	Today      string          `json:"today"`
+	Overdue    []entryResponse `json:"overdue"`
+	TodayItems []entryResponse `json:"todayItems"`
+	Upcoming   []entryResponse `json:"upcoming"`
+	Undated    []entryResponse `json:"undated"`
 }
 
 type recurringRuleResponse struct {
@@ -156,7 +156,7 @@ func (h *Handler) DeleteTag(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) Board(w http.ResponseWriter, r *http.Request) {
@@ -183,11 +183,11 @@ func (h *Handler) Board(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, boardResponse{
-		Today:    view.Today,
-		Overdue:  toEntryResponses(view.Overdue),
-		TodayIt:  toEntryResponses(view.TodayIt),
-		Upcoming: toEntryResponses(view.Upcoming),
-		Undated:  toEntryResponses(view.Undated),
+		Today:      view.Today,
+		Overdue:    toEntryResponses(view.Overdue),
+		TodayItems: toEntryResponses(view.TodayItems),
+		Upcoming:   toEntryResponses(view.Upcoming),
+		Undated:    toEntryResponses(view.Undated),
 	})
 }
 
@@ -318,7 +318,7 @@ func (h *Handler) DeleteItem(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) CompleteOnce(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +330,7 @@ func (h *Handler) CompleteOnce(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) UncompleteOnce(w http.ResponseWriter, r *http.Request) {
@@ -342,7 +342,7 @@ func (h *Handler) UncompleteOnce(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) CompleteOccurrence(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +354,7 @@ func (h *Handler) CompleteOccurrence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) UncompleteOccurrence(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +366,7 @@ func (h *Handler) UncompleteOccurrence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) SkipOccurrence(w http.ResponseWriter, r *http.Request) {
@@ -378,7 +378,7 @@ func (h *Handler) SkipOccurrence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) RescheduleOccurrence(w http.ResponseWriter, r *http.Request) {
@@ -395,7 +395,7 @@ func (h *Handler) RescheduleOccurrence(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	httpx.WriteJSON(w, http.StatusNoContent, nil)
 }
 
 func (h *Handler) SkipAllOverdue(w http.ResponseWriter, r *http.Request) {

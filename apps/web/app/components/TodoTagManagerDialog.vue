@@ -16,6 +16,9 @@ const api = useTodoApi()
 
 const name = ref('')
 const color = ref<string>(TODO_TAG_COLORS[0])
+const editingId = ref('')
+const editName = ref('')
+const editColor = ref<string>(TODO_TAG_COLORS[0])
 const busy = ref(false)
 const error = ref('')
 
@@ -25,9 +28,32 @@ watch(
     if (!opened) return
     name.value = ''
     color.value = TODO_TAG_COLORS[0]
+    editingId.value = ''
     error.value = ''
   },
 )
+
+function startEdit(tag: TodoTag): void {
+  editingId.value = tag.id
+  editName.value = tag.name
+  editColor.value = tag.color || TODO_TAG_COLORS[0]
+  error.value = ''
+}
+
+async function saveEdit(tag: TodoTag): Promise<void> {
+  if (!editName.value.trim() || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api.updateTag(tag.id, editName.value.trim(), editColor.value)
+    editingId.value = ''
+    emit('changed')
+  } catch (err: unknown) {
+    error.value = todoErrorMessage(err, '更新标签失败')
+  } finally {
+    busy.value = false
+  }
+}
 
 async function addTag(): Promise<void> {
   if (!name.value.trim() || busy.value) return
@@ -89,12 +115,35 @@ async function removeTag(tag: TodoTag): Promise<void> {
 
           <ul v-if="tags.length" class="tag-list">
             <li v-for="tag in tags" :key="tag.id" class="tag-row">
-              <span class="tag-info">
-                <span class="dot" :style="{ background: tag.color || '#2f7f96' }"></span>
-                <span class="tag-name">{{ tag.name }}</span>
-                <span v-if="tag.itemCount !== undefined" class="tag-cnt">{{ tag.itemCount }} 项</span>
-              </span>
-              <button type="button" class="btn-del" :disabled="busy" @click="removeTag(tag)">删除</button>
+              <template v-if="editingId === tag.id">
+                <div class="edit-row">
+                  <input v-model="editName" type="text" maxlength="24">
+                  <div class="color-dots">
+                    <button
+                      v-for="c in TODO_TAG_COLORS"
+                      :key="c"
+                      type="button"
+                      class="color-dot"
+                      :class="{ active: editColor === c }"
+                      :style="{ background: c }"
+                      @click="editColor = c"
+                    />
+                  </div>
+                  <button type="button" class="btn-add" :disabled="!editName.trim() || busy" @click="saveEdit(tag)">保存</button>
+                  <button type="button" class="btn-ghost" @click="editingId = ''">取消</button>
+                </div>
+              </template>
+              <template v-else>
+                <span class="tag-info">
+                  <span class="dot" :style="{ background: tag.color || '#2f7f96' }"></span>
+                  <span class="tag-name">{{ tag.name }}</span>
+                  <span v-if="tag.itemCount !== undefined" class="tag-cnt">{{ tag.itemCount }} 项</span>
+                </span>
+                <span class="tag-actions">
+                  <button type="button" class="btn-ghost" :disabled="busy" @click="startEdit(tag)">编辑</button>
+                  <button type="button" class="btn-del" :disabled="busy" @click="removeTag(tag)">删除</button>
+                </span>
+              </template>
             </li>
           </ul>
           <p v-else class="empty">还没有自定义标签，添加一个用于分类筛选吧。</p>
@@ -246,6 +295,37 @@ async function removeTag(tag: TodoTag): Promise<void> {
   color: var(--danger);
   font-size: 0.8rem;
   cursor: pointer;
+}
+
+.btn-ghost {
+  padding: 3px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--paper-raised);
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.tag-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.edit-row input {
+  flex: 1;
+  min-width: 100px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
 }
 
 .error {

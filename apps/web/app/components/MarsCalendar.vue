@@ -12,6 +12,8 @@ const props = defineProps<{
   goToday: () => Promise<void>
   quickAdd: (input: { date: string; title: string; note: string }) => Promise<void>
   toggleEntry: (entry: TodoEntry) => Promise<void>
+  skipEntry: (entry: TodoEntry) => Promise<void>
+  rescheduleEntry: (entry: TodoEntry, effectiveDate: string) => Promise<void>
 }>()
 
 const emit = defineEmits<{
@@ -102,6 +104,24 @@ const title = ref('')
 const note = ref('')
 const submitting = ref(false)
 const formError = ref('')
+const rescheduleKey = ref('')
+const rescheduleDate = ref('')
+
+function startReschedule(entry: TodoEntry): void {
+  rescheduleKey.value = entry.entryKey
+  rescheduleDate.value = entry.effectiveDate ?? selectedDate.value
+}
+
+async function confirmReschedule(entry: TodoEntry): Promise<void> {
+  if (!rescheduleDate.value) return
+  formError.value = ''
+  try {
+    await props.rescheduleEntry(entry, rescheduleDate.value)
+    rescheduleKey.value = ''
+  } catch (error: unknown) {
+    formError.value = todoErrorMessage(error, '单期改期失败')
+  }
+}
 
 const canSubmit = computed<boolean>(
   () => title.value.trim().length > 0 && selectedDate.value.length > 0 && !submitting.value,
@@ -248,6 +268,15 @@ function isOverdue(entry: TodoEntry): boolean {
                     <i :style="{ background: t.color || '#2f7f96' }"></i>{{ t.name }}
                   </span>
                 </span>
+                <span v-if="entry.kind === 'recurring' && entry.status === 'pending'" class="occ-actions">
+                  <button type="button" class="mini-link" :disabled="props.busyKey === entry.entryKey" @click="startReschedule(entry)">改期</button>
+                  <button type="button" class="mini-link" :disabled="props.busyKey === entry.entryKey" @click="props.skipEntry(entry)">跳过本期</button>
+                </span>
+                <span v-if="rescheduleKey === entry.entryKey" class="occ-resched">
+                  <input v-model="rescheduleDate" type="date" min="2000-01-01" max="2100-12-31">
+                  <button type="button" class="mini-link accent" @click="confirmReschedule(entry)">确定</button>
+                  <button type="button" class="mini-link" @click="rescheduleKey = ''">取消</button>
+                </span>
               </span>
             </li>
           </ul>
@@ -370,6 +399,11 @@ function isOverdue(entry: TodoEntry): boolean {
 .rec-chip { padding: 0 5px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-deep); font-size: 0.68rem; }
 .tag-dot { display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--line); background: var(--paper); font-size: 0.66rem; color: var(--ink-soft); }
 .tag-dot i { width: 5px; height: 5px; border-radius: 50%; display: inline-block; }
+.occ-actions { display: flex; gap: 8px; margin-top: 3px; }
+.mini-link { padding: 0; border: 0; background: transparent; color: var(--ink-soft); font-size: 0.7rem; cursor: pointer; text-decoration: underline; }
+.mini-link.accent { color: var(--accent-deep); font-weight: 600; }
+.occ-resched { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+.occ-resched input { padding: 2px 5px; font-size: 0.72rem; border: 1px solid var(--line-strong); border-radius: 5px; }
 
 .form { display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.25rem; }
 .form input { width: 100%; padding: 6px 9px; font: inherit; font-size: 0.8125rem; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper-raised); color: var(--ink); }

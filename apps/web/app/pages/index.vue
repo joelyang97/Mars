@@ -86,6 +86,28 @@ async function handleToggle(entry: TodoEntry): Promise<void> {
   }
 }
 
+async function handleSkipEntry(entry: TodoEntry): Promise<void> {
+  if (busyKey.value || !entry.scheduledDate) return
+  busyKey.value = entry.entryKey
+  try {
+    await todoApi.skipOccurrence(entry.itemId, entry.scheduledDate)
+    await refreshTodos()
+  } finally {
+    busyKey.value = ''
+  }
+}
+
+async function handleRescheduleEntry(entry: TodoEntry, effectiveDate: string): Promise<void> {
+  if (busyKey.value || !entry.scheduledDate) return
+  busyKey.value = entry.entryKey
+  try {
+    await todoApi.rescheduleOccurrence(entry.itemId, entry.scheduledDate, effectiveDate)
+    await refreshTodos()
+  } finally {
+    busyKey.value = ''
+  }
+}
+
 async function handleQuickAdd(input: { date: string; title: string; note: string }): Promise<void> {
   await todoApi.createItem({
     kind: 'once',
@@ -161,6 +183,8 @@ async function signOut(): Promise<void> {
           :go-today="goToday"
           :quick-add="handleQuickAdd"
           :toggle-entry="handleToggle"
+          :skip-entry="handleSkipEntry"
+          :reschedule-entry="handleRescheduleEntry"
           @open-recurring="(date) => openNewDialog(date, 'recurring')"
         />
 

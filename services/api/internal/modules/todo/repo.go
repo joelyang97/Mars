@@ -129,9 +129,8 @@ func (r *Repo) CreateTag(ctx context.Context, userID string, tag Tag, limit int)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 锁用户行串行化每用户标签上限检查，避免并发超限
-	var lockedID string
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM users WHERE id = $1::uuid FOR UPDATE`, userID).Scan(&lockedID); err != nil {
+	// 用事务级 advisory lock 串行化单用户标签上限检查，严格遵守模块表隔离不碰 auth.users
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('todo_tags:' || $1))`, userID); err != nil {
 		return Tag{}, err
 	}
 	var count int
@@ -307,10 +306,11 @@ func (r *Repo) UpdateItem(ctx context.Context, item Item, tagIDs []string, repla
 	}
 
 	if clearFuturePendingFrom != "" {
+		// 修改重复规则/起止日期时清除该规则下所有未完成的单期改期记录，保留已完成/已跳过历史
 		const delPending = `
 			DELETE FROM todo_occurrences
-			WHERE item_id = $1::uuid AND user_id = $2::uuid AND status = 'pending' AND scheduled_date >= $3::date`
-		if _, err := tx.Exec(ctx, delPending, item.ID, item.UserID, clearFuturePendingFrom); err != nil {
+			WHERE item_id = $1::uuid AND user_id = $2::uuid AND status = 'pending'`
+		if _, err := tx.Exec(ctx, delPending, item.ID, item.UserID); err != nil {
 			return Item{}, err
 		}
 	}
