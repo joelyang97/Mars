@@ -1,14 +1,19 @@
 package ledger
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/joelabx/mars/services/api/internal/errs"
 	"github.com/joelabx/mars/services/api/internal/modules/auth"
 	"github.com/joelabx/mars/services/api/internal/testdb"
 )
@@ -811,4 +816,297 @@ func TestFinancialHealthDoesNotSubtractUnlinkedLoanInterestFromDailyExpenses(t *
 		}
 	}
 	t.Fatal("missing monthly surplus")
+}
+
+func TestFXRatesAndOverrideBehavior(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "fx_behavior_user", "FX Behavior", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, shanghai) }
+
+	// Uninitialized book returns 4 missing summaries and empty history.
+	emptyList, err := svc.FXRates(ctx, userID, "")
+	if err != nil {
+		t.Fatalf("FXRates on empty book: %v", err)
+	}
+	if emptyList.Book.Initialized || emptyList.AsOfDate != "2026-12-20" || len(emptyList.History) != 0 || len(emptyList.Summaries) != 4 {
+		t.Fatalf("unexpected empty FXRates: %+v", emptyList)
+	}
+	for i, ccy := range []string{"USD", "EUR", "JPY", "HKD"} {
+		s := emptyList.Summaries[i]
+		if s.Currency != ccy || !s.Missing || s.Source != "none" {
+			t.Fatalf("unexpected empty summary[%d]: %+v", i, s)
+		}
+	}
+
+	// Future date rejected with validation_failed.
+	var apiErr *errs.Error
+	if _, err := svc.FXRates(ctx, userID, "2026-12-21"); !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation {
+		t.Fatalf("expected validation error for future FXRates date, got %v", err)
+	}
+	if _, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{Currency: "GBP", RateDate: "2026-12-10", Rate: "9.0"}); !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation {
+		t.Fatalf("expected validation error for unsupported currency, got %v", err)
+	}
+	if _, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{Currency: "USD", RateDate: "2026-12-21", Rate: "7.25"}); !errors.As(err, &apiErr) || apiErr.Code != errs.CodeValidation {
+		t.Fatalf("expected validation error for future override date, got %v", err)
+	}
+
+	// Manual override persists and enforces 7-day staleness relative to asOfDate.
+	overridden, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-10",
+		Rate:     "7.25",
+	})
+	if err != nil {
+		t.Fatalf("SetFXRateOverride: %v", err)
+	}
+	if !overridden.Book.Initialized || overridden.AsOfDate != "2026-12-20" {
+		t.Fatalf("unexpected override metadata: %+v", overridden)
+	}
+	usdToday := overridden.Summaries[0]
+	if usdToday.Currency != "USD" || usdToday.EffectiveRate != "7.25" || usdToday.Source != "manual" || usdToday.StaleDays != 10 || !usdToday.Expired || usdToday.Missing {
+		t.Fatalf("unexpected USD summary on 2026-12-20: %+v", usdToday)
+	}
+
+	// Querying on 2026-12-15: 5 days stale, not expired.
+	midList, err := svc.FXRates(ctx, userID, "2026-12-15")
+	if err != nil {
+		t.Fatalf("FXRates 2026-12-15: %v", err)
+	}
+	if midList.Summaries[0].EffectiveRate != "7.25" || midList.Summaries[0].StaleDays != 5 || midList.Summaries[0].Expired {
+		t.Fatalf("unexpected USD summary on 2026-12-15: %+v", midList.Summaries[0])
+	}
+
+	// Querying before 2026-12-10: missing.
+	beforeList, err := svc.FXRates(ctx, userID, "2026-12-09")
+	if err != nil {
+		t.Fatalf("FXRates 2026-12-09: %v", err)
+	}
+	if !beforeList.Summaries[0].Missing {
+		t.Fatalf("expected missing USD rate before 2026-12-10, got %+v", beforeList.Summaries[0])
+	}
+
+	// Clearing manual override reverts to missing when no auto rate exists.
+	cleared, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-10",
+		Rate:     "",
+	})
+	if err != nil {
+		t.Fatalf("clear manual override: %v", err)
+	}
+	if !cleared.Summaries[0].Missing || cleared.Summaries[0].Source != "none" {
+		t.Fatalf("expected cleared USD override to revert to missing, got %+v", cleared.Summaries[0])
+	}
+}
+
+func TestFetchFXBodySafeClientAndLimit(t *testing.T) {
+	svc := NewService(nil)
+	if svc.fxClient == nil {
+		t.Fatal("expected NewService to initialize a reusable fxClient")
+	}
+
+	// Default production fxClient must block loopback and previously-missed reserved IPv6 addresses.
+	for _, blockedURL := range []string{
+		"http://127.0.0.1:80/test",
+		"http://[2001:db8::1]/test",
+		"http://[2002::1]/test",
+		"http://[fec0::1]/test",
+	} {
+		if _, err := fetchFXBody(t.Context(), svc.fxClient, blockedURL, "", "测试源"); err == nil {
+			t.Fatalf("expected production fxClient to block %s", blockedURL)
+		}
+	}
+
+	// Local httptest server verifies headers, status handling, and fxMaxBodyBytes limit using an injected client.
+	var gotUA, gotReferer, gotAccept string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			gotUA = r.Header.Get("User-Agent")
+			gotReferer = r.Header.Get("Referer")
+			gotAccept = r.Header.Get("Accept")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/status":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "/large":
+			_, _ = w.Write(bytes.Repeat([]byte("a"), fxMaxBodyBytes+1))
+		}
+	}))
+	defer srv.Close()
+
+	body, err := fetchFXBody(t.Context(), srv.Client(), srv.URL+"/ok", "https://example.test/", "测试源")
+	if err != nil {
+		t.Fatalf("fetchFXBody /ok: %v", err)
+	}
+	if string(body) != `{"ok":true}` {
+		t.Fatalf("unexpected body: %q", string(body))
+	}
+	if gotUA != "MarsLedgerFX/1.0" || gotReferer != "https://example.test/" || gotAccept != "application/json" {
+		t.Fatalf("unexpected headers: ua=%q referer=%q accept=%q", gotUA, gotReferer, gotAccept)
+	}
+
+	if _, err := fetchFXBody(t.Context(), srv.Client(), srv.URL+"/status", "", "测试源"); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("expected HTTP 503 error, got %v", err)
+	}
+
+	if _, err := fetchFXBody(t.Context(), srv.Client(), srv.URL+"/large", "", "测试源"); err == nil || !strings.Contains(err.Error(), "响应体过大") {
+		t.Fatalf("expected body too large error, got %v", err)
+	}
+}
+
+func TestRefreshFXRates(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userID, "fx_refresh_user", "FX Refresh", "hash", "owner"); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, shanghai) }
+
+	// Seed a manual override for USD on 2026-12-28; auto refresh must preserve it.
+	if _, err := svc.SetFXRateOverride(ctx, userID, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-28",
+		Rate:     "7.30",
+	}); err != nil {
+		t.Fatalf("seed manual override: %v", err)
+	}
+
+	t.Run("normal upsert preserves manual override", func(t *testing.T) {
+		svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+			return resolvedFXBatch{
+				Date:       "2026-12-28",
+				SourceText: "中国外汇交易中心中间价（已与欧洲央行交叉校验）",
+				Items: map[string]resolvedFXItem{
+					"USD": {Rate: "7.01", Source: fxSourceCFETS},
+					"EUR": {Rate: "7.60", Source: fxSourceCFETS},
+					"JPY": {Rate: "0.045", Source: fxSourceCFETS},
+					"HKD": {Rate: "0.90", Source: fxSourceCFETS},
+				},
+			}, nil
+		}
+		res, err := svc.RefreshFXRates(ctx, userID)
+		if err != nil {
+			t.Fatalf("RefreshFXRates: %v", err)
+		}
+		if res.UpdatedCount != 4 || res.RateDate != "2026-12-28" || len(res.Rejected) != 0 {
+			t.Fatalf("unexpected refresh result: %+v", res)
+		}
+		// USD keeps manual override 7.3 while AutoRate is updated to 7.01.
+		if res.Summaries[0].Currency != "USD" || res.Summaries[0].EffectiveRate != "7.3" || res.Summaries[0].Source != "manual" || res.Summaries[0].AutoRate != "7.01" {
+			t.Fatalf("expected USD manual override preserved with auto rate 7.01, got %+v", res.Summaries[0])
+		}
+		// EUR uses auto rate 7.60 from cfets.
+		if res.Summaries[1].Currency != "EUR" || res.Summaries[1].EffectiveRate != "7.60" || res.Summaries[1].Source != fxSourceCFETS {
+			t.Fatalf("unexpected EUR summary: %+v", res.Summaries[1])
+		}
+	})
+
+	t.Run("all currencies rejected returns ledger_fx_cross_check_failed", func(t *testing.T) {
+		svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+			return resolvedFXBatch{
+				Date: "2026-12-28",
+				Rejected: []FXRejectedRate{
+					{Currency: "USD", RateDate: "2026-12-28", PrimaryRate: "7.0", BackupRate: "7.8", DeviationPct: "11.43%", Reason: "deviation too high"},
+				},
+				Warnings: []string{"USD 同日双源偏差超过 5%"},
+			}, nil
+		}
+		var apiErr *errs.Error
+		if _, err := svc.RefreshFXRates(ctx, userID); !errors.As(err, &apiErr) || apiErr.Code != errs.Code("ledger_fx_cross_check_failed") || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 ledger_fx_cross_check_failed, got %v", err)
+		}
+	})
+
+	t.Run("fetch failure returns ledger_fx_fetch_failed", func(t *testing.T) {
+		svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+			return resolvedFXBatch{}, errors.New("双源获取汇率均失败")
+		}
+		var apiErr *errs.Error
+		if _, err := svc.RefreshFXRates(ctx, userID); !errors.As(err, &apiErr) || apiErr.Code != errs.Code("ledger_fx_fetch_failed") || apiErr.Status != http.StatusConflict {
+			t.Fatalf("expected 409 ledger_fx_fetch_failed, got %v", err)
+		}
+	})
+}
+
+func TestRefreshAllBooksFXRates(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := t.Context()
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+	if err := auth.NewRepo(pool).CreateUser(ctx, userA, "fx_all_a", "FX All A", "hash", "owner"); err != nil {
+		t.Fatalf("create userA: %v", err)
+	}
+	if err := auth.NewRepo(pool).CreateUser(ctx, userB, "fx_all_b", "FX All B", "hash", "editor"); err != nil {
+		t.Fatalf("create userB: %v", err)
+	}
+	svc := NewService(NewRepo(pool))
+	svc.now = func() time.Time { return time.Date(2026, 12, 28, 12, 0, 0, 0, shanghai) }
+
+	// Initialize both books (userA with a manual override, userB via an account).
+	if _, err := svc.SetFXRateOverride(ctx, userA, FXRateOverrideInput{
+		Currency: "USD",
+		RateDate: "2026-12-28",
+		Rate:     "7.35",
+	}); err != nil {
+		t.Fatalf("init userA book: %v", err)
+	}
+	if _, err := svc.CreateAccount(ctx, userB, AccountInput{
+		Name: "B银行卡", Preset: "bank_card", OpeningDate: "2026-12-01", OpeningAmountMinor: new(int64),
+	}); err != nil {
+		t.Fatalf("init userB book: %v", err)
+	}
+
+	fetchCalls := 0
+	svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+		fetchCalls++
+		return resolvedFXBatch{
+			Date: "2026-12-28",
+			Items: map[string]resolvedFXItem{
+				"USD": {Rate: "7.05", Source: fxSourceCFETS},
+				"EUR": {Rate: "7.65", Source: fxSourceCFETS},
+			},
+		}, nil
+	}
+
+	updated, err := svc.RefreshAllBooksFXRates(ctx)
+	if err != nil {
+		t.Fatalf("RefreshAllBooksFXRates: %v", err)
+	}
+	if updated != 2 || fetchCalls != 1 {
+		t.Fatalf("expected updated=2 fetchCalls=1, got updated=%d fetchCalls=%d", updated, fetchCalls)
+	}
+
+	ratesA, err := svc.FXRates(ctx, userA, "2026-12-28")
+	if err != nil {
+		t.Fatalf("FXRates userA: %v", err)
+	}
+	if ratesA.Summaries[0].EffectiveRate != "7.35" || ratesA.Summaries[0].Source != "manual" || ratesA.Summaries[0].AutoRate != "7.05" {
+		t.Fatalf("expected userA manual override preserved, got %+v", ratesA.Summaries[0])
+	}
+	if ratesA.Summaries[1].EffectiveRate != "7.65" || ratesA.Summaries[1].Source != fxSourceCFETS {
+		t.Fatalf("expected userA EUR auto rate 7.65, got %+v", ratesA.Summaries[1])
+	}
+
+	ratesB, err := svc.FXRates(ctx, userB, "2026-12-28")
+	if err != nil {
+		t.Fatalf("FXRates userB: %v", err)
+	}
+	if ratesB.Summaries[0].EffectiveRate != "7.05" || ratesB.Summaries[0].Source != fxSourceCFETS {
+		t.Fatalf("expected userB USD auto rate 7.05, got %+v", ratesB.Summaries[0])
+	}
+
+	// Fetch failure propagates error with 0 books updated.
+	svc.fxFetch = func(context.Context) (resolvedFXBatch, error) {
+		return resolvedFXBatch{}, errors.New("network down")
+	}
+	if count, err := svc.RefreshAllBooksFXRates(ctx); err == nil || count != 0 {
+		t.Fatalf("expected error and 0 updated on fetch failure, got count=%d err=%v", count, err)
+	}
 }

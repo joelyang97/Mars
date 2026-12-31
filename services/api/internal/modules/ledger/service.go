@@ -17,16 +17,25 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/joelabx/mars/services/api/internal/errs"
+	"github.com/joelabx/mars/services/api/internal/httpx"
 )
 
 var shanghai = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 type Service struct {
-	repo *Repo
-	now  func() time.Time
+	repo     *Repo
+	now      func() time.Time
+	fxClient *http.Client
+	fxFetch  func(ctx context.Context) (resolvedFXBatch, error)
 }
 
-func NewService(repo *Repo) *Service { return &Service{repo: repo, now: time.Now} }
+func NewService(repo *Repo) *Service {
+	return &Service{
+		repo:     repo,
+		now:      time.Now,
+		fxClient: httpx.NewSafeHTTPClient(fxFetchTimeout),
+	}
+}
 
 func (s *Service) book() Book {
 	now := s.now().In(shanghai)
