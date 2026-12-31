@@ -30,23 +30,27 @@ func (q assetRows[T]) queue(batch *pgx.Batch, result *[]T) {
 }
 
 type bookAssetData struct {
-	fxRates             []FXRate
-	loans               []Loan
-	loanRepayments      []LoanRepayment
-	loanAdjustments     []LoanAdjustment
-	receivables         []Receivable
-	receivableEvents    []ReceivableEvent
-	invAccounts         []InvestmentAccount
-	invValuations       []InvestmentValuation
-	invTransfers        []InvestmentTransfer
-	invHoldings         []InvestmentHolding
-	invTrades           []InvestmentTrade
-	invQuotes           []investmentQuoteRow
-	physicalAssets      []PhysicalAsset
-	physicalVals        []PhysicalValuation
-	earliestOpeningDate string
-	accountSnapshots    map[string][]AccountSnapshot
-	investmentHistory   investmentHistory
+	fxRates               []FXRate
+	loans                 []Loan
+	loanRepayments        []LoanRepayment
+	loanAdjustments       []LoanAdjustment
+	receivables           []Receivable
+	receivableEvents      []ReceivableEvent
+	invAccounts           []InvestmentAccount
+	invValuations         []InvestmentValuation
+	invTransfers          []InvestmentTransfer
+	invHoldings           []InvestmentHolding
+	invTrades             []InvestmentTrade
+	invQuotes             []investmentQuoteRow
+	physicalAssets        []PhysicalAsset
+	physicalVals          []PhysicalValuation
+	earliestOpeningDate   string
+	accountSnapshots      map[string][]AccountSnapshot
+	investmentHistory     investmentHistory
+	loanRepaymentsByLoan  map[string][]LoanRepayment
+	loanAdjustmentsByLoan map[string][]LoanAdjustment
+	receivableEventsByRec map[string][]ReceivableEvent
+	physicalValsByAsset   map[string][]PhysicalValuation
 }
 
 // Load independent reads in one batch on the caller's transaction snapshot.
@@ -67,7 +71,7 @@ func loadBookAssetData(ctx context.Context, tx pgx.Tx, bookID string, dates ...s
 	}
 	err := tx.SendBatch(ctx, &batch).Close()
 	if err == nil {
-		data.indexInvestments()
+		data.indexAssets()
 	}
 	return data, err
 }
@@ -88,6 +92,23 @@ func (data *bookAssetData) queuePhysicalAssets(batch *pgx.Batch, bookID string) 
 
 func (data *bookAssetData) indexInvestments() {
 	data.investmentHistory = indexInvestmentHistory(data.invValuations, data.invTransfers, data.invHoldings, data.invTrades, data.invQuotes)
+}
+
+func (data *bookAssetData) indexAssets() {
+	data.indexInvestments()
+	data.loanRepaymentsByLoan = groupAssetRows(data.loanRepayments, func(row LoanRepayment) string { return row.LoanID })
+	data.loanAdjustmentsByLoan = groupAssetRows(data.loanAdjustments, func(row LoanAdjustment) string { return row.LoanID })
+	data.receivableEventsByRec = groupAssetRows(data.receivableEvents, func(row ReceivableEvent) string { return row.ReceivableID })
+	data.physicalValsByAsset = groupAssetRows(data.physicalVals, func(row PhysicalValuation) string { return row.AssetID })
+}
+
+func groupAssetRows[T any](rows []T, key func(T) string) map[string][]T {
+	grouped := make(map[string][]T)
+	for _, row := range rows {
+		id := key(row)
+		grouped[id] = append(grouped[id], row)
+	}
+	return grouped
 }
 
 func queueAccountSnapshots(batch *pgx.Batch, bookID string, dates []string, data *bookAssetData) {
