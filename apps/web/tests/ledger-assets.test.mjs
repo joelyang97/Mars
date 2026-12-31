@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildAssetCsv, formatAssetMoney, formatSignedAssetMoney, parseAssetMinor } from '../app/utils/ledger-assets.ts'
+import { sharedAssetOnlyMoneyParseCases, sharedLedgerMoneyParseCases } from './ledger-money-cases.mjs'
+
+test('parseAssetMinor shares core boundary cases including HKD', () => {
+  for (const tc of [...sharedLedgerMoneyParseCases, ...sharedAssetOnlyMoneyParseCases]) {
+    assert.equal(parseAssetMinor(tc.input, tc.currency), tc.want, tc.name)
+  }
+})
 
 test('asset money formatting, HKD/JPY precision, and privacy mask', () => {
   assert.equal(formatAssetMoney(1030000, 'CNY', false), '¥10,300.00')
