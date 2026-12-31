@@ -7,6 +7,7 @@ import type {
 } from '~/utils/ledger-assets'
 import {
   assetCurrencies,
+  buildLinkableTransactionQuery,
   formatAssetMoney,
   formatSignedAssetMoney,
   parseAssetMinor,
@@ -60,6 +61,35 @@ const form = reactive({
   note: '',
 })
 const linkableTxs = ref<LinkableTransaction[]>([])
+let linkSeq = 0
+
+async function loadLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
+  const seq = ++linkSeq
+  const query = buildLinkableTransactionQuery({ kind: 'expense', currency, date })
+  if (!query) {
+    linkableTxs.value = []
+    form.purchaseTxId = ''
+    return
+  }
+  try {
+    const res = await api.linkableTransactions(query)
+    if (seq !== linkSeq) return
+    linkableTxs.value = res.transactions
+    if (form.purchaseTxId && !res.transactions.some(t => t.id === form.purchaseTxId)) {
+      form.purchaseTxId = ''
+    }
+  } catch {
+    if (seq !== linkSeq) return
+    linkableTxs.value = []
+    form.purchaseTxId = ''
+  }
+}
+
+watch([() => form.acquiredDate, () => form.currency], ([date, currency]) => {
+  if (!showCreate.value) return
+  form.purchaseTxId = ''
+  void loadLinkableTxs(currency, date)
+})
 
 async function openCreate(): Promise<void> {
   form.name = ''
@@ -79,12 +109,7 @@ async function openCreate(): Promise<void> {
   form.note = ''
   createErr.value = ''
   showCreate.value = true
-  try {
-    const res = await api.linkableTransactions({ kind: 'expense' })
-    linkableTxs.value = res.transactions
-  } catch {
-    linkableTxs.value = []
-  }
+  await loadLinkableTxs(form.currency, form.acquiredDate)
 }
 
 async function submitCreate(): Promise<void> {

@@ -67,6 +67,9 @@ func linkExistingBankTx(ctx context.Context, tx pgx.Tx, bookID string, spec bank
 	if existing.Currency != spec.Currency {
 		return nil, conflict("ledger_link_currency_mismatch", "关联流水币种与业务币种不一致")
 	}
+	if existing.Date != spec.Date {
+		return nil, validation("关联流水的流水入账日须与业务日期严格同日")
+	}
 	if _, err := findTxBusinessLink(ctx, tx, bookID, cid); err == nil {
 		return nil, conflict("ledger_tx_already_linked", "该银行流水已被其他业务关联，请先解除原关联")
 	} else if !errors.Is(err, ErrNotFound) {
@@ -166,7 +169,7 @@ func validateAssetLinkPostWrite(ctx context.Context, tx pgx.Tx, bookID string, b
 	return validateBudget(ctx, tx, bookID, book)
 }
 
-func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, accountID, currency string) ([]LinkableTransaction, error) {
+func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, accountID, currency, date string) ([]LinkableTransaction, error) {
 	if kind != "" && kind != "expense" && kind != "income" {
 		return nil, validation("方向须为 expense 或 income")
 	}
@@ -184,6 +187,10 @@ func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, ac
 			return nil, err
 		}
 	}
+	date = strings.TrimSpace(date)
+	if date != "" && !validDay(date) {
+		return nil, validation("筛选日期格式无效")
+	}
 	return ledgerTx(ctx, s, true, func(tx pgx.Tx) ([]LinkableTransaction, error) {
 		bookID, err := findBook(ctx, tx, userID)
 		if errors.Is(err, ErrNotFound) {
@@ -192,7 +199,7 @@ func (s *Service) ListLinkableTransactions(ctx context.Context, userID, kind, ac
 		if err != nil {
 			return nil, err
 		}
-		return listLinkableTransactions(ctx, tx, bookID, kind, accountID, currency)
+		return listLinkableTransactions(ctx, tx, bookID, kind, accountID, currency, date)
 	})
 }
 

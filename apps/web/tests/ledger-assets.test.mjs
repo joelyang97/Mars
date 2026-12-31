@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildAssetCsv, formatAssetMoney, formatSignedAssetMoney, parseAssetMinor } from '../app/utils/ledger-assets.ts'
+import { buildAssetCsv, buildLinkableTransactionQuery, formatAssetMoney, formatSignedAssetMoney, parseAssetMinor } from '../app/utils/ledger-assets.ts'
 import { sharedAssetOnlyMoneyParseCases, sharedLedgerMoneyParseCases } from './ledger-money-cases.mjs'
 
 test('parseAssetMinor shares core boundary cases including HKD', () => {
@@ -43,4 +43,18 @@ test('asset CSV export leaves missing or unconverted cells blank with reason', (
   ])
   assert.ok(csv.startsWith('\uFEFF名称,类别,方向,机构,币种,原币余额,估值日,汇率,报价日期,折合人民币,状态与说明'))
   assert.ok(csv.includes('美元卡,信用账户,负债,未指定,USD,USD 200.00,2026-12-05,,, ,汇率已过期（2026-11-27）') || csv.includes('美元卡,信用账户,负债,未指定,USD,USD 200.00,2026-12-05,,,,汇率已过期（2026-11-27）'))
+})
+
+test('buildLinkableTransactionQuery requires valid YYYY-MM-DD business date and preserves optional filters', () => {
+  assert.deepEqual(
+    buildLinkableTransactionQuery({ kind: 'expense', currency: 'CNY', date: '2026-12-10' }),
+    { kind: 'expense', currency: 'CNY', date: '2026-12-10' },
+  )
+  assert.deepEqual(
+    buildLinkableTransactionQuery({ currency: 'USD', date: ' 2026-12-10 ' }),
+    { currency: 'USD', date: '2026-12-10' },
+  )
+  assert.equal(buildLinkableTransactionQuery({ kind: 'expense', date: '' }), null)
+  assert.equal(buildLinkableTransactionQuery({ kind: 'expense', date: '2026-12' }), null)
+  assert.equal(buildLinkableTransactionQuery({ kind: 'expense', date: 'not-a-date' }), null)
 })

@@ -8,6 +8,7 @@ import type {
 } from '~/utils/ledger-assets'
 import {
   assetCurrencies,
+  buildLinkableTransactionQuery,
   formatAssetMoney,
   parseAssetMinor,
   receivableKinds,
@@ -116,6 +117,75 @@ const detailBusy = ref(false)
 const detailErr = ref('')
 const linkableExpenseTxs = ref<LinkableTransaction[]>([])
 const linkableIncomeTxs = ref<LinkableTransaction[]>([])
+let loanLinkSeq = 0
+let recCreateLinkSeq = 0
+let recEvLinkSeq = 0
+
+async function loadLoanLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
+  const seq = ++loanLinkSeq
+  const query = buildLinkableTransactionQuery({ kind: 'expense', currency, date })
+  if (!query) {
+    linkableExpenseTxs.value = []
+    repayForm.transactionId = ''
+    return
+  }
+  try {
+    const res = await api.linkableTransactions(query)
+    if (seq !== loanLinkSeq) return
+    linkableExpenseTxs.value = res.transactions
+    if (repayForm.transactionId && !res.transactions.some(t => t.id === repayForm.transactionId)) {
+      repayForm.transactionId = ''
+    }
+  } catch {
+    if (seq !== loanLinkSeq) return
+    linkableExpenseTxs.value = []
+    repayForm.transactionId = ''
+  }
+}
+
+async function loadRecCreateLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
+  const seq = ++recCreateLinkSeq
+  const query = buildLinkableTransactionQuery({ kind: 'expense', currency, date })
+  if (!query) {
+    linkableExpenseTxs.value = []
+    recForm.transactionId = ''
+    return
+  }
+  try {
+    const res = await api.linkableTransactions(query)
+    if (seq !== recCreateLinkSeq) return
+    linkableExpenseTxs.value = res.transactions
+    if (recForm.transactionId && !res.transactions.some(t => t.id === recForm.transactionId)) {
+      recForm.transactionId = ''
+    }
+  } catch {
+    if (seq !== recCreateLinkSeq) return
+    linkableExpenseTxs.value = []
+    recForm.transactionId = ''
+  }
+}
+
+async function loadRecEventLinkableTxs(currency: AssetCurrency, date: string): Promise<void> {
+  const seq = ++recEvLinkSeq
+  const query = buildLinkableTransactionQuery({ kind: 'income', currency, date })
+  if (!query) {
+    linkableIncomeTxs.value = []
+    recEvForm.transactionId = ''
+    return
+  }
+  try {
+    const res = await api.linkableTransactions(query)
+    if (seq !== recEvLinkSeq) return
+    linkableIncomeTxs.value = res.transactions
+    if (recEvForm.transactionId && !res.transactions.some(t => t.id === recEvForm.transactionId)) {
+      recEvForm.transactionId = ''
+    }
+  } catch {
+    if (seq !== recEvLinkSeq) return
+    linkableIncomeTxs.value = []
+    recEvForm.transactionId = ''
+  }
+}
 
 const repayForm = reactive({
   date: '',
@@ -164,8 +234,7 @@ async function openLoanDetail(id: string): Promise<void> {
     repayForm.accountId = normalAccounts.value[0]?.id ?? ''
     repayForm.categoryId = activeLoan.value.loan.categoryId ?? expenseCategories.value[0]?.id ?? ''
 
-    const linkRes = await api.linkableTransactions({ kind: 'expense', currency: activeLoan.value.loan.currency })
-    linkableExpenseTxs.value = linkRes.transactions
+    await loadLoanLinkableTxs(activeLoan.value.loan.currency, repayForm.date)
 
     adjustForm.effectiveDate = today
     adjustForm.prepayment = ''
@@ -208,7 +277,7 @@ async function submitRepayment(): Promise<void> {
   detailErr.value = ''
   try {
     activeLoan.value = await api.recordLoanRepayment(activeLoan.value.loan.id, {
-      date: linkedTx ? linkedTx.date : repayForm.date,
+      date: repayForm.date,
       periodNo: repayForm.periodNo,
       isPrepayment: false,
       principalMinor: p,
@@ -222,8 +291,7 @@ async function submitRepayment(): Promise<void> {
     syncRepayFormToNextPeriod(activeLoan.value)
     linkableExpenseTxs.value = []
     try {
-      const linkRes = await api.linkableTransactions({ kind: 'expense', currency: activeLoan.value.loan.currency })
-      linkableExpenseTxs.value = linkRes.transactions
+      await loadLoanLinkableTxs(activeLoan.value.loan.currency, repayForm.date)
       await refresh()
     } catch {
       detailErr.value = '还款已保存。重新打开详情可刷新可关联流水。'
@@ -307,12 +375,7 @@ async function openCreateReceivable(): Promise<void> {
   recForm.note = ''
   recErr.value = ''
   showRecDialog.value = true
-  try {
-    const res = await api.linkableTransactions({ kind: 'expense' })
-    linkableExpenseTxs.value = res.transactions
-  } catch {
-    linkableExpenseTxs.value = []
-  }
+  await loadRecCreateLinkableTxs(recForm.currency, recForm.startDate)
 }
 
 async function submitReceivable(): Promise<void> {
@@ -330,7 +393,7 @@ async function submitReceivable(): Promise<void> {
       kind: recForm.kind,
       currency: recForm.currency,
       principalMinor: minor,
-      startDate: linkedTx ? linkedTx.date : recForm.startDate,
+      startDate: recForm.startDate,
       dueDate: recForm.dueDate || null,
       isOpening: recForm.isOpening,
       accountId: recForm.isOpening ? '' : (linkedTx ? linkedTx.accountId : recForm.accountId),
@@ -371,8 +434,7 @@ async function openRecDetail(id: string): Promise<void> {
     recEvForm.lossCategoryId = expenseCategories.value[0]?.id ?? ''
     recEvForm.transactionId = ''
     recEvForm.note = ''
-    const linkRes = await api.linkableTransactions({ kind: 'income', currency: activeRec.value.receivable.currency })
-    linkableIncomeTxs.value = linkRes.transactions
+    await loadRecEventLinkableTxs(activeRec.value.receivable.currency, recEvForm.date)
   } catch (err: unknown) {
     detailErr.value = ledgerError(err, '读取应收款详情失败')
   } finally {
@@ -393,7 +455,7 @@ async function submitRecEvent(): Promise<void> {
   try {
     activeRec.value = await api.recordReceivableEvent(activeRec.value.receivable.id, {
       kind: recEvForm.kind,
-      date: linkedTx ? linkedTx.date : recEvForm.date,
+      date: recEvForm.date,
       amountMinor: minor,
       accountId: recEvForm.kind === 'writeoff' ? '' : (linkedTx ? linkedTx.accountId : recEvForm.accountId),
       lossCategoryId: recEvForm.kind === 'writeoff' ? recEvForm.lossCategoryId : '',
@@ -405,8 +467,7 @@ async function submitRecEvent(): Promise<void> {
     recEvForm.amount = hidden.value ? '' : ledgerMinorInput(activeRec.value.receivable.remainingMinor, activeRec.value.receivable.currency)
     linkableIncomeTxs.value = []
     try {
-      const linkRes = await api.linkableTransactions({ kind: 'income', currency: activeRec.value.receivable.currency })
-      linkableIncomeTxs.value = linkRes.transactions
+      await loadRecEventLinkableTxs(activeRec.value.receivable.currency, recEvForm.date)
       await refresh()
     } catch {
       detailErr.value = '应收变动已保存。重新打开详情可刷新可关联流水。'
@@ -417,6 +478,24 @@ async function submitRecEvent(): Promise<void> {
     detailBusy.value = false
   }
 }
+
+watch(() => repayForm.date, (date) => {
+  if (!activeLoan.value) return
+  repayForm.transactionId = ''
+  void loadLoanLinkableTxs(activeLoan.value.loan.currency, date)
+})
+
+watch([() => recForm.startDate, () => recForm.currency], ([date, currency]) => {
+  if (!showRecDialog.value) return
+  recForm.transactionId = ''
+  void loadRecCreateLinkableTxs(currency, date)
+})
+
+watch(() => recEvForm.date, (date) => {
+  if (!activeRec.value) return
+  recEvForm.transactionId = ''
+  void loadRecEventLinkableTxs(activeRec.value.receivable.currency, date)
+})
 </script>
 
 <template>
