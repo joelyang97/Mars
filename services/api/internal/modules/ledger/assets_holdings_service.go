@@ -483,6 +483,7 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return res, err
 		}
+		data.indexAssets()
 		loanByID := make(map[string]Loan, len(data.loans))
 		for _, l := range data.loans {
 			loanByID[l.ID] = l
@@ -490,12 +491,7 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 		fxMap := resolveFXForDate(data.fxRates, asOf)
 
 		for _, pa := range data.physicalAssets {
-			var pVals []PhysicalValuation
-			for _, v := range data.physicalVals {
-				if v.AssetID == pa.ID {
-					pVals = append(pVals, v)
-				}
-			}
+			pVals := data.physicalValsByAsset[pa.ID]
 			full, owned, valDate, valSource, active := ComputePhysicalValue(pa, pVals, asOf)
 			pa.CurrentValueMinor = full
 			pa.OwnedValueMinor = owned
@@ -505,13 +501,7 @@ func (s *Service) PhysicalAssets(ctx context.Context, userID, rawDate string) (P
 			if pa.LinkedLoanID != nil && *pa.LinkedLoanID != "" {
 				if loan, ok := loanByID[*pa.LinkedLoanID]; ok {
 					pa.LinkedLoanName = loan.Name
-					var reps []LoanRepayment
-					for _, r := range data.loanRepayments {
-						if r.LoanID == loan.ID {
-							reps = append(reps, r)
-						}
-					}
-					pa.LinkedLoanDebtMinor = ComputeLoanRemaining(loan, reps, asOf)
+					pa.LinkedLoanDebtMinor = ComputeLoanRemaining(loan, data.loanRepaymentsByLoan[loan.ID], asOf)
 				}
 			}
 			pa.NetEquityMinor = pa.OwnedValueMinor - pa.LinkedLoanDebtMinor

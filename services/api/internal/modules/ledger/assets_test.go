@@ -812,3 +812,89 @@ func TestFinancialHealthDoesNotSubtractUnlinkedLoanInterestFromDailyExpenses(t *
 	}
 	t.Fatal("missing monthly surplus")
 }
+
+func TestBookAssetDataIndexAssets(t *testing.T) {
+	t.Run("groups asset child slices by foreign key and preserves flat slices", func(t *testing.T) {
+		data := bookAssetData{
+			loanRepayments: []LoanRepayment{
+				{ID: "r1", LoanID: "loan-1", Date: "2026-01-15"},
+				{ID: "r2", LoanID: "loan-2", Date: "2026-01-20"},
+				{ID: "r3", LoanID: "loan-1", Date: "2026-02-15"},
+			},
+			loanAdjustments: []LoanAdjustment{
+				{ID: "a1", LoanID: "loan-1", EffectiveDate: "2026-02-01"},
+				{ID: "a2", LoanID: "loan-2", EffectiveDate: "2026-03-01"},
+			},
+			receivableEvents: []ReceivableEvent{
+				{ID: "e1", ReceivableID: "rec-1", Kind: "collect", AmountMinor: 100},
+				{ID: "e2", ReceivableID: "rec-2", Kind: "writeoff", AmountMinor: 200},
+				{ID: "e3", ReceivableID: "rec-1", Kind: "collect", AmountMinor: 300},
+			},
+			physicalVals: []PhysicalValuation{
+				{ID: "v1", AssetID: "pa-1", ValuationDate: "2026-01-01", ValueMinor: 1000},
+				{ID: "v2", AssetID: "pa-2", ValuationDate: "2026-02-01", ValueMinor: 2000},
+				{ID: "v3", AssetID: "pa-1", ValuationDate: "2026-03-01", ValueMinor: 1500},
+			},
+			invValuations: []InvestmentValuation{
+				{ID: "iv1", AccountID: "inv-1", ValuationDate: "2026-03-01", ValueMinor: 5000},
+			},
+		}
+
+		data.indexAssets()
+
+		if len(data.loanRepayments) != 3 || len(data.loanAdjustments) != 2 || len(data.receivableEvents) != 3 || len(data.physicalVals) != 3 {
+			t.Fatalf("expected original flat slices to be preserved")
+		}
+		if got := data.loanRepaymentsByLoan["loan-1"]; len(got) != 2 || got[0].ID != "r1" || got[1].ID != "r3" {
+			t.Fatalf("unexpected loan-1 repayments: %+v", got)
+		}
+		if got := data.loanRepaymentsByLoan["loan-2"]; len(got) != 1 || got[0].ID != "r2" {
+			t.Fatalf("unexpected loan-2 repayments: %+v", got)
+		}
+		if got := data.loanAdjustmentsByLoan["loan-1"]; len(got) != 1 || got[0].ID != "a1" {
+			t.Fatalf("unexpected loan-1 adjustments: %+v", got)
+		}
+		if got := data.loanAdjustmentsByLoan["loan-2"]; len(got) != 1 || got[0].ID != "a2" {
+			t.Fatalf("unexpected loan-2 adjustments: %+v", got)
+		}
+		if got := data.receivableEventsByRec["rec-1"]; len(got) != 2 || got[0].ID != "e1" || got[1].ID != "e3" {
+			t.Fatalf("unexpected rec-1 events: %+v", got)
+		}
+		if got := data.receivableEventsByRec["rec-2"]; len(got) != 1 || got[0].ID != "e2" {
+			t.Fatalf("unexpected rec-2 events: %+v", got)
+		}
+		if got := data.physicalValsByAsset["pa-1"]; len(got) != 2 || got[0].ID != "v1" || got[1].ID != "v3" {
+			t.Fatalf("unexpected pa-1 valuations: %+v", got)
+		}
+		if got := data.physicalValsByAsset["pa-2"]; len(got) != 1 || got[0].ID != "v2" {
+			t.Fatalf("unexpected pa-2 valuations: %+v", got)
+		}
+		if got := data.investmentHistory.valuations["inv-1"]; len(got) != 1 || got[0].ID != "iv1" {
+			t.Fatalf("unexpected investment history valuations: %+v", got)
+		}
+	})
+
+	t.Run("empty data is safe", func(t *testing.T) {
+		var data bookAssetData
+		data.indexAssets()
+
+		if data.loanRepaymentsByLoan == nil || len(data.loanRepaymentsByLoan) != 0 {
+			t.Fatalf("expected non-nil empty loanRepaymentsByLoan, got %#v", data.loanRepaymentsByLoan)
+		}
+		if data.loanAdjustmentsByLoan == nil || len(data.loanAdjustmentsByLoan) != 0 {
+			t.Fatalf("expected non-nil empty loanAdjustmentsByLoan, got %#v", data.loanAdjustmentsByLoan)
+		}
+		if data.receivableEventsByRec == nil || len(data.receivableEventsByRec) != 0 {
+			t.Fatalf("expected non-nil empty receivableEventsByRec, got %#v", data.receivableEventsByRec)
+		}
+		if data.physicalValsByAsset == nil || len(data.physicalValsByAsset) != 0 {
+			t.Fatalf("expected non-nil empty physicalValsByAsset, got %#v", data.physicalValsByAsset)
+		}
+		if len(data.loanRepaymentsByLoan["missing"]) != 0 ||
+			len(data.loanAdjustmentsByLoan["missing"]) != 0 ||
+			len(data.receivableEventsByRec["missing"]) != 0 ||
+			len(data.physicalValsByAsset["missing"]) != 0 {
+			t.Fatalf("expected missing key lookups to be empty")
+		}
+	})
+}
