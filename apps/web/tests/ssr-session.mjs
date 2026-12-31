@@ -167,6 +167,10 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
   const homeHTML = await home.text()
   assert.match(homeHTML, /ssr@example\.com/)
   const brandLink = /<a\b(?=[^>]*\bhref="\/")(?=[^>]*\baria-label="MARS 主页")[^>]*>MARS<\/a>/
+  const assertSubpageTopbar = (html, path) => {
+    assert.match(html, brandLink, path + ' 的品牌链接应返回主页')
+    assert.ok(!html.includes('主页 ↗'), path + ' 顶栏不应包含右上角主页按钮')
+  }
   assert.match(homeHTML, brandLink)
   assert.doesNotMatch(homeHTML, /href="#world-clock"/, '主页顶栏不应包含世界时钟锚点')
   assert.equal(homeHTML.match(/aria-label="移除 [^"]+ 时区"/g)?.length, 4)
@@ -174,17 +178,14 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
   for (const path of ['/todo', '/rss', '/rss/feeds']) {
     const page = await fetch(origin + path, authenticated)
     assert.equal(page.status, 200, path)
-    const html = await page.text()
-    assert.match(html, brandLink, path + ' 的品牌链接应返回主页')
-    assert.ok(!html.includes('主页 ↗'), path + ' 顶栏不应包含右上角主页按钮')
+    assertSubpageTopbar(await page.text(), path)
   }
 
   const assets = await fetch(origin + '/ledger/assets', authenticated)
   assert.equal(assets.status, 200, output)
   assert.ok(assets.headers.getSetCookie().includes(renewedCookie))
   const assetsHTML = await assets.text()
-  assert.match(assetsHTML, brandLink, '/ledger/assets 的品牌链接应返回主页')
-  assert.ok(!assetsHTML.includes('主页 ↗'), '/ledger/assets 顶栏不应包含右上角主页按钮')
+  assertSubpageTopbar(assetsHTML, '/ledger/assets')
   assert.ok(assetsHTML.includes('>¥1,234.56</'), 'SSR 应显示资产概览')
   assert.ok(assetsHTML.includes('正在加载净资产趋势'), 'SSR 应先渲染趋势占位')
   assert.deepEqual(assetRequests, ['/api/ledger/assets/overview'])
@@ -197,8 +198,7 @@ test('login and SSR preserve sessions, dashboard previews and home links', async
     const page = await fetch(origin + path, authenticated)
     assert.equal(page.status, 200, path)
     const html = await page.text()
-    assert.match(html, brandLink, path + ' 的品牌链接应返回主页')
-    assert.ok(!html.includes('主页 ↗'), path + ' 顶栏不应包含右上角主页按钮')
+    assertSubpageTopbar(html, path)
     assert.ok(html.includes(marker), `${path} SSR 应渲染 ${marker}`)
   }
 })

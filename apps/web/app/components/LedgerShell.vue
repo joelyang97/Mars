@@ -15,7 +15,7 @@ defineProps<{ title: string }>()
         </nav>
       </MarsTopbar>
       <main>
-        <div class="mars-hero ledger-heading">
+        <div class="mars-hero">
           <h1>{{ title }}</h1>
           <slot name="action" />
         </div>

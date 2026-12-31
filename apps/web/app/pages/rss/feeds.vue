@@ -303,7 +303,7 @@ async function refreshAllNow(): Promise<void> {
 }
 
 .error-banner {
-  margin: 10px 0 0;
+  margin: 0 0 14px;
   padding: 10px 14px;
   border-radius: var(--radius-sm);
   background: #f9ebe9;
@@ -311,8 +311,8 @@ async function refreshAllNow(): Promise<void> {
   font-size: 0.84rem;
 }
 
-.add-card + .error-banner {
-  margin: 0 0 14px;
+.add-card .error-banner {
+  margin: 10px 0 0;
 }
 
 .summary-banner {

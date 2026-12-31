@@ -160,7 +160,7 @@ async function signOut(): Promise<void> {
         <div class="account">
           <span class="status-dot" aria-hidden="true"></span>
           <span class="email" :title="user?.email">{{ user?.email ?? '未登录' }}</span>
-          <button type="button" class="logout" @click="signOut">退出 ↗</button>
+          <button type="button" class="mars-topbar-link logout" @click="signOut">退出 ↗</button>
         </div>
       </MarsTopbar>
 
@@ -222,24 +222,10 @@ async function signOut(): Promise<void> {
 }
 
 .logout {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 3px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  font-size: inherit;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
   flex: none;
   margin-left: 8px;
-}
-
-.logout:hover {
-  border-color: var(--accent);
-  color: var(--accent-deep);
+  color: inherit;
+  font-size: inherit;
 }
 
 .account::before {
