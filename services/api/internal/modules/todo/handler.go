@@ -96,6 +96,11 @@ type historyItemResponse struct {
 	Tags              []tagResponse `json:"tags"`
 }
 
+type recurrencePreviewResponse struct {
+	Dates             []string `json:"dates"`
+	RecurrenceSummary string   `json:"recurrenceSummary"`
+}
+
 // --- Handlers ---
 
 func (h *Handler) ListTags(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +276,26 @@ func (h *Handler) ListHistory(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"items": out, "total": page.Total})
+}
+
+func (h *Handler) PreviewRecurrence(w http.ResponseWriter, r *http.Request) {
+	if _, ok := requirePrincipal(w, r); !ok {
+		return
+	}
+	var in PreviewRecurrenceInput
+	if err := httpx.DecodeJSON(w, r, &in); err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	preview, err := h.svc.PreviewRecurrence(in)
+	if err != nil {
+		httpx.WriteError(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, recurrencePreviewResponse{
+		Dates:             preview.Dates,
+		RecurrenceSummary: preview.RecurrenceSummary,
+	})
 }
 
 func (h *Handler) CreateItem(w http.ResponseWriter, r *http.Request) {

@@ -211,13 +211,18 @@ export function ledgerForeignDebts(debts?: LedgerForeignDebt) {
   })
 }
 
-export function parseLedgerMinor(value: string, currency: LedgerCurrency = 'CNY'): number | null {
+export function parseMinorAmount(value: string, currency: LedgerCurrency | 'HKD' = 'CNY'): number | null {
   const match = /^(-?)([0-9]+)(?:\.([0-9]{1,2}))?$/.exec(value.trim())
   if (!match) return null
   const [, sign, whole, decimals = ''] = match
   if (currency === 'JPY' && decimals) return null
   const minor = Number(`${sign}${whole}${currency === 'JPY' ? '' : decimals.padEnd(2, '0')}`)
-  return Number.isSafeInteger(minor) ? minor : null
+  if (!Number.isSafeInteger(minor)) return null
+  return minor === 0 ? 0 : minor
+}
+
+export function parseLedgerMinor(value: string, currency: LedgerCurrency = 'CNY'): number | null {
+  return parseMinorAmount(value, currency)
 }
 
 export function ledgerMinorInput(minor: number, currency: LedgerCurrency | 'HKD' = 'CNY'): string {

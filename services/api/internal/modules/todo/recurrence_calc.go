@@ -260,6 +260,63 @@ func NextOccurrence(spec ScheduleSpec, onOrAfter string) (string, bool) {
 	return "", false
 }
 
+func PreviewOccurrences(spec ScheduleSpec, count int) ([]string, error) {
+	if _, err := ValidateRecurrence(spec.Rule); err != nil {
+		return nil, err
+	}
+	start, err := parseDateUTC(spec.StartDate)
+	if err != nil {
+		return nil, fmt.Errorf("startDate 无效: %w", err)
+	}
+	lower := start
+	if spec.ActiveFrom != "" {
+		af, err := parseDateUTC(spec.ActiveFrom)
+		if err != nil {
+			return nil, fmt.Errorf("activeFrom 无效: %w", err)
+		}
+		if af.After(lower) {
+			lower = af
+		}
+	}
+	maxLimit := time.Date(maxYear, 12, 31, 0, 0, 0, 0, time.UTC)
+	if spec.EndDate != "" {
+		ed, err := parseDateUTC(spec.EndDate)
+		if err != nil {
+			return nil, fmt.Errorf("endDate 无效: %w", err)
+		}
+		if ed.Before(start) {
+			return nil, errors.New("endDate 不能早于 startDate")
+		}
+		if ed.Before(maxLimit) {
+			maxLimit = ed
+		}
+	}
+	if count <= 0 || lower.After(maxLimit) {
+		return []string{}, nil
+	}
+
+	out := make([]string, 0, count)
+	winStart := lower
+	for !winStart.After(maxLimit) && len(out) < count {
+		winEnd := winStart.AddDate(0, 0, 420)
+		if winEnd.After(maxLimit) {
+			winEnd = maxLimit
+		}
+		dates, err := ExpandOccurrences(spec, winStart.Format(dateLayout), winEnd.Format(dateLayout))
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range dates {
+			out = append(out, d)
+			if len(out) >= count {
+				break
+			}
+		}
+		winStart = winEnd.AddDate(0, 0, 1)
+	}
+	return out, nil
+}
+
 func expandDaily(anchor, lower, upper time.Time, interval int) []string {
 	diffDays := int(lower.Sub(anchor).Hours() / 24)
 	rem := diffDays % interval
